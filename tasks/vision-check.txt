@@ -1,0 +1,7 @@
+# This serve does not load mmproj. Vision is off.
+# Before a light or full cell, open each task's instruction.md.
+# If the agent must see an image or a video, move the task to the vision side column.
+# These three names are the ones to open first. Confirm from the instruction, then exclude.
+code-from-image
+extract-moves-from-video
+video-processing

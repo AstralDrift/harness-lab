@@ -1,0 +1,10 @@
+# Harbor overlay: also attach the task container to the Local AI gateway's Docker network,
+# where the metering proxy runs. UFW drops container-to-host traffic, so the host route is closed.
+# scripts/proxy-up.sh writes cache/gateway-net.yaml from this file. `main` is Harbor's service name.
+services:
+  main:
+    networks: [default, gw]
+networks:
+  gw:
+    external: true
+    name: @NET@

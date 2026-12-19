@@ -1,0 +1,6 @@
+# The board scores 87 of 89 Terminal-Bench 2.1 tasks.
+# These two need a patched QEMU and fail on the board's sandbox, which has no KVM.
+# This machine has /dev/kvm. Keep them out of the comparable cell anyway.
+# A separate job may run them. Label that job "KVM extra".
+qemu-startup
+qemu-alpine-ssh

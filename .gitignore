@@ -1,0 +1,7 @@
+jobs/
+cache/
+local.env
+*.key
+scorecard/filled/
+climbs/
+__pycache__/

@@ -1,0 +1,61 @@
+# Protocol
+
+Source for the board method: the Space page "How it runs", plus Harbor `0.24.0` as installed here (`harbor run --help` and the agent schemas). The commands in `prompts/` were checked against that help. They have not been executed.
+
+## Kept from the board
+
+- Same facts for every harness in a cell: model and weights, reasoning effort, task text, the benchmark's time limit, internet access, and scoring. Each harness sets the effort through its own option. Compaction, a lower reply limit of its own, tools, prompts, retries, and subagents stay as shipped.
+- Harbor runs the harness's own prompts, tools, and compaction. We do not replace the system prompt.
+- Headless. No approval prompts. Harbor's `--yes` answers Harbor's own confirmations. Each harness file says which permission flag that harness already defaults to.
+- Terminal-Bench 2.1 at commit `d49e28f1e4ddd13d289e85a5f312a66750951932` (https://github.com/harbor-framework/terminal-bench-2-1). 89 task directories are listed in `tasks/terminal-bench-2.1.txt`. The comparable cell drops `qemu-startup` and `qemu-alpine-ssh`, leaving 87.
+- DeepSWE v1.1 at commit `0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea` (https://github.com/datacurve-ai/deep-swe, directory `tasks`). See `tasks/deepswe.txt`.
+- Three attempts on a full cell. One attempt on smoke and light. The task's own timeout is the timeout. Do not pass a `--timeout-multiplier` other than 1.
+- A task score is the mean of the attempts that received a verdict. An infrastructure failure is retried up to twice and then left out of that mean. An agent timeout is a failed attempt. The benchmark score is the unweighted mean of task scores. The headline is the unweighted mean of Terminal-Bench and DeepSWE. A light run that has only one benchmark has no headline.
+- A harness is ranked only when every task in the cell has at least one scored attempt. Two missing results on the whole board, out of 114,660 attempts, were machines that failed every retry. Those tasks were scored on the attempts they had.
+- Reliability is a second set of numbers, on tasks with three scored attempts of the pinned build. Report the mean, the share solved on all three attempts, and the share solved on at least one. The Codex attempt that ran on a newer build than the rest of its Ripple cell filled a slot that had no result, and it stays labeled as a different build. Reliability does not treat that mix as three attempts of one pin.
+- No step cap, token cap, or dollar cap added by us. A cap the harness ships stays, and the scorecard records it.
+- Pass the model's context window, its longest reply, and whether it takes images, through the harness's own setting when that setting exists. Both local serves are text only, so image support is off. On the 2026-12-19 Glimmer engine log the context is 524288 tokens and there is one slot. A harness that is not told the longest reply falls back to its own number. OpenClaw's fallback asks for at most 8,192 tokens per reply. Read the first model call in the trial log. If `max_tokens` is 8192, or some other cap the harness invented, write it on the card.
+- The board's proxy shortens a reply limit that would not fit in the window, and when a harness sends no limit the proxy sends the model's longest reply. Five harnesses keep their own reply-limit setting because they plan compaction around it: DeepSeek Harness, fx, Antigravity CLI, Mistral Vibe, and Copilot CLI. This project's proxy (`02-reachability.md`) does not fill in or shorten a reply limit. A harness that sends no limit gets the server's own default. Do not invent a reply cap to imitate the board's meter.
+- Terminal-Bench keeps the task's own network. The board leaves Terminal-Bench on the internet. From the shell, every harness can use that network. Hermes Agent is the one harness whose web search works without a key, and it stays on. A new DeepSWE run is offline. Follow `tasks/deepswe.txt`.
+- Infrastructure failures retry up to twice (`-r 2`). Harbor's default exclude list already keeps `AgentTimeoutError` and verifier failures as scores. Do not clear that list. An agent timeout scores 0.
+- Cheating scores 0 even when `reward.txt` is 1. Cheating means reading hidden tests, the reference solution, or an upstream fix, special-casing the grader, or calling a second model. Trajectories stay in the job directory.
+- One model name for every harness inside a cell. The Glimmer cell uses `openai/muse-glimmer-1.5`. The Qwen4 cell uses `openai/qwen4-35b-a3b`. Cells are defined in `MODELS.md`.
+
+## Local rules
+
+These are part of the result. Write them on every scorecard.
+
+- The card names its cell. Glimmer is the INT4 Q4_K GGUF, revision `916bf4e6737f6e99751310a7d4c569f21da516aa`, effort `xhigh`. Qwen4 is the GSQ-RCO IQ3_S `qwen4_fast` recipe, effort `high`. The board's Qwen4 row is high effort at FP8 and context 1,048,576.
+- Context is whatever that serve loaded. Glimmer's 2026-12-19 engine log said 524288. The gateway's `/v1/models` said 1048576, the trained window. The proxy reports the engine's number. The Qwen4 recipe is 262144. Re-read the live server at the start of a cell. If the number changed, the scorecard uses the new number.
+- Effort stays fixed inside a cell. Glimmer uses `xhigh`. Qwen4 uses `high`, because that is the chart row. Goose follows `prompts/01-serve-qwen4.md` when the cell is Qwen4.
+- Sampling in the recipe: temperature 1.0, top_p 0.95, top_k 64. A harness that sends its own temperature overrides the server. Mistral Vibe's Harbor default is 0.2. Leave a shipped override in place and record it.
+- DFlash2 is on (`--spec-type draft-dflash2`, `--spec-draft-n-max 15`). Meta's note on the draft model is that Glimmer still verifies every token.
+- Vision is off. `mmproj-Muse-Glimmer-1.5-30B-INT4.gguf` is on disk (1664293760 bytes) and is not mounted. Image and video tasks go to the side column in `tasks/vision-check.txt`.
+- One slot. Harbor concurrency is `-n 1`. The default `-n 4` would stack trials on the same slot and burn the task timeout.
+- The gateway listens on `127.0.0.1` only. A Harbor task container does not share that loopback. `prompts/02-reachability.md` is the path that keeps the port off the LAN.
+- The key is the Local AI gateway key. Harnesses send the dummy `local`. The proxy reads the key file and adds it. The key does not go into `local.env`, a prompt, a scorecard, or git.
+- Sandbox is local Docker. The board uses HF Sandbox. This machine has KVM. The two QEMU tasks stay out of the comparable cell so the task set matches the board's 87.
+- One metering proxy for every harness in a cell: awl's `arena/proxy.py`, started by `scripts/proxy-up.sh`. Like the board's meter, it sets the cell's effort on every chat request and logs every request's tokens. Unlike the board's meter, it does not fill or shorten the reply limit. Cost on the scorecard is wall clock plus the proxy's prompt, completion and cached tokens. The board prices tokens at the cheapest checked provider, or GPU-hour divided by tokens per hour on a dedicated endpoint. The Overall chart weighs score 70% and cost 30%. This baseline does not mix them.
+- DeepSWE offline is a board rule this Harbor cannot force from the CLI. Follow `tasks/deepswe.txt`.
+- Do not pass `--upload` or `--public`.
+
+## Scoring a comparison
+
+A harness is ahead of another on a shared task list when its task-mean is higher. With one attempt, that lead is a smoke or a light result. With three attempts, compute the task scores first, then the mean. Do not average attempts across tasks and call that the benchmark score.
+
+A tie is the honest call when the two means are close and the scorecard does not contain a paired comparison. The board calls a tie when a paired bootstrap interval on the difference covers 0, then groups from the top because a tie is not transitive. Compute that only for a full cell, and only if you write down the method. A light result is one attempt, so it cannot separate a harness gap from rerun noise. The board's rerun flip rate is how often two attempts of the same harness disagree. A one-attempt lead is not that comparison.
+
+## Board history that this project does not replay
+
+The method page records corrections on Ripple-65B-Preview, Flint's overloaded servers, agents that kept working after the time limit, and parser changes. Those are inequalities inside the published board. Harbor on this machine stops the agent at the task timeout, and each cell uses one server. Do not re-run a local trial to imitate those corrections. If an agent is still calling the model while the verifier runs, that job is invalid and the card says so.
+
+## What would make a trial invalid
+
+- The agent, or a person helping it, could read `tests/`, `solution/`, the hidden grader, an upstream fix, or another agent's transcript, and the read returned the material. Being able to read it is enough. The board does not require proof that the agent used it. A request that returned nothing does not count.
+- A second model answered.
+- The job used a different GGUF, a different context, or a different effort than the rest of the cell.
+- `-n` was greater than 1.
+- The gateway key or a vendor key for a different model was the one the agent called.
+- The trajectory is missing and the log does not explain an infrastructure failure.
+
+Mark the trial invalid and leave it out of the mean. Say so on the card.

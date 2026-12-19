@@ -1,0 +1,43 @@
+# DeepSWE v1.1
+# Git: https://github.com/datacurve-ai/deep-swe
+# Commit: 0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea
+# Task directory in that repo: tasks
+# Harbor Hub also lists datacurve/deep-swe-1-1 (113 tasks). Use the Hub id only
+# after `harbor datasets list` shows that same commit. Otherwise clone the pin
+# and pass -p on the tasks directory.
+#
+# The live method scores 108 of 113 tasks at this pin.
+# Footnotes from the method page, copied 2026-12-19:
+#
+# Drop from the comparable cell:
+#   helm-unified-manifest-stream
+#     Its reference solution fails 4 of 5 target tests on HF Sandbox.
+#     No harness can pass it.
+#   vulture-persistent-analysis-cache
+#     Its grader fails correct solutions that add their options at the top
+#     of the DEFAULTS dict (13 of 15 early trials that passed all target
+#     tests failed this way).
+#
+# Keep, and copy the footnote onto the card:
+#   langchain-request-coalescing
+#     A no-op check reported a stale test snapshot. Historical trials on
+#     the pinned image passed. The check does not show those trials were
+#     impossible.
+#   narwhals-rolling-window-suite
+#     A no-op check reported unrelated failures with polars 1.40 or later.
+#     Historical trials on the pinned image passed.
+#   skrub-duration-encoding
+#     A no-op check reported unrelated deprecation failures with polars
+#     1.40 or later. Historical trials on the pinned image passed.
+#
+# Those three footnotes do not make five named drops. 113 minus the two
+# drops is 111. The live page says 108. Do not drop the three kept tasks
+# to force the count to 108. A headline that claims "108" names the three
+# further exclusions from the board's own task list.
+#
+# Network: a new DeepSWE run is offline, the rule since 2026-10-23.
+# Older board cells mix online and offline trials. Harbor 0.24.0 on this
+# machine has no CLI flag that overrides a task's network_mode. Read
+# network_mode from each task.toml. A public task is an online trial.
+# Keep it out of the offline mean. Hermes Agent's keyless web search
+# stays on, including on Terminal-Bench, where the shell has the network.

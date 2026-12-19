@@ -1,0 +1,7 @@
+# Smoke set for this project. Three Terminal-Bench 2.1 tasks, one attempt.
+# These names are directories in tasks/terminal-bench-2.1.txt at commit
+# d49e28f1e4ddd13d289e85a5f312a66750951932.
+# They are this project's smoke sample. The board's own smoke sample is unpublished.
+fix-git
+log-summary-date-ranges
+cancel-async-tasks
