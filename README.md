@@ -103,3 +103,7 @@ python3 scripts/board.py wide20
 ```
 
 For Qwen4 FP8 high and Inkling 2 Mini max, the script shows the median and highest task-mean across 25 harnesses, plus two fixed references. It excludes infrastructure attempts. These are descriptive results on selected tasks, with different models, environments and effort settings. Selecting the highest observed result favors lucky runs. This comparison cannot isolate a harness effect. Use local reference runs only for questions the public data cannot answer.
+
+## Live tool activity
+
+Run `python3 scripts/live.py TAG wide20` in another terminal from this folder. Use `wide10` for W1. Add `--once` for a snapshot. The view refreshes every three seconds, reading session events, proxy timing and trial results. Docker process statistics show average CPU over the life of the busiest visible process. A long pause in replies may be a tool running. Pi and awl have structured event support. Raw command arguments, file contents and reasoning are omitted. Ctrl+C exits the viewer independently of the job.
