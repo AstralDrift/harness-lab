@@ -1,6 +1,8 @@
 """Read-only task matrix and paired counts for a serial benchmark batch."""
 import argparse
 import json
+import subprocess
+import time
 from pathlib import Path
 
 from score import load_job, read_list
@@ -35,6 +37,31 @@ def report(stage, tag):
     jobs = {a: load_job(ROOT / "jobs" / f"{stage}-glimmer-{a}-{tag}",
                         proxy_dir=ROOT / "jobs/proxy") for a in agents}
     rows = {t: {a: result(job, t) for a, job in jobs.items()} for t in tasks}
+    status = (out / "status").read_text().splitlines()
+    unit = (out / "unit").read_text().strip() if (out / "unit").exists() else f"hlab-{stage}-{tag}"
+    try:
+        state = subprocess.run(["systemctl", "--user", "is-active", "--", unit],
+                               capture_output=True, text=True, timeout=3).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        state = ""
+    done = sum(v != "-" for row in rows.values() for v in row.values())
+    print(f"{done}/{len(tasks)*len(agents)} finished   {state or 'service unknown'}   {time.strftime('%H:%M:%S')}")
+    for agent, job in jobs.items():
+        if not status or not status[-1].endswith("starting " + agent) or state != "active":
+            continue
+        path = ROOT / "jobs" / job.name
+        active = [(f.stat().st_mtime, f.parent.name.split("__")[0])
+                  for f in path.glob("*__*/config.json") if not (f.parent / "result.json").exists()]
+        if active:
+            started, task = max(active)
+            if rows.get(task, {}).get(agent) == "-":
+                rows[task][agent] = "RUN"
+            elapsed = max(0, int(time.time() - started))
+            print(f"Running {agent} / {task}   trial elapsed {elapsed//60}m {elapsed%60:02}s")
+            if job.proxy_rows:
+                last = job.proxy_rows[-1]
+                age = max(0, int(time.time() - last["t0"] - last["model_s"]))
+                print(f"Last proxy reply {age//60}m {age%60:02}s ago (HTTP {last['status']})")
     print(f"{stage} / {tag}    - pending    gap unscored or multiple attempts")
     print(f"{'Task':<31}" + "".join(f"{a:>7}" for a in agents))
     for t, row in rows.items():

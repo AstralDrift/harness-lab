@@ -88,3 +88,16 @@ To audit a single completed job use `python3 scripts/awl_qa.py wide10-glimmer-aw
 For a repeat report, supply distinct job names after the commit, for example `python3 scripts/repeat.py SHA focus4-glimmer-awl-TAG-{1,2,3}`. Compare task outcomes, model calls, output tokens and model time. Investigate missing records and cuts before interpreting a difference.
 
 Both wide lists are local selections from the official Terminal-Bench 2.1 pin. Wide20 covers 20 of 87 tasks in the board's terminal track, one attempt each. It omits DeepSWE, the full trajectory audit and repeated-attempt analysis used by the [leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard/blob/main/README.md). Once a task informs a patch it becomes development evidence. Reserve fresh tasks for confirmation.
+
+## Matched public results without inference
+
+The [public verdict archive](https://huggingface.co/buckets/harness-hub/harness-leaderboard/tree/results) targets three scored attempts per task. The following reports select only the terminal tasks on each local list. No trajectories or reference solutions are needed. The download URL tracks the board, so the script checks the SHA-256 of the December 20 v0.1.20 snapshot and refuses changed archives. Keep your verified copy.
+
+```bash
+mkdir -p cache/board-v0.1.20
+curl --fail --location --no-clobber https://huggingface.co/buckets/harness-hub/harness-leaderboard/resolve/results/trials.csv.gz -o cache/board-v0.1.20/trials.csv.gz
+python3 scripts/board.py wide10 --tag rc-fbc08cb
+python3 scripts/board.py wide20
+```
+
+For Qwen4 FP8 high and Inkling 2 Mini max, the script shows the median and highest task-mean across 25 harnesses, plus two fixed references. It excludes infrastructure attempts. These are descriptive results on selected tasks, with different models, environments and effort settings. Selecting the highest observed result favors lucky runs. This comparison cannot isolate a harness effect. Use local reference runs only for questions the public data cannot answer.
