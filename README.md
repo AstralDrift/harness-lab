@@ -70,3 +70,21 @@ HLAB_STAGE=wide20 scripts/wide10.sh "rc-$HLAB_SHA"
 The first stage repeats W1 for awl alone. The second runs Pi, Oppi, goose and awl on 20 distinct text tasks outside W1 and smoke. This is a curated local comparison. The two stages have separate results and should be scored separately. Use fresh tags on retries. Run `python3 scripts/progress.py TAG wide20` for the second stage. Each output folder records the awl revision, harness list, task list and Harbor configurations.
 
 Use `watch -n 15 python3 scripts/paired.py TAG wide20` for a task-by-task view. Awl wins and losses are relative to each reference on the same scored tasks. Pending results, ambiguous retries and gaps are excluded. A shared miss can reflect the task, environment, verifier or model. Repeat disagreements in both directions with the same settings and alternating harness order before attributing differences. Repeat a prespecified sample of agreements as a noise check. Keep diagnostic repeats separate from the original score.
+
+## Short reliability check
+
+For routine work, use one awl build on four W1 development tasks. These exercise build cost, service lifetime, exact edits and output constraints. Each task runs three times in separate serial jobs, 12 trials total. The list is intentionally enriched for difficult cases. Keep it out of release rankings.
+
+```bash
+# Build the binary as described above and point AWL_REPO at the same clean checkout.
+scripts/focus.sh TAG       # config only
+scripts/focus.sh TAG run   # new tag for each experiment
+```
+
+The runner checks the binary hash and clean checkout between rounds. It uses the same lock as the wide runner. Results go to `scorecard/filled/focus4-TAG/results.txt`. Each row shows pass (1) or miss (0) in round order. Pair disagreement counts unlike pairs out of all pairs within a task. For example, 110 gives 2/3. The summary averages across tasks. All and any refer to the number of rounds supplied.
+
+To audit a single completed job use `python3 scripts/awl_qa.py wide10-glimmer-awl-rc-fbc08cb fbc08cb`. This checks each session start for the expected commit, Glimmer, auto mode and sandbox off, and reconciles proxy calls. A commit label alone cannot establish identical binary contents. Use recorded hashes and the same configuration when choosing historical controls.
+
+For a repeat report, supply distinct job names after the commit, for example `python3 scripts/repeat.py SHA focus4-glimmer-awl-TAG-{1,2,3}`. Compare task outcomes, model calls, output tokens and model time. Investigate missing records and cuts before interpreting a difference.
+
+Both wide lists are local selections from the official Terminal-Bench 2.1 pin. Wide20 covers 20 of 87 tasks in the board's terminal track, one attempt each. It omits DeepSWE, the full trajectory audit and repeated-attempt analysis used by the [leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard/blob/main/README.md). Once a task informs a patch it becomes development evidence. Reserve fresh tasks for confirmation.

@@ -18,6 +18,7 @@ agents=(pi oppi goose awl)
 if [[ ${2:-all} == awl ]]; then agents=(awl); else [[ ${2:-all} == all ]]; fi
 printf "%s\n" "${agents[@]}" >"$out/agents.txt"
 printf "%s\n" "$HLAB_SHA" >"$out/awl.sha"
+sha256sum "cache/awl-$HLAB_SHA" >"$out/awl.sha256"
 for agent in "${agents[@]}"; do
   scripts/light.sh "$agent" "$tag" >"$out/$agent.config"
 done
@@ -30,6 +31,9 @@ for agent in "${agents[@]}"; do
   if ! scripts/light.sh "$agent" "$tag" run >"$out/$agent.log" 2>&1; then
     echo "$agent failed, see $agent.log" | tee -a "$out/status"
     rc=1
+  fi
+  if [[ $agent == awl ]]; then
+    python3 scripts/awl_qa.py "${job#jobs/}" "$HLAB_SHA" >"$out/awl-qa.json" || rc=1
   fi
   if [[ -d $job ]]; then
     jobs+=("$job")

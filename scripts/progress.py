@@ -17,7 +17,8 @@ out = root / "scorecard/filled" / f"{stage}-{tag}"
 tasks = read_list(out / "tasks.txt")
 agents = (out / "agents.txt").read_text().split() if (out / "agents.txt").exists() else ["pi", "oppi", "goose", "awl"]
 status = (out / "status").read_text().splitlines()
-state = subprocess.run(["systemctl", "--user", "is-active", f"hlab-{stage}-{tag}"],
+unit = (out / "unit").read_text().strip() if (out / "unit").exists() else f"hlab-{stage}-{tag}"
+state = subprocess.run(["systemctl", "--user", "is-active", "--", unit],
                        capture_output=True, text=True).stdout.strip()
 rows = []
 done = 0
