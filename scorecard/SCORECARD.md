@@ -2,7 +2,7 @@
 
 Job:
 
-Cell: glimmer | qwen4
+Cell: glimmer
 
 Stage: smoke | light | full
 

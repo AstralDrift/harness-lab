@@ -14,7 +14,7 @@ The proxy does four things:
 ## Start it
 
 ```bash
-scripts/proxy-up.sh xhigh > local.env     # Glimmer cell; Qwen4 cell: high
+scripts/proxy-up.sh xhigh > local.env     # Glimmer cell
 cat local.env                             # no secret in it: OPENAI_API_KEY is the dummy "local"
 ```
 

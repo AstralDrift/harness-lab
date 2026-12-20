@@ -32,6 +32,20 @@ class Score(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_proxy_outage_is_unranked(self):
+        job = self.root / "light-glimmer-openhands-sdk"
+        trial(job, "attempt", "terminal-bench/fix-git", reward=0)
+        self.assertEqual(score.load_job(job, proxy_dir=self.root).gaps(), ["fix-git"])
+        log = self.root / (job.name + ".jsonl")
+        log.write_text('{"status":599,"cut":true}\n' * 45)
+        failed = score.load_job(job, proxy_dir=self.root)
+        self.assertEqual(failed.gaps(), ["fix-git"])
+        self.assertIsNone(failed.mean())
+        self.assertIsNone(score.paired_bootstrap(failed.task_scores(), {"fix-git": 1}))
+        with log.open("a") as f:
+            f.write('{"status":200,"cut":false}\n')
+        self.assertEqual(score.load_job(job, proxy_dir=self.root).mean(), 0)
+
     def test_outcome_rules(self):
         job = self.root / "light-glimmer-pi"
         trial(job, "a__1", "a", reward=1.0)
@@ -78,8 +92,8 @@ class Score(unittest.TestCase):
         self.assertEqual(score.load_job(job).tokens(), {"prompt": 10, "completion": 2, "cached": 0, "source": "harbor"})
         proxy = self.root / "proxy"
         proxy.mkdir()
-        rows = [{"prompt_tokens": 100, "completion_tokens": 7, "cached_tokens": 60},
-                {"prompt_tokens": 50, "completion_tokens": 3, "cached_tokens": 0}]
+        rows = [{"status": 200, "prompt_tokens": 100, "completion_tokens": 7, "cached_tokens": 60},
+                {"status": 200, "prompt_tokens": 50, "completion_tokens": 3, "cached_tokens": 0}]
         (proxy / "light-glimmer-awl.jsonl").write_text("\n".join(map(json.dumps, rows)))
         self.assertEqual(score.load_job(job, proxy_dir=proxy).tokens(),
                          {"prompt": 150, "completion": 10, "cached": 60, "source": "proxy"})

@@ -1,33 +1,30 @@
 # harness-lab
 
-Two parts, one scoreboard:
+Benchmark [awl](https://github.com/AstralDrift/awl) against mini-swe-agent and goose on Muse Glimmer 1.5 INT4 Q4_K. Pi is the smoke control. See [selection and first results](HARNESSES.md) and the [protocol](PROTOCOL.md). These are local measurements.
 
-1. **Baseline.** Compare coding-agent harnesses on the local models we actually use, in two separate cells: Muse Glimmer 1.5 INT4 Q4_K, and Qwen4 35B-A3B GSQ IQ3_S. The method follows the Hugging Face Harness Leaderboard where this machine can follow it. `MODELS.md` is the reason there are two cells.
-2. **Climb.** Improve [awl](https://github.com/AstralDrift/awl), our own harness, against that baseline. `skills/agent-optimisation/SKILL.md` is the procedure: one lever at a time, interleaved controls, a held-out split, and a pull request with proof for every accepted change.
+## Light run
 
-The baseline is a written procedure plus three scripts:
+Read [operator rules](prompts/00-operator.md). Verify the [serve](prompts/01-serve.md), [proxy](prompts/02-reachability.md), [dataset and oracle](prompts/run.md) and [clean awl build](prompts/harnesses/awl.md). Use Harbor 0.24.0 installed via uv, Docker Compose, Bash, Git and Python 3. Harbor installs reference pins inside task containers.
 
-- `scripts/proxy-up.sh` starts the metering proxy every harness talks to.
-- `scripts/score.py` scores Harbor jobs by `prompts/06-score.md`.
-- `tests/` holds the scorer's tests: `python3 -m unittest discover -s tests`.
+From this directory, check configuration without inference. Choose a fresh suffix for each new job.
 
-It does not install a harness or start a trial by itself.
+```bash
+python3 -m unittest discover -s tests
+scripts/light.sh pi r2
+scripts/light.sh mini-swe-agent r2
+scripts/light.sh goose r2
+scripts/light.sh awl b0041d3
+```
 
-The board is [harness-hub/harness-leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard). A number from this repository is a local baseline. It is not a row on that board. The board only publishes runs that its maintainers execute. awl reaches the board only through a community manifest (`skills/agent-optimisation/references/publishing.md`).
+Append `run` to launch one job when the slot is free. Existing valid reference jobs can be reused on an unchanged deployment. Optional Cline diagnostic is `scripts/light.sh cline-cli r2` with the same launch convention. Score only matching jobs together.
 
-## Read in this order
+```bash
+scripts/score.py jobs/light-glimmer-{pi,mini-swe-agent,goose,awl-b0041d3} --tasks tasks/smoke.txt
+```
 
-1. `MODELS.md` — the chart, the two cells, and the coding and speed notes.
-2. `PROTOCOL.md` — what we copy from the board, and what this machine changes.
-3. `HARNESSES.md` — which harnesses, which Harbor agent name, which version pin.
-4. `prompts/00-operator.md` — the person or agent who runs a stage.
-5. The stage prompt: `prompts/03-smoke.md`, then `04-light.md`, then `05-full-cell.md`.
-6. One file in `prompts/harnesses/` for the harness under test.
-7. `prompts/06-score.md` and `scorecard/SCORECARD.md` after the job finishes.
+## Improve awl
 
-`prompts/harnesses/awl.md` runs awl as the harness under test.
-
-`prompts/01-serve.md` is the Glimmer preflight. `prompts/01-serve-qwen4.md` is the Qwen4 preflight. `prompts/02-reachability.md` applies to whichever serve is up.
+Use the [agent-optimisation skill](skills/agent-optimisation/SKILL.md) with ~/Dev/awl. For a new clean build, set HLAB_SHA to its printed short commit and include that commit in the job suffix. Keep the adapter fixed across variants. Use [light](prompts/04-light.md) to verify wiring, then freeze a wider split for paired controls. Review trajectories before accepting scores. Use [full qualification](prompts/05-full-cell.md) only on request.
 
 ## What is already true on this machine
 
@@ -40,22 +37,12 @@ Checked 2026-12-19, while writing this project. Re-check before a run. Do not tr
 - UFW is on with input policy DROP, so a task container cannot reach a forwarder on the host. The proxy sits on the gateway's Docker network instead (`prompts/02-reachability.md`). Checked from a throwaway container on 2026-12-19.
 - That ready deploy listed agent `awl` and folder `/home/astraldrift/AI/awl`. Leave it alone until that session is finished. One model on the GPU.
 
-## Stages
-
-| Stage | Tasks | Attempts | Harnesses | What it answers |
-| --- | --- | --- | --- | --- |
-| Smoke | 3 named Terminal-Bench tasks | 1 | Pi, Glimmer cell first | The container can grade, and one harness can call the model. |
-| Light | The same 3, then a wider slice you name | 1 | First wave, then awl, one cell at a time | A harness ranking per model, with awl in it. |
-| Full cell | Board's 87 Terminal-Bench tasks, then DeepSWE | 3 | First wave, one cell at a time | A headline per model. Still not a board score. |
-
-Smoke is the default. A full cell on one RTX 4090 is a long job. Do not start it from a smoke prompt.
-
 ## Layout
 
 - `prompts/` — the procedure, one file per stage and per harness.
 - `tasks/` — pinned task names and the smoke list.
 - `compose/gateway-net.yaml.in` — the Harbor overlay that puts task containers on the gateway's network, where the proxy runs.
-- `scripts/` — the proxy launcher and the scorer.
+- `scripts/` — proxy, light runner and scorer.
 - `skills/agent-optimisation/` — the climb procedure and its references.
 - `PLAN.md` — what is not built yet.
 - `scorecard/SCORECARD.md` — blank card. Filled cards go in `scorecard/filled/`, which is gitignored.

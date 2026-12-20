@@ -1,3 +1,5 @@
+> Archived. The active benchmark uses Muse Glimmer only.
+
 # Serve Qwen4
 
 Use this file only for the Qwen4 cell in `MODELS.md`. The Glimmer cell stays on `01-serve.md`. One model is loaded at a time.

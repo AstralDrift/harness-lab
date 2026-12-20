@@ -31,6 +31,10 @@ References, read when needed:
 - `references/integrity.md`: what counts as cheating on the board, and the checks.
 - `references/publishing.md`: the pull-request proof, qualification, the leaderboard manifest.
 
+## Local target
+
+Use ~/Dev/harness-lab with ~/Dev/awl. Keep Muse Glimmer 1.5 INT4 Q4_K at xhigh and 524288 throughout. Use mini-swe-agent and goose as references and Pi as the smoke control. See README.md for the pinned light runner. The three smoke tasks are saturated. Exclude them from held-out evaluation and freeze a wider split before proposing changes. A missing proxy log or a run with no complete response is a setup gap. Never accept a lever from smoke results.
+
 ## 0. Before touching anything
 
 - Read `PROTOCOL.md`, `MODELS.md`, `HARNESSES.md` and `prompts/00-operator.md`. Every run in a climb follows them.

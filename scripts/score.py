@@ -81,10 +81,19 @@ class Job:
 def load_job(path, invalid=(), proxy_dir=None):
     path = Path(path)
     job = Job(path.name)
+    log = Path(proxy_dir) / f"{job.name}.jsonl" if proxy_dir else None
+    if log and log.exists():
+        job.proxy_rows = [json.loads(x) for x in log.read_text().splitlines() if x.strip()]
+    # Metering is job-wide. Mixed logs cannot identify individual failed trials.
+    metered = proxy_dir is not None and "-glimmer-" in job.name
+    no_reply = (metered or job.proxy_rows is not None) and not any(
+        row.get("status") == 200 and not row.get("cut") for row in (job.proxy_rows or [])
+    )
     for f in sorted(path.glob("*/result.json")):
         r = json.loads(f.read_text())
         trial = r.get("trial_name") or f.parent.name
         task = r.get("task_name") or trial.split("__")[0]
+        task = task.removeprefix("terminal-bench/")
         info = r.get("agent_info") or {}
         job.agent = job.agent or info.get("name", "")
         exc = (r.get("exception_info") or {}).get("exception_type")
@@ -93,6 +102,10 @@ def load_job(path, invalid=(), proxy_dir=None):
         reward = ((r.get("verifier_result") or {}).get("rewards") or {}).get("reward")
         if trial in invalid:
             job.unscored[task].append("invalid")
+            continue
+        if no_reply and (reward is not None or exc == "AgentTimeoutError"):
+            job.unscored[task].append("no complete proxy response")
+            job.exceptions["ProxyUnavailable"] += 1
             continue
         if reward is not None:
             s = 1 if reward >= 1 else 0
@@ -112,15 +125,14 @@ def load_job(path, invalid=(), proxy_dir=None):
             a, b = _ts(r["started_at"]), _ts(r["finished_at"])
             job.t0 = a if job.t0 is None else min(job.t0, a)
             job.t1 = b if job.t1 is None else max(job.t1, b)
-    log = Path(proxy_dir) / f"{job.name}.jsonl" if proxy_dir else None
-    if log and log.exists():
-        job.proxy_rows = [json.loads(x) for x in log.read_text().splitlines() if x.strip()]
     return job
 
 
 def paired_bootstrap(a, b, n=10000, seed=0):
     """a, b: task -> score on the same tasks. Difference a - b with a 95% bootstrap interval over tasks."""
     tasks = sorted(set(a) & set(b))
+    if not tasks:
+        return None
     d = [a[t] - b[t] for t in tasks]
     diff = sum(d) / len(d)
     rng = random.Random(seed)
@@ -146,6 +158,11 @@ def main(argv=None):
     ap.add_argument("--invalid")
     ap.add_argument("--json", action="store_true")
     o = ap.parse_args(argv)
+    for path in o.jobs:
+        if not Path(path).is_dir():
+            ap.error(f"missing job directory: {path}")
+    if o.ref and Path(o.ref).name not in {Path(p).name for p in o.jobs}:
+        ap.error("--ref must be one of the supplied jobs")
     invalid = set(read_list(o.invalid)) if o.invalid else set()
     tasks = read_list(o.tasks) if o.tasks else None
     jobs = [load_job(p, invalid, Path(p).resolve().parent / "proxy") for p in o.jobs]

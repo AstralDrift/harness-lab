@@ -7,6 +7,7 @@ Follow `prompts/run.md`. Add:
 ```bash
 -a cline-cli \
 --effort xhigh \
+--ae CLINE_TRUST_WORKSPACE=1 \
 --ak cline_version=3.0.74
 ```
 

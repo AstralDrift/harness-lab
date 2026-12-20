@@ -1,8 +1,6 @@
 # Light baseline
 
-Goal: the same tasks, one attempt, every first-wave harness, so the comparison is the harness. Finish the Glimmer cell before the Qwen4 cell. Job names are `light-glimmer-<agent>` and `light-qwen4-<agent>`.
-
-Start the Glimmer cell only after `03-smoke.md` has a scored Pi job. Start the Qwen4 cell only after the Glimmer light table exists, and only after `01-serve-qwen4.md` says the fast recipe is the one loaded. A mean that mixes the two models is void.
+Use the Glimmer runner in README.md after Pi smoke.
 
 ## Task list
 
@@ -14,7 +12,7 @@ Keep `-x qemu-startup -x qemu-alpine-ssh`. Move vision tasks out with `-x` after
 
 ## How to run
 
-One harness at a time. `ATTEMPTS=1`. Job name `light-<cell>-<agent>`. Order is the first-wave table in `HARNESSES.md`. awl runs last, from `prompts/harnesses/awl.md`, on the same list.
+One harness at a time. `ATTEMPTS=1`. Job name `light-<cell>-<agent>`. Order is the first-wave table in `HARNESSES.md`. awl is the final row, from `prompts/harnesses/awl.md`, on the same list.
 
 Wait for the job to finish. Fill the scorecard row. Then start the next harness. The server stays up. The URL and the context stay the same.
 
@@ -22,7 +20,7 @@ If an install fails on the version pin, stop that harness. Record the installer 
 
 ## What light may claim
 
-A table of resolve rates on the named tasks, one attempt each, one model, one serve. The highest rate on three tasks is a lead on those three tasks for that model. The Qwen4 table shows whether the harness order moved. It does not get added to the Glimmer mean.
+A table of resolve rates on the named tasks, one attempt each, one model, one serve. The highest rate on three tasks is a lead on those three tasks for that model.
 
 Light has no headline, because the headline averages Terminal-Bench and DeepSWE. Light has no confidence interval.
 

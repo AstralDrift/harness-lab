@@ -19,15 +19,15 @@ Source for the board method: the Space page "How it runs", plus Harbor `0.24.0` 
 - Terminal-Bench keeps the task's own network. The board leaves Terminal-Bench on the internet. From the shell, every harness can use that network. Hermes Agent is the one harness whose web search works without a key, and it stays on. A new DeepSWE run is offline. Follow `tasks/deepswe.txt`.
 - Infrastructure failures retry up to twice (`-r 2`). Harbor's default exclude list already keeps `AgentTimeoutError` and verifier failures as scores. Do not clear that list. An agent timeout scores 0.
 - Cheating scores 0 even when `reward.txt` is 1. Cheating means reading hidden tests, the reference solution, or an upstream fix, special-casing the grader, or calling a second model. Trajectories stay in the job directory.
-- One model name for every harness inside a cell. The Glimmer cell uses `openai/muse-glimmer-1.5`. The Qwen4 cell uses `openai/qwen4-35b-a3b`. Cells are defined in `MODELS.md`.
+- One model name for every harness inside a cell. The Glimmer cell uses `openai/muse-glimmer-1.5`.
 
 ## Local rules
 
 These are part of the result. Write them on every scorecard.
 
-- The card names its cell. Glimmer is the INT4 Q4_K GGUF, revision `916bf4e6737f6e99751310a7d4c569f21da516aa`, effort `xhigh`. Qwen4 is the GSQ-RCO IQ3_S `qwen4_fast` recipe, effort `high`. The board's Qwen4 row is high effort at FP8 and context 1,048,576.
-- Context is whatever that serve loaded. Glimmer's 2026-12-19 engine log said 524288. The gateway's `/v1/models` said 1048576, the trained window. The proxy reports the engine's number. The Qwen4 recipe is 262144. Re-read the live server at the start of a cell. If the number changed, the scorecard uses the new number.
-- Effort stays fixed inside a cell. Glimmer uses `xhigh`. Qwen4 uses `high`, because that is the chart row. Goose follows `prompts/01-serve-qwen4.md` when the cell is Qwen4.
+- The card names its cell. Glimmer is the INT4 Q4_K GGUF, revision `916bf4e6737f6e99751310a7d4c569f21da516aa`, effort `xhigh`.
+- Context is whatever that serve loaded. Glimmer's 2026-12-19 engine log said 524288. The gateway's `/v1/models` said 1048576, the trained window. The proxy reports the engine's number.
+- Effort stays fixed inside a cell. Glimmer uses `xhigh`.
 - Sampling in the recipe: temperature 1.0, top_p 0.95, top_k 64. A harness that sends its own temperature overrides the server. Mistral Vibe's Harbor default is 0.2. Leave a shipped override in place and record it.
 - DFlash2 is on (`--spec-type draft-dflash2`, `--spec-draft-n-max 15`). Meta's note on the draft model is that Glimmer still verifies every token.
 - Vision is off. `mmproj-Muse-Glimmer-1.5-30B-INT4.gguf` is on disk (1664293760 bytes) and is not mounted. Image and video tasks go to the side column in `tasks/vision-check.txt`.

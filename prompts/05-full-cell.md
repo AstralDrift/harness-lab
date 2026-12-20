@@ -1,6 +1,6 @@
 # Full cell
 
-Run this only when the person asks for a full cell by name, and names the model. Smoke and light for that model come first. A full cell is one model. Glimmer and Qwen4 each get their own headline.
+Run this only when the person asks for a full cell by name, and names the model. Smoke and light for that model come first. A full cell is one model.
 
 ## Terminal-Bench
 

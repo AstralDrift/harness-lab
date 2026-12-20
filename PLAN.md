@@ -4,11 +4,9 @@ What is not built yet, and why. What is built is in the code, `tests/`, and the 
 
 ## Order of work
 
-1. **Smoke, Glimmer cell** (`prompts/03-smoke.md`): Pi on three tasks through the proxy. This is the first run of the proxy route with Harbor. Before that run, only a `/v1/models` request from a throwaway container has gone through it.
-2. **awl smoke**, same three tasks (`prompts/harnesses/awl.md`). It proves the adapter, the dummy key and the frozen binary.
-3. **Light table, Glimmer cell**: the first wave, then awl. This is the climb's baseline and ceiling.
-4. **The climb runner** (below). Start it after the light table exists.
-5. Qwen4 cell, and the full cells, when the person asks for them.
+1. Pi smoke and reference light runs passed. See HARNESSES.md.
+2. Run the frozen awl build last on the same tasks.
+3. Freeze a wider split before tuning. Keep Glimmer fixed.
 
 Every step that sends a completion waits until the person says the model is free.
 

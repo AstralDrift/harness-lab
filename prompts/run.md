@@ -1,6 +1,6 @@
 # Shared Harbor command
 
-Harbor 0.24.0. Flags checked against `harbor run --help` on 2026-12-19. The command has not been run.
+Harbor 0.24.0. Flags checked against `harbor run --help` on 2026-12-19.
 
 ```bash
 cd ~/Dev/harness-lab
@@ -45,8 +45,8 @@ Print the resolved config before the first real job of a day:
 | `JOB` | `smoke-<cell>-<agent>` | `light-<cell>-<agent>` | `tb-<cell>-<agent>` |
 | `DATASET` | `$PWD/cache/terminal-bench-2-1/tasks` | same, or the slice you named | same |
 | `ATTEMPTS` | 1 | 1 | 3 |
-| `MODEL` | `openai/muse-glimmer-1.5` or `openai/qwen4-35b-a3b` | same for the whole cell | same for the whole cell |
-| `EFFORT` | `xhigh` on Glimmer, `high` on Qwen4; goose as its prompt says | same | same |
+| `MODEL` | `openai/muse-glimmer-1.5` | same for the whole cell | same for the whole cell |
+| `EFFORT` | `xhigh`; goose as its prompt says | same | same |
 | `TASK_FLAGS` | one `-i` per line in `tasks/smoke.txt` | the light list | `-x qemu-startup -x qemu-alpine-ssh` plus vision excludes |
 
 `AGENT` and `AGENT_FLAGS` come from the harness file.

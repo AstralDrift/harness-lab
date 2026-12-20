@@ -16,7 +16,7 @@ Pass each as `-i`. Also pass `-x qemu-startup -x qemu-alpine-ssh` so a typo cann
 
 ## Command shape
 
-`JOB=smoke-glimmer-pi`, `MODEL=openai/muse-glimmer-1.5`, `EFFORT=xhigh`, `ATTEMPTS=1`, `AGENT=pi`, dataset path from `run.md`, agent flags from the Pi file. A Qwen4 smoke, if you run one later, is `smoke-qwen4-pi` and follows `01-serve-qwen4.md`.
+`JOB=smoke-glimmer-pi`, `MODEL=openai/muse-glimmer-1.5`, `EFFORT=xhigh`, `ATTEMPTS=1`, `AGENT=pi`, dataset path from `run.md`, agent flags from the Pi file.
 
 Run `--print-config` first. Then run the job.
 
