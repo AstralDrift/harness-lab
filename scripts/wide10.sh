@@ -14,6 +14,7 @@ out=scorecard/filled/$HLAB_STAGE-$tag
 mkdir "$out"
 echo "$(date -Is) checking configurations" >"$out/status"
 cp "tasks/$HLAB_STAGE.txt" "$out/tasks.txt"
+printf "%s\n" "${HLAB_CPU:-host}" >"$out/cpu-policy.txt"
 agents=(pi oppi goose awl)
 if [[ ${2:-all} == awl ]]; then agents=(awl); else [[ ${2:-all} == all ]]; fi
 printf "%s\n" "${agents[@]}" >"$out/agents.txt"

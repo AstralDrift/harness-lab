@@ -73,6 +73,8 @@ Use `watch -n 15 python3 scripts/paired.py TAG wide20` for a task-by-task view. 
 
 ## Short reliability check
 
+CPU policy defaults to host capacity for new runs. Use `HLAB_CPU=task` for the original limits. See [protocol](PROTOCOL.md) before comparing historical runs.
+
 For routine work, use one awl build on four W1 development tasks. These exercise build cost, service lifetime, exact edits and output constraints. Each task runs three times in separate serial jobs, 12 trials total. The list is intentionally enriched for difficult cases. Keep it out of release rankings.
 
 ```bash

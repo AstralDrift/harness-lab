@@ -59,3 +59,9 @@ The method page records corrections on Ripple-65B-Preview, Flint's overloaded se
 - The trajectory is missing and the log does not explain an infrastructure failure.
 
 Mark the trial invalid and leave it out of the mean. Say so on the card.
+
+## CPU policy for local experiments
+
+From the December 20 RC follow-up, development runs default to `HLAB_CPU=host`. Harbor 0.24.0 passes `--cpus ignore` to the Docker backend so parallel builds can use the CPUs available to the host. A single-threaded program may still occupy just one logical CPU. Keep one concurrent model trial. Memory, GPU, network and task deadlines retain their existing settings. Use `HLAB_CPU=task` to restore the dataset CPU limits. Keep the policy fixed across arms and repetitions. Historical W1 and tuning results used the task limits.
+
+The wide20 rc-fbc08cb run crossed the policy change. Pi began at task limits, and regex-chess received 32 CPUs partway through. The awl stage uses host CPUs. Treat it as diagnostic. Do not infer a relative speed advantage from that pair.

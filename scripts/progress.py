@@ -48,6 +48,8 @@ for agent in agents:
             active += f"   |   Last reply {age}s ago (HTTP {last['status']})"
 total = len(agents) * len(tasks)
 print(f"HARNESS LAB    Glimmer Q4    {tag}    {state or 'unknown'}    {time.strftime('%H:%M:%S')}")
+if (out / "cpu-note.txt").exists():
+    print((out / "cpu-note.txt").read_text().strip())
 print(f"\n[{'#'*done}{'.'*(total-done)}]  {done}/{total} finished\n")
 print("Harness   Done  Pass  Fail  Gaps   Calls  Output tok  Model s")
 print(*rows, sep="\n")

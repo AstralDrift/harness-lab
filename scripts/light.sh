@@ -7,6 +7,11 @@ tag=${2:?unique run suffix required}
 [[ $tag =~ ^[a-zA-Z0-9_-]+$ ]]
 stage=${HLAB_STAGE:-smoke}
 [[ $stage == smoke || $stage == light || $stage == wide10 || $stage == wide20 || $stage == focus4 ]]
+case ${HLAB_CPU:-host} in
+  host) cpu=(--cpus ignore);;
+  task) cpu=();;
+  *) echo "HLAB_CPU must be host or task" >&2; exit 2;;
+esac
 job=$stage-glimmer-$agent-$tag
 [[ ! -e jobs/$job && ! -e jobs/proxy/$job.jsonl ]] || { echo "Job already exists" >&2; exit 1; }
 case ${3:-check} in
@@ -76,5 +81,5 @@ for task in "${tasks[@]}"; do
   args+=(-i "$task")
 done
 harbor run --job-name "$job" --jobs-dir "$PWD/jobs" -p "$dataset/tasks" \
-  -n 1 -k 1 -r 2 -e docker --extra-docker-compose "$PWD/cache/gateway-net.yaml" \
+  -n 1 -k 1 -r 2 -e docker "${cpu[@]}" --extra-docker-compose "$PWD/cache/gateway-net.yaml" \
   -x qemu-startup -x qemu-alpine-ssh "${args[@]}" "${mode[@]}"

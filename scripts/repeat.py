@@ -1,10 +1,11 @@
 """Summarize independent, same-build, fully metered attempts on the same tasks."""
 import argparse
+import json
 from itertools import combinations
 from pathlib import Path
 from statistics import mean
 
-from awl_qa import audit
+from awl_qa import ROOT, audit
 
 
 def summarize(runs):
@@ -38,4 +39,11 @@ if __name__ == "__main__":
     stage = args.jobs[0].split("-")[0]
     if stage not in ("focus4", "wide10", "wide20") or not all(j.startswith(stage+"-glimmer-awl-") for j in args.jobs):
         p.error("use one awl stage")
+    policies = set()
+    for job in args.jobs:
+        env = json.loads((ROOT / "jobs" / job / "config.json").read_text())["environment"]
+        policies.add((env.get("cpu_enforcement_policy", "auto"), env.get("override_cpus")))
+    if len(policies) != 1:
+        p.error("mixed CPU policies, compare like with like")
+    print("CPU enforcement, override:", policies.pop())
     report([audit(j, stage, args.sha) for j in args.jobs])

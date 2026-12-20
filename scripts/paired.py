@@ -46,6 +46,8 @@ def report(stage, tag):
         state = ""
     done = sum(v != "-" for row in rows.values() for v in row.values())
     print(f"{done}/{len(tasks)*len(agents)} finished   {state or 'service unknown'}   {time.strftime('%H:%M:%S')}")
+    if (out / "cpu-note.txt").exists():
+        print((out / "cpu-note.txt").read_text().strip())
     for agent, job in jobs.items():
         if not status or not status[-1].endswith("starting " + agent) or state != "active":
             continue

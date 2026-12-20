@@ -19,6 +19,7 @@ out=scorecard/filled/focus4-$tag
 mkdir -p scorecard/filled
 mkdir "$out"
 cp tasks/focus4.txt "$out/tasks.txt"
+printf "%s\n" "${HLAB_CPU:-host}" >"$out/cpu-policy.txt"
 git -C "$AWL_REPO" rev-parse HEAD >"$out/commit"
 sha256sum "cache/awl-$sha" >"$out/binary.sha256"
 jobs=()
