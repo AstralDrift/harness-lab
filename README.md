@@ -48,3 +48,11 @@ Checked 2026-12-19, while writing this project. Re-check before a run. Do not tr
 - `scorecard/SCORECARD.md` — blank card. Filled cards go in `scorecard/filled/`, which is gitignored.
 - `cache/`, `jobs/` and `climbs/` — clones, Harbor output, proxy logs, climb state. Gitignored.
 - `local.env` — the proxy's address, written by `scripts/proxy-up.sh`. Gitignored. No secret in it.
+
+## Ten-task tuning run
+
+Use `scripts/wide10.sh TAG` with a fresh suffix on an idle deployment. It checks configurations, runs each harness serially, and writes scores under `scorecard/filled/wide10-TAG`. The ten development tasks are frozen in `tasks/wide10.txt`. Reserve independent tasks for confirmation.
+
+For a serial awl job with one attempt per task, run `python3 scripts/measure.py wide10-glimmer-awl-TAG wide10`. This counts requests that started after a Harbor agent timeout separately when they match awl session timestamps before the trial finished. Those calls still cost model time. They cannot turn a timeout into a pass. Missing or ambiguous trial coverage stops measurement.
+
+Watch a running batch with `watch -n 15 python3 scripts/progress.py TAG`. The wide10 runner pins awl to the original W1 baseline (b0041d3). The [reliability experiments](scorecard/awl-reliability-w1.md) used a later control (29981ce) and separate job tags.

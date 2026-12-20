@@ -6,7 +6,7 @@ agent=${1:?expected oppi, goose, pi or awl}
 tag=${2:?unique run suffix required}
 [[ $tag =~ ^[a-zA-Z0-9_-]+$ ]]
 stage=${HLAB_STAGE:-smoke}
-[[ $stage == smoke || $stage == light ]]
+[[ $stage == smoke || $stage == light || $stage == wide10 ]]
 job=$stage-glimmer-$agent-$tag
 [[ ! -e jobs/$job && ! -e jobs/proxy/$job.jsonl ]] || { echo "Job already exists" >&2; exit 1; }
 case ${3:-check} in
@@ -57,8 +57,14 @@ case $agent in
     args=(-a arena.harbor.awl_agent:Awl);;
   *) exit 2;;
 esac
-mapfile -t tasks < <(grep -Ev '^#|^$' tasks/smoke.txt)
-[[ ${#tasks[@]} == 3 ]]
+taskfile=tasks/smoke.txt
+count=3
+if [[ $stage == wide10 ]]; then
+  taskfile=tasks/wide10.txt
+  count=10
+fi
+mapfile -t tasks < <(grep -Ev '^#|^$' "$taskfile")
+[[ ${#tasks[@]} == "$count" ]]
 for task in "${tasks[@]}"; do
   [[ -f $dataset/tasks/$task/task.toml ]]
   args+=(-i "$task")
