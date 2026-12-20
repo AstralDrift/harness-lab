@@ -56,3 +56,15 @@ Use `scripts/wide10.sh TAG` with a fresh suffix on an idle deployment. It checks
 For a serial awl job with one attempt per task, run `python3 scripts/measure.py wide10-glimmer-awl-TAG wide10`. This counts requests that started after a Harbor agent timeout separately when they match awl session timestamps before the trial finished. Those calls still cost model time. They cannot turn a timeout into a pass. Missing or ambiguous trial coverage stops measurement.
 
 Watch a running batch with `watch -n 15 python3 scripts/progress.py TAG`. The wide10 runner pins awl to the original W1 baseline (b0041d3). The [reliability experiments](scorecard/awl-reliability-w1.md) used a later control (29981ce) and separate job tags.
+
+## Release comparison
+
+Use the same clean awl checkout for the binary and adapter. Build the candidate as in [the awl instructions](prompts/harnesses/awl.md), then run these sequentially from the repository root with the model slot free.
+
+```bash
+export HLAB_SHA=$(git -C ~/Dev/awl rev-parse --short HEAD)
+HLAB_STAGE=wide10 scripts/wide10.sh "rc-$HLAB_SHA" awl &&
+HLAB_STAGE=wide20 scripts/wide10.sh "rc-$HLAB_SHA"
+```
+
+The first stage repeats W1 for awl alone. The second runs Pi, Oppi, goose and awl on 20 distinct text tasks outside W1 and smoke. This is a curated local comparison. The two stages have separate results and should be scored separately. Use fresh tags on retries. Run `python3 scripts/progress.py TAG wide20` for the second stage. Each output folder records the awl revision, harness list, task list and Harbor configurations.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only progress snapshot for the wide10 runner."""
+"""Read-only progress snapshot for the wide benchmark runner."""
 import json
 import subprocess
 import sys
@@ -10,17 +10,20 @@ from score import load_job, read_list
 
 root = Path(__file__).resolve().parents[1]
 tag = sys.argv[1] if len(sys.argv) > 1 else "w1"
-out = root / "scorecard/filled" / f"wide10-{tag}"
+stage = sys.argv[2] if len(sys.argv) > 2 else "wide10"
+if stage not in ("wide10", "wide20"):
+    sys.exit("expected wide10 or wide20")
+out = root / "scorecard/filled" / f"{stage}-{tag}"
 tasks = read_list(out / "tasks.txt")
-agents = ["pi", "oppi", "goose", "awl"]
+agents = (out / "agents.txt").read_text().split() if (out / "agents.txt").exists() else ["pi", "oppi", "goose", "awl"]
 status = (out / "status").read_text().splitlines()
-state = subprocess.run(["systemctl", "--user", "is-active", f"hlab-wide10-{tag}"],
+state = subprocess.run(["systemctl", "--user", "is-active", f"hlab-{stage}-{tag}"],
                        capture_output=True, text=True).stdout.strip()
 rows = []
 done = 0
 active = ""
 for agent in agents:
-    path = root / "jobs" / f"wide10-glimmer-{agent}-{tag}"
+    path = root / "jobs" / f"{stage}-glimmer-{agent}-{tag}"
     try:
         job = load_job(path, proxy_dir=path.parent / "proxy")
     except (json.JSONDecodeError, FileNotFoundError):

@@ -6,7 +6,7 @@ agent=${1:?expected oppi, goose, pi or awl}
 tag=${2:?unique run suffix required}
 [[ $tag =~ ^[a-zA-Z0-9_-]+$ ]]
 stage=${HLAB_STAGE:-smoke}
-[[ $stage == smoke || $stage == light || $stage == wide10 ]]
+[[ $stage == smoke || $stage == light || $stage == wide10 || $stage == wide20 ]]
 job=$stage-glimmer-$agent-$tag
 [[ ! -e jobs/$job && ! -e jobs/proxy/$job.jsonl ]] || { echo "Job already exists" >&2; exit 1; }
 case ${3:-check} in
@@ -62,6 +62,9 @@ count=3
 if [[ $stage == wide10 ]]; then
   taskfile=tasks/wide10.txt
   count=10
+elif [[ $stage == wide20 ]]; then
+  taskfile=tasks/wide20.txt
+  count=20
 fi
 mapfile -t tasks < <(grep -Ev '^#|^$' "$taskfile")
 [[ ${#tasks[@]} == "$count" ]]
