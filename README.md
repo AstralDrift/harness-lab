@@ -1,8 +1,8 @@
 # harness-lab
 
-Benchmark [awl](https://github.com/AstralDrift/awl) against mini-swe-agent and goose on Muse Glimmer 1.5 INT4 Q4_K. Pi is the smoke control. See [selection and first results](HARNESSES.md) and the [protocol](PROTOCOL.md). These are local measurements.
+Benchmark [awl](https://github.com/AstralDrift/awl) against Oppi and goose on Muse Glimmer 1.5 INT4 Q4_K. Pi is the smoke control. See [selection](HARNESSES.md) and the [protocol](PROTOCOL.md). See the [four-harness smoke results](scorecard/smoke-glimmer-s1.md).
 
-## Light run
+## Four-harness smoke run
 
 Read [operator rules](prompts/00-operator.md). Verify the [serve](prompts/01-serve.md), [proxy](prompts/02-reachability.md), [dataset and oracle](prompts/run.md) and [clean awl build](prompts/harnesses/awl.md). Use Harbor 0.24.0 installed via uv, Docker Compose, Bash, Git and Python 3. Harbor installs reference pins inside task containers.
 
@@ -11,15 +11,15 @@ From this directory, check configuration without inference. Choose a fresh suffi
 ```bash
 python3 -m unittest discover -s tests
 scripts/light.sh pi r2
-scripts/light.sh mini-swe-agent r2
+scripts/light.sh oppi r2
 scripts/light.sh goose r2
-scripts/light.sh awl b0041d3
+scripts/light.sh awl r2
 ```
 
-Append `run` to launch one job when the slot is free. Existing valid reference jobs can be reused on an unchanged deployment. Optional Cline diagnostic is `scripts/light.sh cline-cli r2` with the same launch convention. Score only matching jobs together.
+Append `run` to launch one job when the slot is free. Existing valid reference jobs can be reused on an unchanged deployment. Oppi downloads one checksum-pinned extension via curl. Set `HLAB_STAGE=light` for a separately named light repeat on the same tasks. Score only matching jobs together.
 
 ```bash
-scripts/score.py jobs/light-glimmer-{pi,mini-swe-agent,goose,awl-b0041d3} --tasks tasks/smoke.txt
+scripts/score.py jobs/smoke-glimmer-{pi,oppi,goose,awl}-r2 --tasks tasks/smoke.txt
 ```
 
 ## Improve awl

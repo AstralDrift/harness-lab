@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# One serial light job. Resolve config unless explicitly launched.
+# One serial smoke or light job. Resolve config unless explicitly launched.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-agent=${1:?expected mini-swe-agent, goose, pi, cline-cli or awl}
+agent=${1:?expected oppi, goose, pi or awl}
 tag=${2:?unique run suffix required}
 [[ $tag =~ ^[a-zA-Z0-9_-]+$ ]]
-job=light-glimmer-$agent-$tag
+stage=${HLAB_STAGE:-smoke}
+[[ $stage == smoke || $stage == light ]]
+job=$stage-glimmer-$agent-$tag
 [[ ! -e jobs/$job && ! -e jobs/proxy/$job.jsonl ]] || { echo "Job already exists" >&2; exit 1; }
 case ${3:-check} in
   check) mode=(--print-config);;
@@ -35,10 +37,13 @@ args=(-a "$agent" -m "openai/$HLAB_MODEL")
 case $agent in
   pi) args+=(--effort xhigh --ak version=1.2.0 --ak model_api=openai-completions);;
   goose) args+=(--effort max --ak version=v1.63.0 --ak context_limit=524288);;
-  mini-swe-agent) args+=(--ak version=2.4.6
-    --ak 'config={"model":{"model_kwargs":{"reasoning_effort":"xhigh"}}}'
-    --ak 'litellm_model_registry={"muse-glimmer-1.5":{"max_input_tokens":524288,"litellm_provider":"openai","supports_reasoning":true}}');;
-  cline-cli) args+=(--effort xhigh --ak cline_version=3.0.74 --ae CLINE_TRUST_WORKSPACE=1);;
+  oppi)
+    export PYTHONPATH=$PWD/scripts
+    if [[ ! -f cache/oppi.ts ]]; then
+      curl -fsSL --retry 2 https://raw.githubusercontent.com/huggingface/oppi/69332e8895509ca4c76d756fbe5dcd53316d23c3/extension/oppi.ts -o cache/oppi.ts
+    fi
+    echo '7817c51668c6e237c332b252769cc026767c87a8743bf41a835464c14453a1a7  cache/oppi.ts' | sha256sum -c - >&2
+    args=(-a oppi_agent:Oppi -m "openai/$HLAB_MODEL" --effort xhigh --ak version=1.2.0 --ak model_api=openai-completions);;
   awl)
     repo=${AWL_REPO:-$HOME/Dev/awl}
     sha=${HLAB_SHA:-b0041d3}

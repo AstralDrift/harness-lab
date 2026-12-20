@@ -4,8 +4,8 @@ What is not built yet, and why. What is built is in the code, `tests/`, and the 
 
 ## Order of work
 
-1. Pi smoke and reference light runs passed. See HARNESSES.md.
-2. Run the frozen awl build last on the same tasks.
+1. All four smoke jobs passed. See scorecard/smoke-glimmer-s1.md.
+2. Keep awl b0041d3 as the frozen control for the first wider comparison.
 3. Freeze a wider split before tuning. Keep Glimmer fixed.
 
 Every step that sends a completion waits until the person says the model is free.

@@ -46,6 +46,25 @@ class Score(unittest.TestCase):
             f.write('{"status":200,"cut":false}\n')
         self.assertEqual(score.load_job(job, proxy_dir=self.root).mean(), 0)
 
+    def test_serial_trials_do_not_share_replies(self):
+        job = self.root / "smoke-glimmer-oppi"
+        for name, minute in [("a", 0), ("b", 2)]:
+            trial(job, name, name, reward=1)
+            path = job / name / "result.json"
+            result = json.loads(path.read_text())
+            result["agent_execution"] = {
+                "started_at": f"2026-12-19T10:0{minute}:00Z",
+                "finished_at": f"2026-12-19T10:0{minute}:59Z",
+            }
+            path.write_text(json.dumps(result))
+        rows = [{"t0": score._ts("2026-12-19T10:00:10Z"), "status": 200, "model_s": 2},
+                {"t0": score._ts("2026-12-19T10:02:10Z"), "status": 599, "model_s": 0.03}]
+        (self.root / (job.name + ".jsonl")).write_text("\n".join(map(json.dumps, rows)))
+        measured = score.load_job(job, proxy_dir=self.root)
+        self.assertEqual(measured.task_scores(), {"a": 1})
+        self.assertEqual(measured.gaps(), ["b"])
+        self.assertEqual(measured.model_s(), 2.03)
+
     def test_outcome_rules(self):
         job = self.root / "light-glimmer-pi"
         trial(job, "a__1", "a", reward=1.0)

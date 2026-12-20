@@ -10,7 +10,7 @@ For each trial directory under `jobs/<job>/`:
 
 ## Script
 
-Glimmer jobs require a proxy log with a complete HTTP 200 response. Missing logs and total outages are gaps. Inspect mixed failures manually because the log covers the whole job. Keep failed diagnostics out of shared-task comparisons.
+Glimmer jobs require a proxy log with a complete HTTP 200 response. Missing logs and total outages are gaps. The scorer matches proxy request starts to each serial trial’s agent execution window. For old records without execution times it falls back to a job-wide check. Inspect those mixed logs manually. Keep failed diagnostics out of shared-task comparisons.
 
 `scripts/score.py` applies every rule below. Run it on the cell's jobs and paste its table onto the card:
 

@@ -74,6 +74,11 @@ class Job:
         p, c, k = self.harbor_tokens
         return {"prompt": p, "completion": c, "cached": k, "source": "harbor"}
 
+    def model_s(self):
+        if not self.proxy_rows or any(row.get("model_s") is None for row in self.proxy_rows):
+            return None
+        return round(sum(row["model_s"] for row in self.proxy_rows), 3)
+
     def wall_s(self):
         return round(self.t1 - self.t0) if self.t0 is not None else None
 
@@ -84,11 +89,10 @@ def load_job(path, invalid=(), proxy_dir=None):
     log = Path(proxy_dir) / f"{job.name}.jsonl" if proxy_dir else None
     if log and log.exists():
         job.proxy_rows = [json.loads(x) for x in log.read_text().splitlines() if x.strip()]
-    # Metering is job-wide. Mixed logs cannot identify individual failed trials.
+    # Serial Harbor trials share one log. Match request starts to agent execution.
     metered = proxy_dir is not None and "-glimmer-" in job.name
-    no_reply = (metered or job.proxy_rows is not None) and not any(
-        row.get("status") == 200 and not row.get("cut") for row in (job.proxy_rows or [])
-    )
+    replies = [row for row in job.proxy_rows or []
+               if row.get("status") == 200 and not row.get("cut")]
     for f in sorted(path.glob("*/result.json")):
         r = json.loads(f.read_text())
         trial = r.get("trial_name") or f.parent.name
@@ -103,6 +107,13 @@ def load_job(path, invalid=(), proxy_dir=None):
         if trial in invalid:
             job.unscored[task].append("invalid")
             continue
+        execution = r.get("agent_execution") or {}
+        start, end = execution.get("started_at"), execution.get("finished_at")
+        answered = bool(replies)
+        if metered and start and end:
+            lo, hi = _ts(start), _ts(end)
+            answered = any(lo <= row["t0"] <= hi for row in replies if "t0" in row)
+        no_reply = (metered or job.proxy_rows is not None) and not answered
         if no_reply and (reward is not None or exc == "AgentTimeoutError"):
             job.unscored[task].append("no complete proxy response")
             job.exceptions["ProxyUnavailable"] += 1
@@ -172,6 +183,7 @@ def main(argv=None):
         row = {"job": j.name, "agent": j.agent, "versions": dict(j.versions), "tasks_scored": len(j.attempts),
                "gaps": sorted(j.gaps()), "mean": j.mean(), "shared_mean": j.mean(shared) if shared else None,
                "ranked": j.ranked(tasks) if tasks else None, "reliability": j.reliability(),
+               "requests": len(j.proxy_rows or []), "model_s": j.model_s(),
                "tokens": j.tokens(), "wall_s": j.wall_s(), "exceptions": dict(j.exceptions)}
         if o.ref and j.name != Path(o.ref).name:
             ref = next(x for x in jobs if x.name == Path(o.ref).name)
@@ -183,15 +195,15 @@ def main(argv=None):
         return 0
     print(f"shared tasks: {len(shared)}")
     print("| Job | Agent | Scored tasks | Gaps | Mean % | Shared mean % | Ranked | Rel. tasks | All 3 % | Any % "
-          "| Prompt tok | Completion tok | Tok source | Wall s | vs ref |")
-    print("|" + " --- |" * 15)
+          "| Prompt tok | Completion tok | Tok source | Requests | Model s | Wall s | vs ref |")
+    print("|" + " --- |" * 17)
     for r in out:
         rel, tok, v = r["reliability"], r["tokens"], r.get("vs_ref")
         vs = f"{100 * v['diff']:+.1f} [{100 * v['lo']:+.1f}, {100 * v['hi']:+.1f}] {v['verdict']}" if v else "-"
         print(f"| {r['job']} | {r['agent']} | {r['tasks_scored']} | {len(r['gaps'])} | {pct(r['mean'])} "
               f"| {pct(r['shared_mean'])} | {'-' if r['ranked'] is None else r['ranked']} | {rel['tasks']} "
               f"| {pct(rel['all'])} | {pct(rel['any'])} | {tok['prompt']} | {tok['completion']} | {tok['source']} "
-              f"| {r['wall_s']} | {vs} |")
+              f"| {r['requests']} | {r['model_s']} | {r['wall_s']} | {vs} |")
     for r in out:
         if r["exceptions"] or r["gaps"]:
             print(f"{r['job']}: exceptions {r['exceptions']}; gaps {r['gaps']}")

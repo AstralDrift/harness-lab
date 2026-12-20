@@ -33,7 +33,7 @@ References, read when needed:
 
 ## Local target
 
-Use ~/Dev/harness-lab with ~/Dev/awl. Keep Muse Glimmer 1.5 INT4 Q4_K at xhigh and 524288 throughout. Use mini-swe-agent and goose as references and Pi as the smoke control. See README.md for the pinned light runner. The three smoke tasks are saturated. Exclude them from held-out evaluation and freeze a wider split before proposing changes. A missing proxy log or a run with no complete response is a setup gap. Never accept a lever from smoke results.
+Use ~/Dev/harness-lab with ~/Dev/awl. Keep Muse Glimmer 1.5 INT4 Q4_K at xhigh and 524288 throughout. Use Oppi and goose as references and Pi as the smoke control. See README.md for the pinned smoke runner. The three smoke tasks are saturated. Exclude them from held-out evaluation and freeze a wider split before proposing changes. A missing proxy log or a run with no complete response is a setup gap. Never accept a lever from smoke results.
 
 ## 0. Before touching anything
 
