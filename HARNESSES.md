@@ -16,9 +16,9 @@ Reserve four-way runs for release comparisons that need all four. Compare resolv
 ## Setup gaps from the first pass
 
 - Cline 3.0.74 exited before inference. One optional diagnostic retry uses CLINE_TRUST_WORKSPACE=1 inside the disposable task container. Check the proxy before considering promotion.
-- OpenCode 2.2.6 returned npm ETARGET. Keep the pin frozen.
+- OpenCode 2.2.6 returned npm ETARGET because Harbor 0.24.0 installs `opencode-ai`, which serves 1.x. OpenCode 2 is `@opencode/cli`, and 2.2.6 is there. See [its file](prompts/harnesses/opencode.md) for the adapter it needs.
 - Hermes v0.22.1 failed Harbor's version probe. OpenClaw 2026.11.1 requires Node 24.16+ while Harbor installs Node 22. Host installations cannot repair those container steps.
 - fx 0.0.16 used Vercel authentication and returned 401 without reaching our proxy.
-- OpenHands SDK 1.62.0 had 45 cut requests with status 599. The underlying disconnect is unresolved.
+- OpenHands SDK 1.62.0 had 45 requests end in status 599 within 26 ms, with no reply from the gateway. Qwen Code had used the same proxy without errors a minute earlier. The cause is unresolved. See [its file](prompts/harnesses/openhands-sdk.md).
 
 Keep these jobs out of the comparison. No automatic upgrades or Harbor patches.

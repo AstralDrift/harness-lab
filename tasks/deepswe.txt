@@ -6,38 +6,31 @@
 # after `harbor datasets list` shows that same commit. Otherwise clone the pin
 # and pass -p on the tasks directory.
 #
-# The live method scores 108 of 113 tasks at this pin.
-# Footnotes from the method page, copied 2026-12-19:
-#
-# Drop from the comparable cell:
+# The board scores 108 of the 113 tasks. Its configuration (index.json of v0.1.20) names the five it drops:
 #   helm-unified-manifest-stream
 #     Its reference solution fails 4 of 5 target tests on HF Sandbox.
-#     No harness can pass it.
 #   vulture-persistent-analysis-cache
 #     Its grader fails correct solutions that add their options at the top
-#     of the DEFAULTS dict (13 of 15 early trials that passed all target
-#     tests failed this way).
-#
-# Keep, and copy the footnote onto the card:
+#     of the DEFAULTS dict.
 #   langchain-request-coalescing
-#     A no-op check reported a stale test snapshot. Historical trials on
-#     the pinned image passed. The check does not show those trials were
-#     impossible.
+#     A no-op check reported a stale test snapshot.
 #   narwhals-rolling-window-suite
 #     A no-op check reported unrelated failures with polars 1.40 or later.
-#     Historical trials on the pinned image passed.
 #   skrub-duration-encoding
-#     A no-op check reported unrelated deprecation failures with polars
-#     1.40 or later. Historical trials on the pinned image passed.
+#     A no-op check reported unrelated deprecation failures with polars 1.40 or later.
+# Drop all five from the comparable cell.
 #
-# Those three footnotes do not make five named drops. 113 minus the two
-# drops is 111. The live page says 108. Do not drop the three kept tasks
-# to force the count to 108. A headline that claims "108" names the three
-# further exclusions from the board's own task list.
+# What a run here needs. Read from the pin, the image manifests and Harbor 0.24.0's code. Nothing was run.
 #
-# Network: a new DeepSWE run is offline, the rule since 2026-10-23.
-# Older board cells mix online and offline trials. Harbor 0.24.0 on this
-# machine has no CLI flag that overrides a task's network_mode. Read
-# network_mode from each task.toml. A public task is an online trial.
-# Keep it out of the offline mean. Hermes Agent's keyless web search
-# stays on, including on Terminal-Bench, where the shell has the network.
+# Network: the board runs the agent offline. The four task.toml files read at the pin say
+#   network_mode = "no-network" for the agent and the verifier. Check the rest after cloning.
+#   compose/gateway-net.yaml.in must not be used as it is. It gives `main` its own networks, and Harbor then
+#   leaves `main` out of its egress control, so the agent would stay online. An offline overlay has to join
+#   harbor-docker-egress-control-sidecar to the gateway network instead, with --allow-agent-host for the proxy.
+#   Prove it before a trial: from the agent phase the proxy answers and github.com does not.
+# Time: the agent timeout is 10800 s and the verifier's 1800 s. Public trials average 0.5 h (Qwen4 high) and
+#   1.1 h (Inkling 2 Mini max). Scaled by the ratio measured on wide10 and wide20 (0.37 to 0.61), expect 0.3 to
+#   0.5 h a trial, so 32 to 53 h for one attempt at 108 tasks and 4 to 7 days for three, per harness.
+# Disk: one prebuilt image per task. Four manifests came to 0.8 to 1.2 GB compressed, 0.7 GB of it shared.
+#   For 108 tasks that is about 35 GB to download and, at two to three times that unpacked, 70 to 110 GB.
+# Memory: 8 GB and 2 CPUs per container. The verifier runs in a separate container.

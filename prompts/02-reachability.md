@@ -42,7 +42,7 @@ export OPENAI_BASE_URL=$HLAB_PROXY/run/$JOB/v1 OPENAI_API_BASE=$HLAB_PROXY/run/$
 
 Pass `--extra-docker-compose "$PWD/cache/gateway-net.yaml"` on every `harbor run`.
 
-On a DeepSWE task whose `network_mode` is `no-network`, also pass `--allow-agent-host "$HLAB_PROXY_IP"` so the agent can still reach the model. Harbor ignores that flag when the task network is public.
+Do not use this overlay on a task whose `network_mode` is `no-network`, such as DeepSWE. It would leave the agent online. `tasks/deepswe.txt` says what is needed instead.
 
 ## Stop
 

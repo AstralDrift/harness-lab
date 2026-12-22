@@ -1,0 +1,110 @@
+import contextlib
+import io
+import sys
+import tempfile
+from pathlib import Path
+from unittest import TestCase
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import ab
+import ledger
+
+PRICE = (1, 1, 1)  # cost is then prompt tokens / 1000
+
+
+def rows(*pairs):
+    """Pairs of (task, reference passed, candidate passed, reference units, candidate units)."""
+    out = []
+    for i, (task, *cells) in enumerate(pairs):
+        for j, arm in enumerate(("old", "new")):
+            out.append(dict(job=f"j{2 * i + j}-{arm}", pair=i, arm=arm, task=task, sha256=arm * 2, env={}, status="scored",
+                            passed=cells[j], prompt=1000 * cells[2 + j], cached=0, tokens=0, window=[0, 86400 * (i + 1)]))
+    return out
+
+
+def decide(*pairs, confirm=()):
+    got = ab.decide(rows(*pairs), "old", "new", PRICE, confirm)
+    return got["verdict"], got["reason"]
+
+
+class Rule(TestCase):
+    def test_cheaper_with_equal_solves(self):
+        pairs = [(t, 1, 1, 10, 6) for t in "abcdef"]
+        self.assertEqual(decide(*pairs), ("accepted", "lower cost, no solve claim: pairs won 0, lost 0"))
+        got = ab.decide(rows(*pairs), "old", "new", PRICE)
+        self.assertEqual((got["cost"], got["cost_ci"], got["ci_over"]), ({"old": 60, "new": 36}, [-4.0, -4.0, -4.0], "tasks"))
+
+    def test_guardrail_beats_a_saving(self):
+        one, two = ([(t, 1, int(t not in lost), 10, 6) for t in "abcdef"] for lost in ("a", "ab"))
+        self.assertEqual(decide(*one), ("accepted", "lower cost, no solve claim: pairs won 0, lost 1"))
+        self.assertEqual(decide(*two), ("rejected", "solves guardrail: pairs won 0, lost 2"))
+
+    def test_no_saving(self):
+        self.assertEqual(decide(*[(t, 1, 1, 10, 6 if t in "abc" else 14) for t in "abcdef"]),
+                         ("rejected", "no cost saving shown: the 95% interval reaches 0"))
+        # Solves alone buy nothing off the confirm list.
+        self.assertEqual(decide(*[(t, 0, 1, 10, 10) for t in "abcdef"])[0], "rejected")
+
+    def test_cheap_failures_are_not_a_saving(self):
+        pairs = [("a", 1, 1, 10, 11)] + [(t, 0, 0, 10, 2) for t in "bcdefghij"]
+        self.assertEqual(decide(*pairs), ("rejected", "cheaper only where a trial failed"))
+
+    def test_too_little_evidence(self):
+        self.assertEqual(decide(*[(t, 1, 1, 10, 6) for t in "abcde"]), ("repeat", "5 complete pairs, the rule needs 6"))
+        self.assertEqual(decide(*[(t, 1, 1, 10, 6) for t in "aabbcc"]), ("repeat", "cheaper on 3 tasks only, the rule needs 5"))
+
+    def test_solve_claim_needs_the_whole_confirm_list(self):
+        pairs = [(t, 0, 1, 10, 11) for t in "abcdef"]
+        self.assertEqual(decide(*pairs, confirm="abcdef"),
+                         ("accepted", "higher solve rate on the confirm list: pairs won 6, lost 0"))
+        self.assertEqual(decide(*pairs, confirm="abcdefg")[0], "rejected")
+        self.assertEqual(decide(*[(t, 0, 1, 10, 12) for t in "abcdef"], confirm="abcdef")[0], "rejected")
+
+
+class Ledger(TestCase):
+    def line(self, name, verdict):
+        x = ledger.entry(name, "h", rows(*[(t, 1, 1, 10, 6) for t in "abcdef"]), "old", 12, "m", "e", PRICE)
+        return dict(x, verdict=verdict)
+
+    def test_entry(self):
+        x = self.line("one", "accepted")
+        self.assertEqual({k: x[k] for k in ("name", "finished", "reference", "candidate", "jobs", "gaps", "pairs", "solves")},
+                         dict(name="one", finished="1970-01-07", reference=dict(label="old", sha256="oldold", env={}),
+                              candidate=dict(label="new", sha256="newnew", env={}), jobs=["j0-old", "j11-new"], gaps=0,
+                              pairs=6, solves={"old": 6, "new": 6}))
+
+    def test_unfinished_refused(self):
+        got = rows(("a", 1, 1, 10, 6))
+        with self.assertRaisesRegex(ab.Refused, "2 of 4 trials started, 0 without"):
+            ledger.entry("x", "h", got, "old", 4, "m", "e", PRICE)
+        got[1]["status"] = "pending"
+        with self.assertRaisesRegex(ab.Refused, "2 of 2 trials started, 1 without"):
+            ledger.entry("x", "h", got, "old", 2, "m", "e", PRICE)
+
+    def test_append_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.jsonl"
+            ledger.add(path, self.line("one", "accepted"))
+            first = path.read_text()
+            ledger.add(path, self.line("two", "rejected"))
+            self.assertTrue(path.read_text().startswith(first))
+            with self.assertRaisesRegex(ab.Refused, "two is already in the ledger"):
+                ledger.add(path, self.line("two", "accepted"))
+            self.assertEqual([x["name"] for x in ledger.read(path)], ["one", "two"])
+
+    def test_show_and_plateau(self):
+        last = lambda *verdicts: ledger.show([self.line(str(i), v) for i, v in enumerate(verdicts)]).splitlines()[-1]
+        self.assertEqual(ledger.show([self.line("one", "accepted")]).splitlines()[2],
+                         "| 1970-01-07 | one: new against old | 6 | 6 | 6 / 6 | 60 / 36 | -40% | accepted | lower cost, no solve claim: pairs won 0, lost 0 |")
+        self.assertEqual(last("rejected", "accepted", "rejected", "repeat", "rejected"),
+                         "2 rejected in a row since the last accepted change. Plateau at 3.")
+        self.assertEqual(last("accepted", "rejected", "rejected", "rejected"),
+                         "3 rejected in a row since the last accepted change. Plateau: write the STATUS section before trying another lever.")
+
+    def test_committed_ledger(self):
+        got = {x["name"]: (x["verdict"], x["pairs"], x["candidate"]["sha256"][:8]) for x in ledger.read(ledger.FILE)}
+        self.assertEqual((got["simple041"], got["preserve041"]), (("accepted", 24, "1cf5f429"), ("rejected", 6, "21268f36")))
+
+    def test_override_needs_a_reason(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            ledger.main(["add", "x.json", "--hypothesis", "h", "--verdict", "accepted"])

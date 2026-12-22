@@ -1,0 +1,241 @@
+import contextlib
+import fcntl
+import hashlib
+import io
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+from unittest import TestCase, mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import ab
+
+ADAPTER = '''
+env = {k: v for k, v in os.environ.items() if k.startswith("AWL_") and k not in ("AWL_BIN", "AWL_KEY", "AWL_TB_DEADLINE")}
+'''
+# Stands in for Harbor. The trial's outcome comes from outcomes.json, keyed by job number.
+HARBOR = '''#!/usr/bin/env python3
+import json, os, pathlib, sys
+arg = dict(zip(sys.argv, sys.argv[1:]))
+job, task = arg["--job-name"], arg["-i"]
+with open("ran.jsonl", "a") as f:
+    f.write(json.dumps([job, task, {k: v for k, v in os.environ.items() if k.startswith("AWL_")}]) + "\\n")
+sys.path.insert(0, os.environ["TESTS"])
+import test_ab
+kind = json.load(open("outcomes.json")).get(job.split("-")[2], "pass")
+if kind == "crash":
+    sys.exit(1)
+test_ab.trial(pathlib.Path("jobs"), job, task, kind)
+'''
+
+
+def call(t0, status=200, prompt=1000, cached=400, out=30):
+    return dict(t0=t0, status=status, model_s=1.5, prompt_tokens=prompt, cached_tokens=cached, completion_tokens=out,
+                cut=False, sent={"reasoning_effort": "xhigh"})
+
+
+def trial(jobs, job, task, kind="pass", start=10, calls=None):
+    """kind: pass, fail, timeout, late-pass, noverdict or 500. The agent runs from start to start+10, the trial to +20."""
+    d = jobs / job / f"{task}__x{start}"
+    (d / "verifier").mkdir(parents=True)
+    at = "1970-01-01T00:00:{:02}Z".format
+    exc = {"timeout": "AgentTimeoutError", "late-pass": "AgentTimeoutError", "noverdict": "RuntimeError"}.get(kind)
+    good = kind in ("pass", "late-pass", "500")
+    (d / "config.json").write_text(json.dumps({"task": {"path": "/t/" + task}}))
+    (d / "result.json").write_text(json.dumps(dict(
+        task_name="terminal-bench/" + task, finished_at=at(start + 20), agent_info={"version": "1"},
+        agent_execution={"started_at": at(start), "finished_at": at(start + 10)},
+        exception_info=exc and {"exception_type": exc},
+        verifier_result=None if kind in ("noverdict", "timeout") else {"rewards": {"reward": float(good)}})))
+    (d / "verifier/ctrf.json").write_text(json.dumps({"results": {"tests": [
+        dict(name="test_outputs.py::test_a", status="passed"),
+        dict(name="test_outputs.py::test_b", status="passed" if good else "failed")]}}))
+    (jobs / "proxy").mkdir(exist_ok=True)
+    calls = calls or [call(start + 1), call(start + 2, 500 if kind == "500" else 200, 2000, 1000, 60)]
+    with open(jobs / "proxy" / (job + ".jsonl"), "a") as f:
+        f.writelines(json.dumps(c) + "\n" for c in calls)
+
+
+class Lab(TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.lab = Path(tmp.name)
+        for d in ("jobs/proxy", "bin", "awl/arena/harbor", *(f"cache/terminal-bench-2-1/tasks/{t}" for t in "xy")):
+            (self.lab / d).mkdir(parents=True)
+        for t in "xy":
+            (self.lab / f"cache/terminal-bench-2-1/tasks/{t}/task.toml").touch()
+        (self.lab / "cache/gateway-net.yaml").touch()
+        (self.lab / "awl/arena/harbor/awl_agent.py").write_text(ADAPTER)
+        (self.lab / "bin/harbor").write_text(HARBOR)
+        (self.lab / "bin/harbor").chmod(0o755)
+        self.outcomes()
+        for name in ("old", "new"):
+            (self.lab / name).write_bytes(name.encode() + b"\0AWL_THINK_MAX\0AWL_PROFILE\0AWL_SYSTEM\0AWL_REASONING\0")
+        self.exp = dict(name="t", model="m", effort="xhigh", first_job=500, tasks=["x", "y", "x"], arms=[
+            dict(label=n, binary=n, sha256=hashlib.sha256((self.lab / n).read_bytes()).hexdigest()) for n in ("old", "new")])
+        self.exp["arms"][1]["env"] = {"AWL_THINK_MAX": "64"}
+        env = dict(HLAB_PROXY="http://secret-address", HLAB_MODEL="m", HLAB_EFFORT="xhigh", AWL_REPO=str(self.lab / "awl"),
+                   AWL_THINK_MAX="host", TESTS=str(Path(__file__).parent), PATH=f"{self.lab}/bin:{os.environ['PATH']}")
+        for p in (mock.patch.dict(os.environ, env), mock.patch.object(ab, "reach", return_value=None),
+                  mock.patch.object(ab, "other_harbor", return_value=False)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def outcomes(self, **kinds):
+        (self.lab / "outcomes.json").write_text(json.dumps({k[1:]: v for k, v in kinds.items()}))
+
+    def ab(self, command, *args):
+        """(exit code, stdout, stderr)"""
+        if not args:
+            (self.lab / "exp.json").write_text(json.dumps(self.exp))
+            args = [str(self.lab / "exp.json")]
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = ab.main([command, "--lab", str(self.lab), *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def ran(self):
+        path = self.lab / "ran.jsonl"
+        return [json.loads(s) for s in path.read_text().splitlines()] if path.exists() else []
+
+    def state(self):
+        return json.loads((self.lab / "scorecard/filled/ab-t.json").read_text())
+
+
+class Check(Lab):
+    def test_ok_starts_nothing(self):
+        code, out, _ = self.ab("check")
+        self.assertEqual((code, out), (0, "ok: 6 trials, awl-verify-500-old to awl-verify-505-old, 0 already started\n"))
+        self.assertEqual(self.ran(), [])
+
+    def test_problems(self):
+        (self.lab / "new").write_bytes(b"other")
+        (self.lab / "jobs/proxy/awl-verify-503-control.jsonl").touch()
+        self.exp["tasks"].append("z")
+        del os.environ["HLAB_MODEL"]
+        code, _, err = self.ab("check")
+        self.assertEqual(code, 1)
+        for text in ("new: sha256 is", "AWL_THINK_MAX unsupported: this binary does not know it", "no task z",
+                     "job number taken: awl-verify-503-control.jsonl", "HLAB_MODEL is not set"):
+            self.assertIn(text, err)
+        self.assertNotIn("secret-address", err)
+
+    def test_env(self):
+        binary = (self.lab / "old").read_bytes()
+        for key, value, ok in (("AWL_THINK_MAX", "64", True), ("AWL_TB_DEADLINE", "on", True), ("AWL_PROFILE", "off", True),
+                               ("AWL_TB_DEADLINE", "soon", False), ("AWL_PROFILE", "p.txt", False), ("AWL_THINK", "1", False),
+                               ("AWL_SYSTEM", "p.txt", False), ("AWL_SANDBOX_NET", "on", False), ("AWL_KEY", "k", False),
+                               ("AWL_REASONING", "low", False), ("TB_AGENT_CTX", "1", False)):
+            self.assertEqual(ab.env_problem(key, value, ADAPTER, binary) is None, ok, (key, value))
+        self.assertIsNotNone(ab.env_problem("AWL_THINK_MAX", "64", "env = {}", binary))
+
+
+class Run(Lab):
+    def test_batch(self):
+        self.outcomes(_501="500", _502="crash", _503="timeout", _505="fail")
+        code, _, err = self.ab("run")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual([r[:2] for r in self.ran()], [
+            ["awl-verify-500-old", "x"], ["awl-verify-501-new", "x"], ["awl-verify-502-new", "y"],
+            ["awl-verify-503-old", "y"], ["awl-verify-504-new", "x"], ["awl-verify-505-old", "x"]])
+        old, new = self.ran()[0][2], self.ran()[1][2]
+        self.assertNotIn("AWL_THINK_MAX", old)
+        self.assertEqual(new["AWL_THINK_MAX"], "64")
+        self.assertEqual((new["AWL_BIN"], new["AWL_REASONING"], new["AWL_MAX_TOKENS"], new["AWL_TB_URL"]),
+                         (str(self.lab / "new"), "xhigh", "0", "http://secret-address/run/awl-verify-501-new"))
+        rows = self.state()
+        self.assertEqual([(r["status"], r["passed"], r["reason"]) for r in rows], [
+            ("scored", 1, None), ("infra", None, "proxy status 500 on 1 of 2 calls"),
+            ("infra", None, "Harbor ended without a trial result"), ("timeout", 0, None), ("scored", 1, None), ("scored", 0, None)])
+        self.assertEqual({k: rows[0][k] for k in ab.COUNTS}, dict(calls=2, tokens=90, seconds=3.0, prompt=3000, cached=1400))
+        self.assertEqual((rows[0]["arm"], rows[0]["sha256"]), ("old", self.exp["arms"][0]["sha256"]))
+        # A second run has nothing left to do, gaps included.
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual(len(self.ran()), 6)
+        self.assertEqual(self.state(), rows)
+        code, out, _ = self.ab("report")
+        self.assertIn("1 complete pairs of 3", out)
+        self.assertIn("| x | 1 | 0 / 1 | 0 / 0 | 2 / 2 | 90 / 90 |", out)
+        self.assertIn("- old y awl-verify-503-old (timeout): test_b", out)
+        self.assertIn("- x: new solved, old did not (awl-verify-505-old, awl-verify-504-new)", out)
+        # A miss whose grader could not download its tools is a gap, not a miss.
+        failed = next((self.lab / "jobs/awl-verify-505-old").glob("*__*"))
+        (failed / "verifier/ctrf.json").unlink()
+        (failed / "verifier/test-stdout.txt").write_text("curl: (28) timed out")
+        got = ab.refresh(rows[5], self.lab / "jobs")
+        self.assertEqual((got["status"], got["passed"], got["reason"]), ("infra", None, "the verifier did not run"))
+
+    def test_resume_recovers_finished_trial(self):
+        self.outcomes(_501="crash", _502="crash", _503="crash")
+        code, _, err = self.ab("run")
+        self.assertEqual((code, len(self.ran())), (1, 4))
+        self.assertIn("3 infrastructure gaps in a row", err)
+        # As if this script had died during trial 500: launched, finished on disk, never recorded.
+        rows = self.state()
+        rows[0] = {k: v for k, v in rows[0].items() if k in (*ab.IDENTITY, "job", "pair", "binary")}
+        (self.lab / "scorecard/filled/ab-t.json").write_text(json.dumps(rows))
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual([r[0] for r in self.ran()[4:]], ["awl-verify-504-new", "awl-verify-505-old"])
+        self.assertEqual((self.state()[0]["status"], self.state()[0]["calls"]), ("scored", 2))
+
+    def test_changed_experiment_refused(self):
+        self.ab("run")
+        self.exp["arms"][1]["env"] = {"AWL_THINK_MAX": "65"}
+        code, _, err = self.ab("run")
+        self.assertEqual((code, len(self.ran())), (1, 6))
+        self.assertIn("awl-verify-501-new was run with a different env", err)
+
+    def test_slot_taken(self):
+        with open(self.lab / "jobs/wide10.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIn("another batch owns the model slot", self.ab("run")[2])
+        with mock.patch.object(ab, "other_harbor", return_value=True):
+            self.assertIn("another harbor run", self.ab("run")[2])
+        self.assertEqual(self.ran(), [])
+
+
+class Report(Lab):
+    def test_many_tasks_per_job(self):
+        jobs = self.lab / "jobs"
+        # Prompt 10000 of which 5000 cached and 300 out: 5 + 1 + 1 = 7 units at 0.15:0.03:0.5.
+        trial(jobs, "a", "x", "pass", 10, [call(5), call(11, 200, 10000, 5000, 300)])
+        trial(jobs, "a", "y", "late-pass", 30, [call(31, 200, 10000, 5000, 300), call(45, 200, 10000, 5000, 300)])
+        trial(jobs, "b", "x", "pass", 10, [call(11, 200, 2000, 1000, 240), call(12, 500, 0, 0, 0)])
+        trial(jobs, "b", "y", "fail", 30, [call(31, 200, 5000, 0, 300)])
+        trial(jobs, "c", "x", "pass", 10)
+        trial(jobs, "c", "y", "noverdict", 30)
+        rows = ab.job_rows(["a", "b", "c"], jobs)
+        table = ab.board(rows, ["x", "y"], (0.15, 0.03, 0.5))
+        self.assertEqual({k: round(v["cost"], 6) for k, v in table.items()}, {"a": 10.5, "b": 4.0, "c": 2.18})
+        self.assertEqual([round(p, 6) for p in table["a"]["parts"]], [7.5, 1.5, 1.5])
+        self.assertEqual(table["a"]["peak"], [10000, 10000])
+        self.assertEqual({w: round(x, 2) for w, x in table["a"]["overall"].items()}, {0: 38.1, 50: 69.05, 70: 81.43, 100: 100})
+        self.assertEqual({w: round(x, 2) for w, x in table["b"]["overall"].items()}, {0: 100, 50: 75, 70: 65, 100: 50})
+        self.assertIsNone(table["c"]["overall"])
+        out = self.ab("report", "--jobs", "A=a", "B=b", "--ref", "B")[1]
+        self.assertIn("## A against B", out)
+        self.assertIn("1 calls with a status other than 200: B x", out)
+        self.assertIn("1 calls started after the agent's timeout or exit, counted in its cost: A y", out)
+        self.assertIn("1 calls outside every trial (retried attempts), not counted: a", out)
+
+    def test_overlapping_trials_refused(self):
+        trial(self.lab / "jobs", "a", "x", start=10)
+        trial(self.lab / "jobs", "a", "y", start=25)
+        self.assertIn("trials overlap", self.ab("report", "--jobs", "a")[2])
+
+    def test_one_label_two_binaries_refused(self):
+        rows = []
+        for n, (arm, sha) in enumerate([("control", "1"), ("new", "2"), ("control", "3"), ("new", "2")]):
+            trial(self.lab / "jobs", f"j{n}", "x")
+            rows.append(dict(job=f"j{n}", arm=arm, task="x", sha=sha))
+        (self.lab / "rows.json").write_text(json.dumps(rows))
+        code, _, err = self.ab("report", "--rows", str(self.lab / "rows.json"))
+        self.assertEqual((code, err), (1, "ab: a label stands for more than one binary or setting: control: 1 {}, 3 {}\n"))
+
+    def test_statistics(self):
+        self.assertEqual([ab.sign_test(*x) for x in ((0, 0), (1, 1), (0, 5), (6, 0), (1, 7))],
+                         [1.0, 1.0, 0.0625, 0.03125, 0.0703125])
+        self.assertEqual(ab.interval([1, 2, 3, 4]), "no interval from 4, too few")
+        self.assertEqual(ab.interval([-3] * 5), "-3.00, 95% interval [-3.00, -3.00]")

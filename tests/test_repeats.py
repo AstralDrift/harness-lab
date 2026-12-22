@@ -26,6 +26,14 @@ class Repeats(TestCase):
             with self.assertRaises(ValueError):
                 summarize(runs)
 
+    def test_same_commit_with_another_prompt_is_not_a_repeat(self):
+        """p136-t1-b ran AWL_PLAN=on under the control's commit label, 5365 prompt bytes against 4742."""
+        a = {"x": {"passed": 1, "system_bytes": 4742}}
+        b = {"x": {"passed": 1, "system_bytes": 5365}}
+        summarize([a, a])
+        with self.assertRaises(ValueError):
+            summarize([a, b])
+
     def test_development_only(self):
         tasks = Path(__file__).resolve().parents[1] / "tasks"
         names = read_list(tasks / "focus4.txt")

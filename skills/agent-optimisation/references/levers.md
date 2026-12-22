@@ -42,6 +42,13 @@ The most common local failure is a run that stops early or leaves a sibling bug.
 
 ## 6. Instructions the harness loads (general)
 
+- **"Start with the simplest solution that meets the stated requirements."** One line in awl's system prompt.
+  - 2026-12-22, Glimmer xhigh, 24 pairs on 10 development tasks: cost down 27%, solves 19 against 19. Accepted as a cost win. The extra pairs were chosen as results came in, so the interval is optimistic (`simple041` in the ledger).
+- **"Test an input that should remain unchanged."** Added to the same prompt for transformation tasks.
+  - 2026-12-22, same cell, 6 pairs on 2 tasks: cost up 7%, solves 2 against 3. Rejected, no gain shown (`preserve041`).
+- **"Run the exact commands the request shows, names included."** Added to the same prompt for service tasks.
+  - 2026-12-22, same cell, 8 pairs on 6 tasks: cost up 55%, solves 7 against 6. Rejected, no cost saving shown: the 95% interval reaches 0 (`literal041`).
+
 - **Less but better text.**
   - 2026-12-09: AGENTS.md and PLAN.md at three sizes. See awl's `arena/notes/2026-11-01-less-but-better.md`.
   - The facts-only system prompt passed 26/40 on Terminal-Bench 2.0, like the old prompt, with three more timeouts.

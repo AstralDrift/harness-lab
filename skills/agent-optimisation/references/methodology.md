@@ -4,27 +4,23 @@
 
 The board's headline is the macro-average resolve rate: the mean of the Terminal-Bench 2.1 score and the DeepSWE v1.1 score. Each benchmark score is the mean of per-task scores. Each task score is the mean of its scored attempts. `scripts/score.py` computes exactly this from Harbor's files (`prompts/06-score.md`).
 
-Cost is the board's other axis. Locally it is tokens from the proxy log, plus wall clock. Report tokens per solved task. Do not fold cost into the score.
+Cost is the board's other axis: 70% score against the best harness, 30% cost against the cheapest, by cost per trial. Locally, cost is tokens from the proxy log in units of 1,000 uncached input tokens at in:cached:out = 0.15:0.03:0.5, the ratio the board uses for its own endpoints. Report score and cost separately, then the overall at 100/0, 50/50 and 0/100.
 
 ## Splits
 
-Fix the split once per climb, with a seed, and write it to `climbs/<name>/split.json`:
+`tasks/confirm.txt` and `tasks/heldout.txt` are frozen. `scripts/split.py` holds the rule and reproduces them. smoke, focus4, wide10, wide20 and `tasks/development.txt` are development evidence.
 
-- Start from the cell: 87 Terminal-Bench tasks (minus the vision tasks in `tasks/vision-check.txt`) and the DeepSWE tasks in `tasks/deepswe.txt`.
-- Stratify by benchmark and by difficulty (the board's `benchmarks.json` gives each Terminal-Bench task's stratum).
-- **tune:** about 12 tasks, mostly ones some harness solves and the harness under test does not. The proposer sees these.
-- **confirm:** about 24 tasks, never shown to the proposer.
-- **held-out:** the rest. Used only to accept or reject.
-
-Never move a task between splits during a climb. A new split starts a new climb.
+- The proposer sees development tasks only.
+- A task that informs a change becomes a development task. Move it out of the frozen list and say so. Never move one the other way.
+- Both frozen lists come from Terminal-Bench. DeepSWE has no split yet, because nothing has run on it here.
 
 ## Noise
 
-- One attempt cannot separate a harness change from rerun noise. Measure the flip rate of the control in the cell: the share of tasks whose result differs between two control runs. Write it into `THEORY.md`.
-- Confirm with three attempts per task.
-- Interleave: control, candidate, control, in one session, on an idle GPU. Accept only when the candidate beats both controls.
-- Compare with the paired bootstrap over tasks: `scripts/score.py CANDIDATE CONTROL --ref CONTROL`. The verdict is `tie` when the 95% interval covers 0. That is the board's rule for its brackets.
-- A tie is not a loss. Record it and move on. Three ties in a row is a plateau.
+- One attempt cannot separate a harness change from rerun noise. On the public board two attempts of one harness disagree on 9% to 31% of Terminal-Bench tasks, with a median of 20%.
+- Pair every trial with one of the control on the same task, close in time, and alternate which goes first. `scripts/ab.py` does this.
+- Repeats of one task are not independent. Prefer more tasks to more repeats.
+- Fix the schedule first. Looking early, or adding pairs after a good result, makes every interval too narrow.
+- The accept rule is in `SKILL.md`. Whole harnesses are compared with `scripts/score.py --ref`, where an interval that covers 0 is a tie, as on the board.
 
 ## Same facts every run
 

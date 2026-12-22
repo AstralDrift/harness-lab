@@ -5,7 +5,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from score import load_job, read_list
+from score import cpu_warning, load_job, read_list
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -48,6 +48,8 @@ def report(stage, tag):
     print(f"{done}/{len(tasks)*len(agents)} finished   {state or 'service unknown'}   {time.strftime('%H:%M:%S')}")
     if (out / "cpu-note.txt").exists():
         print((out / "cpu-note.txt").read_text().strip())
+    if warning := cpu_warning(list(jobs.values())):
+        print(warning)
     for agent, job in jobs.items():
         if not status or not status[-1].endswith("starting " + agent) or state != "active":
             continue

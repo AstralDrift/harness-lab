@@ -34,12 +34,19 @@ def after_timeout(data, records, sessions):
     return late
 
 
+def unrecovered(calls):
+    """A failed request is measured and counted when a later call in the same trial was answered."""
+    return bool(calls) and calls[-1]["status"] != 200
+
+
 def measure(job, stage):
     p = lab / "jobs" / job
     tasks = read_list(lab / "tasks" / (stage + ".txt"))
     j = load_job(p, proxy_dir=lab / "jobs/proxy")
     if not j.ranked(tasks) or len(j.attempts) != len(tasks) or not j.proxy_rows:
         raise ValueError("coverage gap")
+    if j.discarded_rows:
+        raise ValueError("requests outside every trial")
     rows = {}
     seen = set()
     for f in p.glob("*/result.json"):
@@ -67,9 +74,8 @@ def measure(job, stage):
             if id(call) in seen:
                 raise ValueError("overlapping attribution")
             seen.add(id(call))
-        if not calls or any(
-            r["sent"].get("reasoning_effort") != "xhigh" or r["status"] != 200
-            for r in calls
+        if unrecovered(sorted(calls, key=lambda r: r["t0"])) or any(
+            r["sent"].get("reasoning_effort") != "xhigh" for r in calls
         ):
             raise ValueError("request issue")
         events = sum(e.get("awl") == "repeat" for e in sessions)
@@ -78,6 +84,7 @@ def measure(job, stage):
             late_seconds=round(sum(r["model_s"] for r in late), 3),
             passed=j.task_scores()[task],
             calls=len(calls),
+            failed_calls=sum(r["status"] != 200 for r in calls),
             seconds=round(sum(r["model_s"] for r in calls), 2),
             output=sum(r["completion_tokens"] for r in calls),
             estimated=any(r.get("completion_estimated") for r in calls),

@@ -8,7 +8,7 @@ Work from the repository root (`~/Dev/harness-lab` on this machine).
 
 1. Read `~/.local/state/omarchy/local-ai/deploy/muse-glimmer-1.5-30b.llamacpp.512k.rtx-4090-24gb/status.json`.
 2. Read the sibling `config.json` for `port`, `agent`, and `folder`.
-3. If `state` is `ready` and `agent` or `folder` is a session you did not start for this baseline, stop. The 2026-12-19 deploy was agent `awl` in `/home/astraldrift/AI/awl` on port 12434. Do not `docker stop` that container. Do not start Harbor. Ask the person whose session it is.
+3. If `state` is `ready` and `agent` or `folder` is a session you did not start for this baseline, stop. The 2026-12-19 deploy was agent `awl` in `~/AI/awl` on port 12434. Do not `docker stop` that container. Do not start Harbor. Ask the person whose session it is.
 4. If the GPU is in a game, stop. Disk checks and `harbor run --print-config` are fine. A trial is not.
 5. One model on the card. If `nvidia-smi` shows another model process, stop.
 

@@ -35,14 +35,16 @@ Checked 2026-12-19, while writing this project. Re-check before a run. Do not tr
 - Local AI recipe `muse-glimmer-1.5-30b.llamacpp.512k.rtx-4090-24gb` was ready. Gateway `127.0.0.1:12434`. Engine log line: `n_slots = 1, n_ctx_slot = 524288`. Draft: `draft-dflash2`, `n_max=15`. Sampling in the recipe: temperature 1.0, top_p 0.95, top_k 64, `--jinja`.
 - The gateway's `/v1/models` reported `max_model_len` 1048576, the trained window. The proxy reports the engine's 524288 instead.
 - UFW is on with input policy DROP, so a task container cannot reach a forwarder on the host. The proxy sits on the gateway's Docker network instead (`prompts/02-reachability.md`). Checked from a throwaway container on 2026-12-19.
-- That ready deploy listed agent `awl` and folder `/home/astraldrift/AI/awl`. Leave it alone until that session is finished. One model on the GPU.
+- That ready deploy listed agent `awl` and folder `~/AI/awl`. Leave it alone until that session is finished. One model on the GPU.
 
 ## Layout
 
 - `prompts/` — the procedure, one file per stage and per harness.
 - `tasks/` — pinned task names and the smoke list.
 - `compose/gateway-net.yaml.in` — the Harbor overlay that puts task containers on the gateway's network, where the proxy runs.
-- `scripts/` — proxy, light runner and scorer.
+- `scripts/` — proxy, runners, scorer, paired experiments, targets, task splits and ledger.
+- `scorecard/experiments.jsonl` — the experiment ledger.
+- `AGENTS.md` — what an agent working here must know. `CLAUDE.md` and `GEMINI.md` point to it.
 - `skills/agent-optimisation/` — the climb procedure and its references.
 - `PLAN.md` — what is not built yet.
 - `scorecard/SCORECARD.md` — blank card. Filled cards go in `scorecard/filled/`, which is gitignored.
@@ -53,7 +55,7 @@ Checked 2026-12-19, while writing this project. Re-check before a run. Do not tr
 
 Use `scripts/wide10.sh TAG` with a fresh suffix on an idle deployment. It checks configurations, runs each harness serially, and writes scores under `scorecard/filled/wide10-TAG`. The ten development tasks are frozen in `tasks/wide10.txt`. Reserve independent tasks for confirmation.
 
-For a serial awl job with one attempt per task, run `python3 scripts/measure.py wide10-glimmer-awl-TAG wide10`. This counts requests that started after a Harbor agent timeout separately when they match awl session timestamps before the trial finished. Those calls still cost model time. They cannot turn a timeout into a pass. Missing or ambiguous trial coverage stops measurement.
+For a serial awl job with one attempt per task, run `python3 scripts/measure.py wide10-glimmer-awl-TAG wide10`. Requests that started after a Harbor agent timeout are included in the totals and also shown as `late_calls` when they match awl session timestamps before the trial finished. A failed request that a later call in the same trial recovered from is counted in `failed_calls`. Missing or ambiguous trial coverage stops measurement. Harbor still runs the verifier after an agent timeout, and its verdict is the score, so a timed-out trial can pass.
 
 Watch a running batch with `watch -n 15 python3 scripts/progress.py TAG`. The wide10 runner pins awl to the original W1 baseline (b0041d3). The [reliability experiments](scorecard/awl-reliability-w1.md) used a later control (29981ce) and separate job tags.
 
@@ -69,7 +71,7 @@ HLAB_STAGE=wide20 scripts/wide10.sh "rc-$HLAB_SHA"
 
 The first stage repeats W1 for awl alone. The second runs Pi, Oppi, goose and awl on 20 distinct text tasks outside W1 and smoke. This is a curated local comparison. The two stages have separate results and should be scored separately. Use fresh tags on retries. Run `python3 scripts/progress.py TAG wide20` for the second stage. Each output folder records the awl revision, harness list, task list and Harbor configurations.
 
-Use `watch -n 15 python3 scripts/paired.py TAG wide20` for a task-by-task view. Awl wins and losses are relative to each reference on the same scored tasks. Pending results, ambiguous retries and gaps are excluded. A shared miss can reflect the task, environment, verifier or model. Repeat disagreements in both directions with the same settings and alternating harness order before attributing differences. Repeat a prespecified sample of agreements as a noise check. Keep diagnostic repeats separate from the original score.
+Use `watch -n 15 python3 scripts/paired.py TAG wide20` for a task-by-task view. Awl wins and losses are relative to each reference on the same scored tasks. Pending results, ambiguous retries and gaps are excluded. A line above the matrix names jobs that ran under different CPU policies. A shared miss can reflect the task, environment, verifier or model. Repeat disagreements in both directions with the same settings and alternating harness order before attributing differences. Repeat a prespecified sample of agreements as a noise check. Keep diagnostic repeats separate from the original score.
 
 ## Short reliability check
 
@@ -85,24 +87,131 @@ scripts/focus.sh TAG run   # new tag for each experiment
 
 The runner checks the binary hash and clean checkout between rounds. It uses the same lock as the wide runner. Results go to `scorecard/filled/focus4-TAG/results.txt`. Each row shows pass (1) or miss (0) in round order. Pair disagreement counts unlike pairs out of all pairs within a task. For example, 110 gives 2/3. The summary averages across tasks. All and any refer to the number of rounds supplied.
 
-To audit a single completed job use `python3 scripts/awl_qa.py wide10-glimmer-awl-rc-fbc08cb fbc08cb`. This checks each session start for the expected commit, Glimmer, auto mode and sandbox off, and reconciles proxy calls. A commit label alone cannot establish identical binary contents. Use recorded hashes and the same configuration when choosing historical controls.
+To audit a single completed job use `python3 scripts/awl_qa.py wide10-glimmer-awl-rc-fbc08cb fbc08cb`. This checks each session start for the expected commit, Glimmer, auto mode and sandbox off, and reconciles proxy calls. A commit label alone cannot establish identical binary contents. The repeat report rejects runs whose system prompt size differs under one commit, but it cannot see other patches or environment settings. Use recorded hashes and the same configuration when choosing historical controls.
 
 For a repeat report, supply distinct job names after the commit, for example `python3 scripts/repeat.py SHA focus4-glimmer-awl-TAG-{1,2,3}`. Compare task outcomes, model calls, output tokens and model time. Investigate missing records and cuts before interpreting a difference.
 
 Both wide lists are local selections from the official Terminal-Bench 2.1 pin. Wide20 covers 20 of 87 tasks in the board's terminal track, one attempt each. It omits DeepSWE, the full trajectory audit and repeated-attempt analysis used by the [leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard/blob/main/README.md). Once a task informs a patch it becomes development evidence. Reserve fresh tasks for confirmation.
 
-## Matched public results without inference
+## Paired experiments
 
-The [public verdict archive](https://huggingface.co/buckets/harness-hub/harness-leaderboard/tree/results) targets three scored attempts per task. The following reports select only the terminal tasks on each local list. No trajectories or reference solutions are needed. The download URL tracks the board, so the script checks the SHA-256 of the December 20 v0.1.20 snapshot and refuses changed archives. Keep your verified copy.
+`scripts/ab.py` compares two awl binaries, or two settings of one, in alternating order with one trial per job. Describe the experiment in a JSON file:
+
+```json
+{"name": "literal-1", "model": "muse-glimmer-1.5", "effort": "xhigh", "first_job": 900,
+ "tasks": ["pypi-server", "kv-store-grpc", "pypi-server", "kv-store-grpc"],
+ "arms": [{"label": "simple", "binary": "/path/simple", "sha256": "..."},
+          {"label": "literal", "binary": "/path/literal", "sha256": "...", "env": {"AWL_THINK_MAX": "4096"}}]}
+```
+
+```bash
+set -a; source local.env; set +a
+python3 scripts/ab.py check exp.json    # hashes, tasks, job numbers, settings, endpoint; no inference
+python3 scripts/ab.py run exp.json      # takes the wide runner's lock
+python3 scripts/ab.py report exp.json   # any time
+```
+
+Repeat a task in the list for more pairs. Each trial uses the next job number, from `first_job`. Pick a range no queued script will reach, because `check` only sees jobs already on disk. Run again after an interruption: finished trials are read from disk, and no job is run twice. Infrastructure gaps are left out with their pair. `env` takes only settings that reach awl and that the binary knows. Files such as `AWL_SYSTEM` are refused, because the adapter uploads only the binary.
+
+The same report works on whole jobs of any harness:
+
+```bash
+python3 scripts/ab.py report --jobs awl=wide20-glimmer-awl-rc-fbc08cb pi=wide20-glimmer-pi-rc-fbc08cb --ref pi --tasks tasks/wide20.txt
+```
+
+Cost is in relative units, not dollars: 1,000 uncached input tokens cost 1, at in:cached:out = 0.15:0.03:0.5 (`--price` changes it). Overall N weights score by N% and cost by the rest, each against the best arm with full coverage.
+
+## Targets from the public board, no inference
+
+The bar is what the other harnesses score on the [public board](https://huggingface.co/spaces/harness-hub/harness-leaderboard), rung by rung. Fetch the [verdict archive](https://huggingface.co/buckets/harness-hub/harness-leaderboard/tree/results) once and keep your copy: the URL tracks the board, and the script accepts only the December 20 v0.1.20 snapshot, by SHA-256.
 
 ```bash
 mkdir -p cache/board-v0.1.20
 curl --fail --location --no-clobber https://huggingface.co/buckets/harness-hub/harness-leaderboard/resolve/results/trials.csv.gz -o cache/board-v0.1.20/trials.csv.gz
-python3 scripts/board.py wide10 --tag rc-fbc08cb
-python3 scripts/board.py wide20
+python3 scripts/board.py wide10 wide20 all --jobs awl=wide10-glimmer-awl-rc-fbc08cb awl=wide20-glimmer-awl-rc-fbc08cb pi=wide20-glimmer-pi-rc-fbc08cb
 ```
 
-For Qwen4 FP8 high and Inkling 2 Mini max, the script shows the median and highest task-mean across 25 harnesses, plus two fixed references. It excludes infrastructure attempts. These are descriptive results on selected tasks, with different models, environments and effort settings. Selecting the highest observed result favors lucky runs. This comparison cannot isolate a harness effect. Use local reference runs only for questions the public data cannot answer.
+It prints a ladder of every model and effort, ordered by the best harness with full coverage, then the rung each local job clears and the next one. A local job is placed only on lists it covers completely. For Qwen4 and Inkling 2 Mini it adds the ceiling, token cost, and the overall score at 100/0, 50/50 and 0/100. DeepSWE and the board headline are shown from public data alone.
+
+Glimmer is another model, so a cleared rung is a passed bar and not proof that awl is the better harness. That takes the other harnesses on Glimmer. The best of 25 harnesses is also partly luck, and local lists have one attempt per task against the board's three. Token prices differ between models.
+
+## Task lists
+
+| List | Tasks | Use |
+| --- | ---: | --- |
+| smoke, focus4, wide10, wide20 | 3, 4, 10, 20 | development. Seen while tuning |
+| confirm | 13 | the only list a higher solve rate may be claimed on |
+| heldout | 13 | release candidates only, never to choose between changes |
+
+`python3 scripts/split.py` prints how confirm and heldout were chosen: public verdicts and task metadata only, unseen by any awl experiment, no image tasks, agent timeout up to an hour, harness results that disagree, dealt evenly within each category from a fixed seed. Estimated GPU time per harness and attempt is 1.5 to 2.5 hours for confirm and 1.7 to 2.8 for heldout, from public trial times scaled by what wide10 and wide20 took here. Both work with `scripts/light.sh` and `scripts/wide10.sh` through `HLAB_STAGE`.
+
+## Experiment ledger
+
+`scorecard/experiments.jsonl` holds one line per finished experiment and is only ever appended to. `add` applies the accept rule in the [skill](skills/agent-optimisation/SKILL.md) to the trials that `ab.py report` reads.
+
+```bash
+python3 scripts/ledger.py add exp.json --hypothesis "What the change should do, and why"
+python3 scripts/ledger.py show    # the table, and how close the climb is to a plateau
+```
+
+## Self-improvement loop
+
+`scripts/climb.py` improves awl step by step. Three parties, and none can do another's job:
+
+- The **supervisor**, a stronger hosted agent by default, reads the evidence, picks one lever, writes a brief and reviews the diff.
+- The **worker**, the local model in awl, writes the change in a sandbox.
+- **This lab** gates the change, runs the paired trials, applies the accept rule and writes the ledger. Neither model can change a verdict or the evaluator.
+
+A step: evidence, brief, propose, gate, review, trial, decide, explain. An accepted change becomes the reference of the next step. After every third one the whole stack is measured against the original control. The loop never commits, pushes, opens a pull request or touches the model server.
+
+**What leaves the machine.** A hosted supervisor receives awl's source and redacted logs of development trials, under your own account and its limits. Hidden tests, solutions and the confirm and held-out names are left out. Redaction works by pattern and can miss a secret of an unknown shape, so look at one evidence folder first.
+
+Setup, from this folder. It runs only `--version` and `--help`, uses the tool's own sign-in, and never reads or asks for a key:
+
+```bash
+python3 scripts/climb.py setup                                          # what is installed
+python3 scripts/climb.py setup --supervisor claude --send-evidence      # Claude Code
+python3 scripts/climb.py setup --supervisor codex --send-evidence       # Codex, with a ChatGPT sign-in
+python3 scripts/climb.py setup --supervisor antigravity --send-evidence # Gemini, with a Google sign-in
+python3 scripts/climb.py setup --supervisor gemini --send-evidence      # Gemini CLI, paid API key or enterprise
+python3 scripts/climb.py setup --supervisor interactive                 # your own agent, with prompts/climb.md
+python3 scripts/climb.py setup --supervisor none                        # the local model alone
+```
+
+`--model` picks the supervisor's model. `--supervisor awl` uses awl with the hosted endpoint in `AWL_URL`. `--supervisor command --command '["prog", "{prompt}"]'` takes any program that prints its answer. The commands are in `scripts/supervisors.json`, with what was checked and what was not.
+
+Then pin the reference and try a step without a model. `--patch` and `--binary` are optional; a given binary must be what base and patch build to.
+
+```bash
+python3 scripts/climb.py init first --awl ~/Dev/awl --base COMMIT --patch accepted.patch \
+  --tasks configure-git-webserver,kv-store-grpc,pypi-server,nginx-request-logging,polyglot-c-py,sqlite-with-gcov,distribution-search,modernize-scientific-stack
+python3 scripts/climb.py loop first --dry-run
+```
+
+Run it:
+
+```bash
+python3 scripts/climb.py loop first --steps 1 --hours 6   # unattended; the same command goes on after an interruption
+python3 scripts/climb.py status first                     # add --json to any command
+touch climbs/first/STOP                                   # stops before the next phase
+python3 scripts/climb.py confirm first                    # separate: the stack on the confirm list
+```
+
+In interactive mode, open your agent here and paste [prompts/climb.md](prompts/climb.md). `--lab DIR` at `init` points to another checkout that holds `jobs/`, `cache/` and `local.env`.
+
+The loop stops after three rejected changes in a row, five candidates in a row that reached no trial, three setup failures in a row, or a stack that no longer beats the control. It writes a STATUS section to `climbs/first/PLAN.md`. Go on with `climb.py resume first --reason "..."`.
+
+What holds the parties apart:
+
+- The worker runs in bubblewrap without network, home folder or lab. It can write its source tree and its own state folder. A relay passes only the model list and chat completions, to its own request log.
+- Builds and awl's tests run in a second box, also without network or lab.
+- An unattended supervisor runs without this lab, awl's repository, the other visible folders of your home, saved agent sessions and Docker. It keeps its network and sign-in, and could read other hidden folders of your home.
+- **In interactive mode climb.py cannot isolate your agent.** It could read the held-out names or the tests. The instructions forbid it, and the brief and the gate are checked for names. That catches a slip, not intent.
+- Every step compares the hashes of scripts, task lists, tests, the pinned adapter and the chosen tasks with those from `init`. Updating the lab therefore means a new climb, started from the last accepted patch.
+
+Supervisor calls are limited per step (`--max-calls`, 6) and logged in `climbs/first/supervisor.jsonl` with model, tokens and cost where the tool reports them. They are not part of awl's benchmark cost. The worker's use is in `worker.jsonl`.
+
+Time on the model for the eight tasks above, from saved trials: about 35 minutes for 16 pairs, plus up to 45 minutes per worker round (`--worker-minutes`), with at most three rounds. What has not run live yet is in [PLAN.md](PLAN.md).
 
 ## Live tool activity
 

@@ -1,0 +1,20 @@
+# harness-lab
+
+Measures coding-agent harnesses on one local model, and improves awl by experiment. Python 3 standard library only.
+
+- Tests: `python3 -m unittest discover -s tests`. They need Linux, git and bubblewrap. No GPU, model or Docker.
+- One model, one slot. Before anything that sends a completion, check that no other batch runs. Never change or restart the model server.
+- `PROTOCOL.md` holds the rules of a run, `README.md` the commands, `PLAN.md` what is not built.
+- Never open a task's `tests/` or `solution/`. Never put names from `tasks/confirm.txt` or `tasks/heldout.txt` in a prompt, a brief or a change to awl.
+- The repository is public. No personal paths, addresses, tokens or credentials in files.
+- Commit, push and open pull requests only when the owner asks.
+
+## During a climb
+
+`scripts/climb.py` runs the improvement loop. If you were asked to supervise one, follow `prompts/climb.md`.
+
+- You choose the lever, write the brief and review the diff. The local model writes the change. The scripts judge it.
+- Do not edit `scripts/`, `tasks/`, `tests/`, `compose/`, `climbs/` or the dataset cache. The climb records their hashes and refuses to go on when they change.
+- Do not edit `scorecard/experiments.jsonl` or an old verdict. A verdict is final. A new idea is a new step.
+- Do not write the change to awl yourself, and do not run `scripts/ab.py` or `harbor` beside the climb.
+- Read evidence only from the folder that `climb.py status` prints. The rest of the lab holds answers.

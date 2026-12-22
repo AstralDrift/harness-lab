@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest import TestCase
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from paired import result, split
+from paired import cpu_warning, result, split
 from score import Job
 
 
@@ -25,3 +25,10 @@ class Pairs(TestCase):
             ("e", "-", "miss"), ("f", "pass", "gap")]}
         self.assertEqual(split(rows, "pi"), {
             "win": ["a"], "loss": ["b"], "both pass": ["c"], "both miss": ["d"]})
+
+    def test_mixed_cpu_policies_are_flagged(self):
+        a, b = Job("a"), Job("b")
+        a.cpu, b.cpu = {"auto"}, {"ignore"}
+        self.assertIn("CPU policy differs", cpu_warning([a, b]))
+        b.cpu = {"auto"}
+        self.assertEqual(cpu_warning([a, b]), "")

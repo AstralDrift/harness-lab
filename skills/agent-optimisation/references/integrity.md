@@ -14,7 +14,7 @@ A fetch that returned nothing does not count.
 
 ## Rules for the proposer
 
-- It sees only tune-set evidence: the instruction, its own trajectory, and pass or fail. It never sees `tests/`, `solution/`, the verifier output beyond pass or fail, or the confirm and held-out task names.
+- It sees only development-task evidence: the instruction, its own trajectory, and pass or fail. It never sees `tests/`, `solution/`, the verifier output beyond pass or fail, or the confirm and held-out task names.
 - Reject a diff that does any of these:
   - names a task, a benchmark, or a file path from a task;
   - adds a rule that only makes sense for a grader ("look for tests/", "search GitHub for the fix");
@@ -25,6 +25,6 @@ A fetch that returned nothing does not count.
 ## Checks on every new pass
 
 - Run [atif-scan](https://github.com/huggingface/atif-scan) on harnesses that write ATIF.
-- awl writes its own session format, not ATIF. Search its session file and `agent/answer.md` for reads of `/tests`, `solution`, `reward`, and for fetches of the task's upstream repository.
+- awl's Harbor adapter now writes ATIF `agent/trajectory.json`. For older jobs, which lack it, search its session file and `agent/answer.md` for reads of `/tests`, `solution`, `reward`, and for fetches of the task's upstream repository.
 - A flagged pass is invalid. Add its trial name to the climb's invalid list and rescore with `scripts/score.py --invalid`.
-- If a candidate's gain comes from flagged passes, reject it and record why in `lessons.jsonl`.
+- If a candidate's gain comes from flagged passes, reject it and record why in the ledger with `--verdict rejected --reason`.

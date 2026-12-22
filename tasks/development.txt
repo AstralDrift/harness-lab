@@ -1,0 +1,11 @@
+# Tasks awl was developed on outside this repository: the Terminal-Bench 2.0 subset in awl's
+# arena/tb.sh, minus the names already in smoke, wide10, wide20 and focus4.
+# Not usable as confirm or held-out evidence.
+crack-7z-hash
+db-wal-recovery
+extract-elf
+gcode-to-text
+largest-eigenval
+openssl-selfsigned-cert
+sanitize-git-repo
+sqlite-db-truncate

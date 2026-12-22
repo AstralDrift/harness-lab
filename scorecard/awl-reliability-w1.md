@@ -1,5 +1,7 @@
 # Awl reliability trials · 20 December 2026
 
+**Correction, 2026-12-22.** Two misses below were not awl's. In `d165-t1-b` (constraints-scheduling) and `p136-t1-c` (large-scale-text-editing) the verifier's own download timed out, so no test ran and the reward stayed 0. `score.py` now lists both as gaps, and each job reads 9 of 9 with one gap. The deadline arm therefore has no graded miss on constraints-scheduling, and the conclusions drawn from either miss do not hold. The table keeps the numbers as first recorded.
+
 Muse Glimmer Q4_K, xhigh, 524288-token server slot. Terminal-Bench 2.1 wide10 tuning tasks, one attempt per task per arm, one slot. No confirmation or held-out tasks. Control is awl 29981ce. A and C are controls. B changes one setting or patch. The second g202 block reuses the preceding C as its initial control, counted once here.
 
 | Batch | Solved | Calls | Model seconds | Output tokens | Repeat events | Late calls | Misses |

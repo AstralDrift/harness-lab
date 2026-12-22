@@ -51,7 +51,7 @@ Print the resolved config before the first real job of a day:
 
 `AGENT` and `AGENT_FLAGS` come from the harness file.
 
-DeepSWE uses `-p $PWD/cache/deep-swe/tasks` and a job name `deepswe-<cell>-<agent>`. Add `--allow-agent-host "$HLAB_PROXY_IP"` when the task is offline.
+DeepSWE uses `-p $PWD/cache/deep-swe/tasks` and a job name `deepswe-<cell>-<agent>`. Read the network note in `tasks/deepswe.txt` first: the overlay above does not work for offline tasks.
 
 ## Dataset clone
 

@@ -3,8 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.local/bin:$PATH" HLAB_STAGE=${HLAB_STAGE:-wide10} HLAB_SHA=${HLAB_SHA:-b0041d3}
-[[ $HLAB_STAGE == wide10 || $HLAB_STAGE == wide20 ]]
-count=${HLAB_STAGE#wide}
+case $HLAB_STAGE in
+  wide10|wide20) count=${HLAB_STAGE#wide};;
+  confirm|heldout) count=13;;
+  *) exit 2;;
+esac
 tag=${1:?fresh suffix required}
 [[ $tag =~ ^[a-zA-Z0-9_-]+$ ]]
 mkdir -p scorecard/filled
@@ -13,7 +16,7 @@ flock -n 9
 out=scorecard/filled/$HLAB_STAGE-$tag
 mkdir "$out"
 echo "$(date -Is) checking configurations" >"$out/status"
-cp "tasks/$HLAB_STAGE.txt" "$out/tasks.txt"
+grep -Ev '^#|^$' "tasks/$HLAB_STAGE.txt" >"$out/tasks.txt"
 printf "%s\n" "${HLAB_CPU:-host}" >"$out/cpu-policy.txt"
 agents=(pi oppi goose awl)
 if [[ ${2:-all} == awl ]]; then agents=(awl); else [[ ${2:-all} == all ]]; fi
@@ -26,7 +29,7 @@ done
 jobs=()
 rc=0
 for agent in "${agents[@]}"; do
-  cmp "$out/tasks.txt" "tasks/$HLAB_STAGE.txt"
+  cmp "$out/tasks.txt" <(grep -Ev '^#|^$' "tasks/$HLAB_STAGE.txt")
   job=jobs/$HLAB_STAGE-glimmer-$agent-$tag
   echo "$(date -Is) starting $agent" | tee -a "$out/status"
   if ! scripts/light.sh "$agent" "$tag" run >"$out/$agent.log" 2>&1; then

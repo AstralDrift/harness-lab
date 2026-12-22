@@ -1,0 +1,14 @@
+# Frozen. Chosen by scripts/split.py, seed hlab-split-1. Never tune on these tasks.
+break-filter-js-from-html
+caffe-cifar-10
+dna-insert
+feal-linear-cryptanalysis
+headless-terminal
+install-windows-3.11
+mailman
+mcmc-sampling-stan
+password-recovery
+pytorch-model-recovery
+rstan-to-pystan
+torch-pipeline-parallelism
+tune-mjcf

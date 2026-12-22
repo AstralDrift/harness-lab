@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from measure import after_timeout
+from measure import after_timeout, unrecovered
 from unittest import TestCase
 
 
@@ -24,3 +24,11 @@ class TestLate(TestCase):
         )
         d["exception_info"] = None
         self.assertFalse(after_timeout(d, rows, events))
+
+    def test_only_an_unrecovered_failure_stops_measurement(self):
+        """wide20 raman-fitting: one HTTP 500 for an image, answered 200 on the next call."""
+        ok, bad = dict(status=200), dict(status=500)
+        self.assertFalse(unrecovered([ok, bad, ok]))
+        self.assertTrue(unrecovered([ok, bad]))
+        self.assertTrue(unrecovered([bad, bad]))
+        self.assertFalse(unrecovered([ok, ok]))

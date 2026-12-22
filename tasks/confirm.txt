@@ -1,0 +1,14 @@
+# Frozen. Chosen by scripts/split.py, seed hlab-split-1. Never tune on these tasks.
+bn-fit-modify
+compile-compcert
+fix-ocaml-gc
+hf-model-inference
+llm-inference-batching-scheduler
+model-extraction-relu-logits
+mteb-leaderboard
+mteb-retrieve
+protein-assembly
+pytorch-model-cli
+torch-tensor-parallelism
+vulnerable-secret
+winning-avg-corewars

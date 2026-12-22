@@ -4,27 +4,31 @@ What is not built yet, and why. What is built is in the code, `tests/`, and the 
 
 ## Order of work
 
-1. All four smoke jobs passed. See scorecard/smoke-glimmer-s1.md.
-2. Keep awl b0041d3 as the frozen control for the first wider comparison.
-3. Freeze a wider split before tuning. Keep Glimmer fixed.
+1. Finish the queued awl experiments. Add each to the ledger when it ends.
+2. Run one supervised climb step (README.md, "Self-improvement loop"), then climb: one change, paired trials, ledger. Spend the model slot on awl and use the public ladder as the bar.
+3. Run the confirm list for awl's combined candidate against its control.
+4. At a milestone, run the reference harnesses on Glimmer for a direct baseline: goose, Oppi, OpenCode, mini-swe-agent, OpenHands SDK and Pi beside awl. Start with one attempt on the held-out list. Until then reuse the saved Pi, Oppi and goose jobs.
+5. Full Terminal-Bench, then DeepSWE (`tasks/deepswe.txt` lists what it needs), for the closest rivals.
+6. After a plateau, the board's own models through a hosted route. The owner starts that.
 
-Every step that sends a completion waits until the person says the model is free.
+Every step that sends a completion waits for a free model slot.
 
-## The climb runner (`scripts/climb`, not built)
+## Not built
 
-`skills/agent-optimisation/SKILL.md` is complete as a procedure an agent can follow by hand. The runner automates it:
+- A pull request from an accepted change. `scripts/climb.py` proposes, gates, measures and records, and stops there. The owner takes `climbs/NAME/candidates/NNN/candidate.patch` from it.
+- awl's end-to-end tests in the climb's gate. It runs build, unit tests, lint and check. Run `tests/e2e.sh` by hand before a pull request.
+- An overlay for offline DeepSWE tasks, and board-equivalent adapters for OpenCode and OpenHands SDK. See `tasks/deepswe.txt` and `prompts/harnesses/`.
+- The leaderboard manifest (`skills/agent-optimisation/references/publishing.md`).
 
-- `init NAME`: write `climbs/NAME/split.json` from the cell's task lists with a fixed seed. Check the GPU owner as `prompts/00-operator.md` says.
-- `step NAME`: run awl in a worktree of the awl repository to propose one change, then filter the diff. Run T0 and the tiers, score with `scripts/score.py --ref`, apply the accept rule, and write the verdict, `lessons.jsonl` and `PLAN.md`.
-- `loop NAME`: repeat `step` detached (`setsid nohup`), holding a GPU lock, until a plateau.
-- `pr NAME N`: commit with awl's attribution hook, then `gh pr create` with the body in `references/publishing.md`. Each pull request stacks on the previous accepted one. Never merge.
-- `qualify NAME`: clean build, T4, then an A/B against the best binary.
-- `manifest`: render `community/awl/manifest.json` and run the board's `check_schema` on it.
+## Built, not shown to work live
 
-The runner waits for the light table. Its accept rule needs a measured flip rate and a ceiling, and neither exists before that table.
+`scripts/climb.py` has run a whole step on awl's real source with a stand-in for the model (`loop --dry-run`), and its tests use made-up programs. Still open:
 
-## Found while building this, for the awl repository
+- whether the local model can write a useful change in the time given;
+- a signed-in supervisor call with real evidence (Claude Code has answered one small test call inside the box, the other presets none), and whether Codex's own sandbox starts inside the climb's;
+- a trial started by the climb on the GPU, and a climb of several steps.
 
-- `arena/tb.sh` takes the window from the gateway's `/v1/models`. On Glimmer that is 1,048,576, the trained window. The engine loaded 524,288. Every harness run by `tb.sh` on Glimmer is told a window twice the real one. `scripts/proxy-up.sh` reads the engine log instead.
-- `arena/harbor/awl_agent.py` hard-codes `AWL_KEY=local`, so awl in Harbor only works behind a proxy that adds the key. That is fine here. Note it in the adapter's docstring.
-- awl writes no ATIF trajectory, so the board's `atif-scan` cannot check it. The leaderboard manifest needs ATIF, or a converter on the board's side.
+## Open, for the awl repository
+
+- `arena/tb.sh` takes the window from the gateway's `/v1/models`. On Glimmer that is 1,048,576, the trained window. The engine loaded 524,288. `scripts/proxy-up.sh` reads the engine log instead.
+- awl's own Harbor overlay blocks GitHub and Hugging Face hosts inside the task container. `compose/gateway-net.yaml.in` here does not. The board leaves Terminal-Bench online, so this is a choice to make for all harnesses at once, between batches.

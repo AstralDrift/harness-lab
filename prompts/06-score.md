@@ -10,7 +10,7 @@ For each trial directory under `jobs/<job>/`:
 
 ## Script
 
-Glimmer jobs require a proxy log with a complete HTTP 200 response. Missing logs and total outages are gaps. The scorer matches proxy request starts to each serial trial’s agent execution window. For old records without execution times it falls back to a job-wide check. Inspect those mixed logs manually. Keep failed diagnostics out of shared-task comparisons.
+Glimmer jobs require a proxy log with an HTTP 200 response that finished or streamed tokens before it was cut. Missing logs and total outages are gaps. The scorer matches proxy request starts to each serial trial’s agent execution window. For old records without execution times it falls back to a job-wide check. Inspect those mixed logs manually. Keep failed diagnostics out of shared-task comparisons.
 
 `scripts/score.py` applies every rule below. Run it on the cell's jobs and paste its table onto the card:
 
@@ -25,7 +25,7 @@ scripts/score.py jobs/tb-glimmer-* --ref jobs/tb-glimmer-pi --invalid scorecard/
 
 With one attempt, the task score is 0 or 1.
 
-With three attempts, the task score is (number of rewards equal to 1) / (number of scored attempts). An infrastructure failure that exhausted `-r 2` is not a scored attempt. An `AgentTimeoutError` is a scored 0. A task with two scored attempts and one infrastructure exclusion is scored on the two. That is the rule behind the board's two missing results out of 114,660 attempts.
+With three attempts, the task score is (number of rewards equal to 1) / (number of scored attempts). An infrastructure failure that exhausted `-r 2` is not a scored attempt. An `AgentTimeoutError` keeps the verifier's reward and is a scored 0 when there is none. A zero reward from a verifier that could not download its test runner is a gap. A task with two scored attempts and one infrastructure exclusion is scored on the two. That is the rule behind the board's two missing results out of 114,660 attempts.
 
 The benchmark score is the mean of the task scores for every task that has at least one scored attempt. Each task weighs the same. A harness is ranked only when that set is the full task list. Until then the card says the harness is partial and gives no rank.
 

@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -125,6 +127,94 @@ class Score(unittest.TestCase):
         self.assertEqual(ahead["diff"], 1.0)
         self.assertEqual(ahead["verdict"], "ahead")
         self.assertEqual((ahead["lo"], ahead["hi"]), (1.0, 1.0))
+
+    def edit(self, job, name, **fields):
+        path = job / name / "result.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), **fields)))
+
+    def cli(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            score.main([str(a) for a in args])
+        return out.getvalue()
+
+    def test_verifier_that_never_ran_is_a_gap(self):
+        """d165-t1-b constraints-scheduling: uv failed to download, test.sh still wrote reward 0."""
+        job = self.root / "wide10-pi"
+        broken = "curl: (28) SSL connection timeout\n/tests/test.sh: line 19: uvx: command not found\n"
+        for name, stdout, report in [("a", broken, False), ("b", "1 failed", True),
+                                     ("c", broken, True), ("d", "python: not found", False)]:
+            trial(job, name, name, reward=0)
+            (job / name / "verifier").mkdir()
+            (job / name / "verifier/test-stdout.txt").write_text(stdout)
+            if report:
+                (job / name / "verifier/ctrf.json").write_text("{}")
+        s = score.load_job(job)
+        self.assertEqual(s.gaps(), ["a"])
+        self.assertEqual(s.task_scores(), {"b": 0, "c": 0, "d": 0})
+        self.assertEqual(s.unscored["a"], ["verifier did not run"])
+
+    def test_timeout_during_one_endless_reply_is_a_failure(self):
+        """A served reply cut by the deadline is the harness's timeout, not a proxy outage."""
+        job = self.root / "wide10-glimmer-awl"
+        trial(job, "a", "a", reward=0, exc="AgentTimeoutError")
+        log = self.root / (job.name + ".jsonl")
+        log.write_text('{"status":200,"cut":true,"completion_tokens":193045}')
+        self.assertEqual(score.load_job(job, proxy_dir=self.root).task_scores(), {"a": 0})
+        log.write_text('{"status":200,"cut":true,"completion_tokens":0}')
+        self.assertEqual(score.load_job(job, proxy_dir=self.root).gaps(), ["a"])
+
+    def test_calls_of_discarded_and_late_attempts(self):
+        """Harbor deletes a retried attempt's directory, the proxy log keeps its calls."""
+        job = self.root / "wide10-glimmer-pi"
+        trial(job, "a", "a", reward=1, exc="AgentTimeoutError")
+        self.edit(job, "a", agent_execution={"started_at": "2026-12-19T10:01:00Z",
+                                             "finished_at": "2026-12-19T10:08:00Z"})
+        rows = [{"t0": score._ts(f"2026-12-19T{t}Z"), "status": 200, "completion_tokens": n, "model_s": 1}
+                for t, n in [("09:50:00", 100), ("10:02:00", 10), ("10:09:00", 1), ("10:11:00", 5)]]
+        (self.root / (job.name + ".jsonl")).write_text("\n".join(map(json.dumps, rows)))
+        s = score.load_job(job, proxy_dir=self.root)
+        self.assertEqual(len(s.discarded_rows), 1)
+        self.assertEqual(s.tokens()["completion"], 16)  # the 10:11 call belongs to a trial still running
+        self.assertEqual(s.model_s(), 3)
+        self.assertEqual(s.late, {"a": 1})
+
+    def test_unknown_cached_tokens_are_not_zero(self):
+        job = self.root / "light-glimmer-awl"
+        trial(job, "a", "a", reward=1)
+        log = self.root / (job.name + ".jsonl")
+        log.write_text('{"status":200,"cached_tokens":5}\n{"status":200,"cached_tokens":null}')
+        self.assertIsNone(score.load_job(job, proxy_dir=self.root).tokens()["cached"])
+
+    def test_different_cpu_policies_get_no_verdict(self):
+        jobs = []
+        for arm, policy, reward in [("pi", "auto", 0), ("awl", "ignore", 1)]:
+            jobs.append(self.root / f"wide20-{arm}")
+            for t in "abcdefgh":
+                trial(jobs[-1], t, t, reward=reward)
+                self.edit(jobs[-1], t, config={"environment": {"cpu_enforcement_policy": policy}})
+        args = [*jobs, "--ref", jobs[0]]
+        row = json.loads(self.cli(*args, "--json"))["jobs"][1]
+        self.assertEqual(row["cpu"], ["ignore"])
+        self.assertEqual(row["vs_ref"]["verdict"], "not comparable (CPU policy)")
+        self.assertIn("CPU policy differs", self.cli(*args))
+
+    def test_unfinished_job_is_not_ranked(self):
+        job = self.root / "wide20-pi"
+        trial(job, "a__1", "a", reward=1)
+        (job / "result.json").write_text(json.dumps({"n_total_trials": 3, "finished_at": None}))
+        (self.root / "tasks.txt").write_text("a\n")
+        row = json.loads(self.cli(job, "--tasks", self.root / "tasks.txt", "--json"))["jobs"][0]
+        self.assertEqual((row["unfinished"], row["ranked"]), (2, False))
+        self.assertIn("2 trials unfinished", self.cli(job))
+
+    def test_task_list_bounds_the_mean_and_names_gaps(self):
+        job = self.root / "mixed-pi"
+        trial(job, "a", "a", reward=0)
+        trial(job, "extra", "extra", reward=1)
+        (self.root / "tasks.txt").write_text("a\nb\n")
+        row = json.loads(self.cli(job, "--tasks", self.root / "tasks.txt", "--json"))["jobs"][0]
+        self.assertEqual((row["mean"], row["tasks_scored"], row["gaps"]), (0, 1, ["b"]))
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ agent=${1:?expected oppi, goose, pi or awl}
 tag=${2:?unique run suffix required}
 [[ $tag =~ ^[a-zA-Z0-9_-]+$ ]]
 stage=${HLAB_STAGE:-smoke}
-[[ $stage == smoke || $stage == light || $stage == wide10 || $stage == wide20 || $stage == focus4 ]]
+[[ $stage == smoke || $stage == light || $stage == wide10 || $stage == wide20 || $stage == focus4 || $stage == confirm || $stage == heldout ]]
 case ${HLAB_CPU:-host} in
   host) cpu=(--cpus ignore);;
   task) cpu=();;
@@ -73,6 +73,9 @@ elif [[ $stage == wide20 ]]; then
 elif [[ $stage == focus4 ]]; then
   taskfile=tasks/focus4.txt
   count=4
+elif [[ $stage == confirm || $stage == heldout ]]; then
+  taskfile=tasks/$stage.txt
+  count=13
 fi
 mapfile -t tasks < <(grep -Ev '^#|^$' "$taskfile")
 [[ ${#tasks[@]} == "$count" ]]

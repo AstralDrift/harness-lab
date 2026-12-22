@@ -11,6 +11,9 @@ from awl_qa import ROOT, audit
 def summarize(runs):
     if len(runs) < 2 or not runs[0] or any(r.keys() != runs[0].keys() for r in runs):
         raise ValueError("need at least two runs with identical nonempty task sets")
+    changed = [t for t in runs[0] if len({r[t].get("system_bytes") for r in runs}) > 1]
+    if changed:
+        raise ValueError(f"system prompt size differs under one commit, not repeats: {', '.join(changed)}")
     outcomes = {t: [int(r[t]["passed"]) for r in runs] for t in sorted(runs[0])}
     flips = {t: mean(a != b for a, b in combinations(v, 2)) for t, v in outcomes.items()}
     return outcomes, flips
@@ -37,7 +40,7 @@ if __name__ == "__main__":
     if len(set(args.jobs)) != len(args.jobs) or any(Path(j).name != j for j in args.jobs):
         p.error("supply distinct job names without directory components")
     stage = args.jobs[0].split("-")[0]
-    if stage not in ("focus4", "wide10", "wide20") or not all(j.startswith(stage+"-glimmer-awl-") for j in args.jobs):
+    if stage not in ("focus4", "wide10", "wide20", "confirm", "heldout") or not all(j.startswith(stage+"-glimmer-awl-") for j in args.jobs):
         p.error("use one awl stage")
     policies = set()
     for job in args.jobs:

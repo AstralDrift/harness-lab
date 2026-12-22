@@ -1,0 +1,54 @@
+{
+  "claude": {
+    "title": "Claude Code",
+    "command": ["claude", "-p", "--output-format", "json", "--tools", "Read,Glob,Grep", "--restricted", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--permission-mode", "dontAsk"],
+    "model_flag": "--model",
+    "prompt": "stdin",
+    "reply": "claude",
+    "help": ["--help"],
+    "checked": "2.1.355 --help, code.claude.com/docs/en/cli-reference and one signed-in test call in the supervisor's box, 2026-12-22",
+    "unchecked": "a full step with real evidence"
+  },
+  "codex": {
+    "title": "Codex CLI (ChatGPT)",
+    "command": ["codex", "exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--color", "never", "--output-last-message", "{out}"],
+    "model_flag": "--model",
+    "prompt": "stdin",
+    "reply": "codex",
+    "help": ["exec", "--help"],
+    "checked": "0.179.0 exec --help and learn.chatgpt.com/docs/non-interactive-mode, 2026-12-22",
+    "unchecked": "a signed-in run, and Codex's own read-only sandbox inside this lab's bubblewrap"
+  },
+  "antigravity": {
+    "title": "Antigravity CLI (Gemini, Google sign-in)",
+    "command": ["agy", "--output-format", "json", "--sandbox", "--mode", "plan", "-p", "{prompt}"],
+    "model_flag": "--model",
+    "prompt": "argument",
+    "reply": "antigravity",
+    "help": ["--help"],
+    "checked": "antigravity.google/docs/cli/headless, 2026-12-22",
+    "unchecked": "every flag against the program itself, which was not installed; --mode plan is from awl's docs/agy.md"
+  },
+  "gemini": {
+    "title": "Gemini CLI (paid API key or enterprise only since 2026-06-18; otherwise use antigravity)",
+    "command": ["gemini", "--output-format", "json", "--approval-mode", "plan", "--skip-trust", "-p", "Follow the instructions above."],
+    "model_flag": "--model",
+    "prompt": "stdin",
+    "reply": "gemini",
+    "help": ["--help"],
+    "checked": "geminicli.com/docs/cli/cli-reference and /headless, 2026-12-22",
+    "unchecked": "every flag against the program itself, which was not installed; the token field names in its stats"
+  },
+  "awl": {
+    "title": "awl on another endpoint",
+    "command": ["awl", "-p", "{prompt}"],
+    "model_flag": "--model",
+    "prompt": "argument",
+    "reply": "text",
+    "help": ["-h"],
+    "env": {"AWL_MODE": "plan", "AWL_AGY": "off", "AWL_MCP": "off", "AWL_NETWORK": "off"},
+    "needs_env": ["AWL_URL"],
+    "checked": "awl v0.4.1 usage text in src/main.zig, 2026-12-22",
+    "unchecked": "a run against a hosted endpoint"
+  }
+}
