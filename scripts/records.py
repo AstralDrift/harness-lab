@@ -17,11 +17,12 @@ from pathlib import Path
 import ab
 import record
 
-SESSION = {"awl": "agent/state/awl/sessions/*.jsonl", "pi": "agent/pi/sessions/*.jsonl", "oppi": "agent/pi/sessions/*.jsonl",
+SESSION = {"awl": "agent/state/awl/sessions/*.jsonl", "pi": "agent/pi/sessions/*.jsonl", "pi-board": "agent/pi/sessions/*.jsonl", "oppi": "agent/pi/sessions/*.jsonl",
            "goose": "agent/goose/xdg-data/goose/sessions/sessions.db"}
 FILES = ("result.json", "config.json", "lock.json", "trial.log", "agent/trajectory.json", "verifier/reward.txt", "verifier/test-stdout.txt")
 FAILED = re.compile(r"\[exit [1-9]\d*\]|exited with code [1-9]\d*|timed out after|Command timed out|\[timed? ?out|stop it with: kill", re.I)
 CHANGE = re.compile(r"write|edit|patch|create", re.I)
+DEARER = 2  # times the cost, for a page on a task both solved
 CUT = 400  # characters of a command or an output on a page
 
 
@@ -49,6 +50,9 @@ def missing(row, lab):
     session = SESSION[row.get("agent", "awl")]
     if not any(p.stat().st_size for p in trial.glob(session)):
         out.append(f"no session ({session})")
+    said = "agent/awl.log" if "agent" not in row else "agent/pi.txt" if row["agent"] != "goose" else None
+    if said and not ((trial / said).is_file() and (trial / said).stat().st_size):
+        out.append(f"no {said}")
     if not row.get("version"):
         out.append("no version in result.json")
     counted = ab.proxy_log(lab / "jobs", row["job"])
@@ -64,7 +68,7 @@ def missing(row, lab):
     empty = sum(1 for c in kept if c["status"] == 200 and not c["cut"] and not any(c["reply"].values()))
     if empty:
         out.append(f"{empty} replies without content")
-    asked = lab / "cache/terminal-bench-2-1/tasks" / row["task"] / "instruction.md"
+    asked = ab.task_folder(row, lab, row["task"]) / "instruction.md"
     squeeze = lambda s: re.sub(r"\s+", " ", s).strip()
     if asked.is_file() and not any(squeeze(asked.read_text()) in squeeze(text_of(m.get("content"))) for c in kept for m in c.get("messages", [])):
         out.append("the task's text is in no request")
@@ -72,6 +76,13 @@ def missing(row, lab):
     if lost > 0:
         out.append(f"{lost} thrown-away attempts without logs")
     return out
+
+
+def sources(row, lab):
+    """Names of a benchmark in what the trial's tools were given. The public board blocks these addresses; here they are open."""
+    file = logs(row, lab)[0]
+    given = [t["arguments"] for c in (record.calls(file) if file.is_file() else []) for t in c["reply"].get("tool_calls") or []]
+    return sorted({m.lower() for a in given for m in re.findall(r"terminal-bench|tbench\.ai|harbor-?framework|laude-institute|datacurve|deep-swe", a, re.I)})
 
 
 def trace(row, lab):
@@ -182,11 +193,38 @@ def fence(text):
     return f"{ticks}text\n{text}\n{ticks}"
 
 
+def story(r, calls):
+    """The marked calls of one trial, in order."""
+    out = [f"## {r['arm']}, {'solved' if r['passed'] else 'not solved'}"]
+    for i, why in moments(calls).items():
+        c = calls[i]
+        out += ["", f"### {clock(c['at'])}, call {i + 1} of {len(calls)}: {'; '.join(why)}", "",
+                f"Prompt {c['prompt']} tokens, reply {c['out']} tokens in {c['end_s']:.0f} s, then {c['gap']:.0f} s until the next request."]
+        for label, text in (("Thought", c["reply"].get("reasoning")), ("Said", c["reply"].get("content"))):
+            if text and text.strip():
+                out += ["", f"{label}:", "", fence(brief(text))]
+        for t in c["tools"]:
+            out += ["", f"{t['name']}{', failed' if t in c['failed'] else ''}:", "", fence(brief(t["arguments"])), "", fence(brief(t["said"]) or "(no output kept)")]
+    return out
+
+
+def telling(pair, price):
+    """Why this pair deserves a page, or None."""
+    a, b = sorted(pair, key=lambda r: -r["passed"])
+    if a["passed"] != b["passed"]:
+        return f"{a['arm']} solved it, {b['arm']} did not"
+    if not a["passed"]:
+        return "neither solved it"
+    a, b = sorted(pair, key=lambda r: sum(ab.cost(r, price)))
+    times = sum(ab.cost(b, price)) / max(sum(ab.cost(a, price)), 1e-9)
+    return f"both solved it, {b['arm']} at {times:.1f} times the cost of {a['arm']}" if times >= DEARER else None
+
+
 def page(pair, lab, price):
-    """One task that one harness solved and the other did not, side by side in words."""
+    """One task that tells the two harnesses apart, or that neither solved, side by side in words."""
     won, lost = sorted(pair, key=lambda r: -r["passed"])
     traces = {r["arm"]: trace(r, lab) for r in (won, lost)}
-    out = [f"# {won['task']}, round {won['round']}: {won['arm']} solved it, {lost['arm']} did not", "",
+    out = [f"# {won['task']}, round {won['round']}: {telling(pair, price)}", "",
            "Picked out by rule from the recorded calls. The reasons for success or failure are for the reader to find.", "",
            f"| | {won['arm']} | {lost['arm']} |", "|---|---|---|"]
     for name, f in (("Ended", lambda r, c: ending(r, c)), ("Calls", lambda r, c: r["calls"]), ("Failed commands", lambda r, c: sum(len(x["failed"]) for x in c)),
@@ -196,17 +234,7 @@ def page(pair, lab, price):
                     ("Everything", lambda r, c: f"`jobs/{r['job']}/`, `jobs/bodies/{r['job']}.jsonl`")):
         out.append(f"| {name} | {f(won, traces[won['arm']])} | {f(lost, traces[lost['arm']])} |")
     for r in (won, lost):
-        calls = traces[r["arm"]]
-        out += ["", f"## {r['arm']}, {'solved' if r['passed'] else 'not solved'}"]
-        for i, why in moments(calls).items():
-            c = calls[i]
-            out += ["", f"### {clock(c['at'])}, call {i + 1} of {len(calls)}: {'; '.join(why)}", "",
-                    f"Prompt {c['prompt']} tokens, reply {c['out']} tokens in {c['end_s']:.0f} s, then {c['gap']:.0f} s until the next request."]
-            for label, text in (("Thought", c["reply"].get("reasoning")), ("Said", c["reply"].get("content"))):
-                if text and text.strip():
-                    out += ["", f"{label}:", "", fence(brief(text))]
-            for t in c["tools"]:
-                out += ["", f"{t['name']}{', failed' if t in c['failed'] else ''}:", "", fence(brief(t["arguments"])), "", fence(brief(t["said"]) or "(no output kept)")]
+        out += ["", *story(r, traces[r["arm"]])]
     return "\n".join(out) + "\n"
 
 
@@ -240,6 +268,9 @@ def main(argv=None):
             (out / "records.json").write_text(json.dumps(dict(missing=lacks, sha256=sums), indent=1) + "\n")
             for job, got in lacks.items():
                 print(f"{job}: {'; '.join(got)}")
+            for r in rows:
+                if got := sources(r, lab):
+                    print(f"to look at, {r['job']} asked for the benchmark's own sources: {', '.join(got)}")
             print(f"{len(rows)} finished trials, {len(lacks)} with something missing, {len(sums)} files noted in {out / 'records.json'}")
             return 1 if lacks else 0
         (out / "trials.md").write_text(table(rows, lab, o.price) + "\n")
@@ -251,7 +282,7 @@ def main(argv=None):
         for group in by.values():
             first, *others = sorted(group, key=lambda r: order.index(r["arm"]))
             for pair in ((first, x) for x in others if first["arm"] == order[0]):
-                if all(r["status"] in ab.SCORED for r in pair) and pair[0]["passed"] != pair[1]["passed"]:
+                if all(r["status"] in ab.SCORED for r in pair) and telling(pair, o.price):
                     file = out / f"{pair[0]['task']}-round{pair[0]['round']}-{pair[0]['arm']}-{pair[1]['arm']}.md"
                     file.write_text(page(pair, lab, o.price))
                     print(file)

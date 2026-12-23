@@ -126,7 +126,7 @@ class Pages(Against):
         (self.lab / "jobs/bodies").mkdir()
         for job in ("500-awl", "501-pi", "502-pi", "503-awl"):
             trial = next((self.lab / "jobs" / f"awl-verify-{job}").glob("*__*"))
-            for f in ("lock.json", "trial.log", "verifier/reward.txt", "verifier/test-stdout.txt",
+            for f in ("lock.json", "trial.log", "verifier/reward.txt", "verifier/test-stdout.txt", "agent/awl.log" if "awl" in job else "agent/pi.txt",
                       "agent/state/awl/sessions/s.jsonl" if "awl" in job else "agent/pi/sessions/s.jsonl"):
                 (trial / f).parent.mkdir(parents=True, exist_ok=True)
                 (trial / f).write_text("GRADER SAYS" if "stdout" in f else "x")
@@ -142,6 +142,18 @@ class Pages(Against):
     def records(self, command):
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
             return records.main([command, str(self.lab / "exp.json"), "--lab", str(self.lab)]), out.getvalue() + err.getvalue()
+
+    def test_which_pairs_get_a_page(self):
+        row = lambda arm, passed, out: dict(arm=arm, passed=passed, prompt=0, cached=0, tokens=out)
+        why = lambda a, b: records.telling((row("awl", *a), row("pi", *b)), (1, 0, 1))
+        self.assertEqual(why((0, 5), (1, 5)), "pi solved it, awl did not")
+        self.assertEqual(why((0, 5), (0, 5)), "neither solved it")
+        self.assertEqual(why((1, 5000), (1, 2000)), "both solved it, awl at 2.5 times the cost of pi")
+        self.assertIsNone(why((1, 3000), (1, 2000)))
+
+    def test_the_harness_own_output_is_missed(self):
+        next((self.lab / "jobs/awl-verify-501-pi").glob("*__*/agent/pi.txt")).unlink()
+        self.assertIn("awl-verify-501-pi: no agent/pi.txt", self.records("check")[1])
 
     def test_complete_and_then_not(self):
         code, text = self.records("check")

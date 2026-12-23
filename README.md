@@ -163,7 +163,7 @@ Cost is in relative units, not dollars: 1,000 uncached input tokens cost 1, at i
 `scripts/versus.py` writes such an experiment, with the rules that decide it: the tasks, the rounds, the main measure, what counts as a win and when it stops. They are fixed before the first trial. `ab.py` refuses to go on when they change, and gives a verdict only after the last round. Every round takes each task once per harness, one straight after the other. The lead changes from task to task, and on each task from round to round.
 
 ```bash
-python3 scripts/versus.py rematch /path/awl COMMIT --first-job 500 --env AWL_CTX=128000 AWL_CTX_MODE=compact   # against Pi, wide20, 3 rounds
+python3 scripts/versus.py rematch /path/awl COMMIT --first-job 500   # against Pi, wide20, 3 rounds
 scripts/record-up.sh > cache/recorded.env          # a relay in front of the proxy; it keeps every request and reply
 set -a; source cache/recorded.env; set +a
 python3 scripts/ab.py run scorecard/filled/rematch.json --round 1    # then 2 and 3; without --round, all of them

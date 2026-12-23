@@ -59,7 +59,7 @@ class Versus(Against):
 
     def test_refusals(self):
         good = self.exp["arms"]
-        for arms, why in ((good + [dict(label="old", **{k: v for k, v in good[0].items() if k != "label"})], None), ([good[0], dict(label="p", agent="cline")], "agent (pi, oppi, goose)"),
+        for arms, why in ((good + [dict(label="old", **{k: v for k, v in good[0].items() if k != "label"})], None), ([good[0], dict(label="p", agent="cline")], "agent (pi, oppi, goose, pi-board)"),
                           ([good[0], dict(label="p", agent="pi", env={"AWL_CTX": "1"})], "only setting is WINDOW"), ([good[0], dict(label="p", agent="pi", env={"WINDOW": "128K"})], "only setting is WINDOW"),
                           ([good[0], dict(good[0])], "different labels"), ([dict(good[0], label=x) for x in "abc"], "exactly two arms")):
             self.exp["arms"] = arms
@@ -176,9 +176,9 @@ class Verdict(TestCase):
 
     def test_cost_over_all_and_over_both_solved(self):
         text = self.text([[(1, 1)] * 2] * 6 + [[(0, 1)] * 2] * 2, costs=(2000, 1000))
-        self.assertIn("Cost over all 8 tasks: pi costs 0.50 times what awl costs, 95% interval over whole tasks [0.50, 0.50], pi is cheaper", text)
+        self.assertIn("Cost over all 8 tasks: pi costs 0.50 times what awl costs, 95% interval over whole tasks [0.50, 0.50], swap test p = 0.008, pi is cheaper", text)
         self.assertIn("Cost over the 12 pairs both solved, on 6 tasks: pi costs 0.50", text)
-        self.assertIn("[1.00, 1.00], too close to call", self.text([[(1, 1)] * 2] * 6))
+        self.assertIn("[1.00, 1.00], swap test p = 1.000, too close to call", self.text([[(1, 1)] * 2] * 6))
 
 
 class Write(Lab):
