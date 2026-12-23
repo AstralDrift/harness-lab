@@ -2,7 +2,7 @@
 
 ## Pull requests to the harness
 
-One accepted candidate is one pull request to AstralDrift/awl.
+One accepted candidate (two passed trials, on different tasks) is one pull request to AstralDrift/awl.
 
 - Commit in the candidate's worktree with awl's attribution hook installed (`tests/attribution.sh --install`). No co-author, generated-by or session lines.
 - Base each pull request on the previous accepted candidate's branch, so each diff stays one lever. Say the order in the body.

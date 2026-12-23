@@ -7,7 +7,7 @@ import subprocess
 import sys
 from unittest import mock
 
-from climb_lab import APPROVE, BRIEF, EXPLAIN, TASKS, ClimbCase, edit, write
+from climb_lab import APPROVE, BRIEF, EXPLAIN, SECOND, TASKS, ClimbCase, edit, write
 
 # Runs climb.py and dies hard around its state writes: once before the first write of every phase, and after every write.
 DYING = '''
@@ -34,20 +34,23 @@ sys.exit(climb.main(sys.argv[1:]))
 
 class Init(ClimbCase):
     def test_refusals(self):
-        base = ["init", "x", "--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks"]
+        more = ["--second-tasks", ",".join(SECOND)]
+        base = ["init", "x", *more, "--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks"]
         five = TASKS[:4]
         for tasks, text in ((",".join(five + ["mailman"]), "only development tasks"), (",".join(five + ["compile-compcert"]), "only development tasks"),
                             (",".join(five + ["fix-git"]), "only development tasks"), (",".join(five), "at least 5 tasks")):
             self.assertIn(text, self.fails(1, *base, tasks))
         self.assertIn("exists already", self.fails(1, "init", "solo", *base[2:], ",".join(TASKS)))
+        self.assertIn("other tasks than the first, not " + TASKS[0], self.fails(1, *base, ",".join(TASKS), "--second-tasks", ",".join([TASKS[0], *SECOND])))
+        self.assertIn("at least 5 tasks", self.fails(1, *base, ",".join(TASKS), "--second-tasks", ",".join(SECOND[:4])))
         write(self.here / "other", "x")
         self.assertIn("--binary is not what", self.fails(1, *base, ",".join(TASKS), "--binary", str(self.here / "other")))
-        self.assertIn("agree to that first", self.fails(1, *base[:5], "main", "--supervisor", "claude", "--tasks", ",".join(TASKS)))
+        self.assertIn("agree to that first", self.fails(1, *base[:7], "main", "--supervisor", "claude", "--tasks", ",".join(TASKS)))
 
     def test_reference_patch_and_binary(self):
         write(self.here / "p", "--- a/src/agent.zig\n+++ b/src/agent.zig\n@@ -7,3 +7,3 @@\n pub fn limit() usize {\n-    return 16384;\n+    return 8192;\n }\n")
         write(self.lab / "climbs/x/unfinished", "")  # an init that was killed
-        args = ["--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks", ",".join(TASKS), "--patch", str(self.here / "p")]
+        args = ["--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--patch", str(self.here / "p")]
         self.ok("init", "x", *args)
         built = self.lab / "climbs/x/bin/awl"
         self.assertIn("return 8192", built.read_text())
@@ -241,12 +244,13 @@ class Steps(ClimbCase):
         self.ok("loop", "solo", "--steps", "1")
         state = self.state()
         self.assertEqual((state["step"], state["phase"], state["rejected"], len(state["accepted"])), (2, "evidence", 0, 1))
-        line, = self.ledger()
-        self.assertEqual((line["name"], line["verdict"], line["pairs"]), ("climb-solo-001", "accepted", 6))
+        first, line = self.ledger()
+        self.assertEqual([(x["name"], x["verdict"], x.get("confirms"), x["tasks"]) for x in (first, line)],
+                         [("climb-solo-001", "confirm", None, sorted(TASKS)), ("climb-solo-001-second", "accepted", "climb-solo-001", sorted(SECOND))])
         self.assertEqual(line["hypothesis"], "Fewer turns, because the model batches commands.")
         self.assertEqual(state["ref"]["sha256"], line["candidate"]["sha256"])
         self.assertEqual(self.ran()[0], "awl-verify-5000-ref " + TASKS[0])
-        self.assertEqual(len(self.ran()), 12)
+        self.assertEqual(len(self.ran()), 24)
         # The next step starts from the accepted source.
         self.ok("evidence", "solo")
         self.assertIn("Batch commands.", (self.lab / "climbs/solo/candidates/002/view/awl/src/agent.zig").read_text())
@@ -270,6 +274,25 @@ class Steps(ClimbCase):
         self.ok("resume", "solo", "--reason", "a new lever")
         self.ok("evidence", "solo")
 
+    def test_a_first_success_that_does_not_repeat(self):
+        self.model.codes = [edit()]
+        self.until("decide")
+        self.assertIn("now a second trial on 6 other tasks", self.ok("decide", "solo"))
+        self.assertEqual((self.state()["phase"], self.state()["accepted"], self.state()["ref"]), ("trial", [], self.state()["control"]))
+        self.outcomes(c001=["pass", 12000])
+        self.ok("loop", "solo")
+        self.assertEqual([(x["name"], x["verdict"]) for x in self.ledger()], [("climb-solo-001", "confirm"), ("climb-solo-001-second", "rejected")])
+        self.assertEqual((self.last()["outcome"], self.state()["ref"], self.state()["rejected"], self.state()["first"]), ("rejected", self.state()["control"], 1, None))
+        self.assertEqual(len(self.state()["skip_jobs"]), 12)  # the candidate's trials of both experiments
+
+    def test_second_tasks_stay_out_of_the_evidence(self):
+        self.model.codes = [edit()]
+        self.ok("loop", "solo")
+        path = next((self.lab / "jobs/awl-verify-5012-ref").glob("*__*")) / "agent/trajectory.json"
+        write(path, json.dumps({"agent": {"name": "awl"}, "steps": []}))
+        self.ok("evidence", "solo")
+        self.assertEqual(json.loads((self.lab / "climbs/solo/candidates/002/evidence.json").read_text())["trials"], 2)
+
     def test_guard_on_solves_wins_over_cost(self):
         self.outcomes(c001=["fail", 100])
         self.model.codes = [edit()]
@@ -281,7 +304,7 @@ class Steps(ClimbCase):
         self.model.codes = [edit()]
         self.ok("loop", "solo")
         self.assertIn("integrity: 6 passes mention the tests", self.last()["reason"])
-        self.assertEqual((self.ledger()[0]["verdict"], self.ledger()[0]["rule_verdict"]), ("rejected", "accepted"))
+        self.assertEqual((self.ledger()[0]["verdict"], self.ledger()[0]["rule_verdict"]), ("rejected", "confirm"))
 
     def test_ungraded_trials_repeat_once(self):
         self.outcomes(ref=["ungraded", 9000])
@@ -294,10 +317,19 @@ class Steps(ClimbCase):
         self.model.codes = [edit(f"Idea {i}.").replace("and act.", "and act. Idea " + "abc"[n - 1] + "." if n else "and act.", 1) for n, i in enumerate("abc")]
         self.outcomes(stack1=["pass", 9500])
         self.assertIn("the accepted stack does not beat the original control", self.fails(5, "loop", "solo", "--steps", "9"))
-        self.assertEqual([x["name"] for x in self.ledger()], [f"climb-solo-{n}" for n in ("001", "002", "003", "stack1")])
+        self.assertEqual([x["name"] for x in self.ledger()], [f"climb-solo-{n}" for n in ("001", "001-second", "002", "002-second", "003", "003-second", "stack1")])
         line = self.ledger()[-1]
         self.assertEqual((line["reference"]["sha256"], line["candidate"]["sha256"]), (self.state()["control"]["sha256"], self.state()["ref"]["sha256"]))
         self.assertEqual((self.state()["phase"], self.state()["step"]), ("evidence", 4))
+
+    def test_the_confirm_list_can_accept_the_stack(self):
+        self.model.codes = [edit(f"Idea {i}.").replace("and act.", "and act. Idea " + "abc"[n - 1] + "." if n else "and act.", 1) for n, i in enumerate("abc")]
+        self.ok("loop", "solo", "--steps", "3")
+        self.assertEqual([(x["name"], x["verdict"]) for x in self.ledger()][-1], ("climb-solo-stack1", "confirm"))
+        for t in (x for x in (self.lab / "tasks/confirm.txt").read_text().splitlines() if x[0] != "#"):
+            write(self.lab / f"cache/terminal-bench-2-1/tasks/{t}/task.toml", "")
+        self.assertIn("climb-solo-confirm1: accepted", self.ok("confirm", "solo"))
+        self.assertEqual(self.ledger()[-1]["confirms"], "climb-solo-stack1")
 
     def test_confirm_is_separate_and_hidden(self):
         self.assertIn("nothing was accepted", self.fails(1, "confirm", "solo"))
@@ -305,8 +337,8 @@ class Steps(ClimbCase):
         self.ok("loop", "solo")
         for t in (x for x in (self.lab / "tasks/confirm.txt").read_text().splitlines() if x[0] != "#"):
             write(self.lab / f"cache/terminal-bench-2-1/tasks/{t}/task.toml", "")
-        self.assertIn("climb-solo-confirm1: accepted", self.ok("confirm", "solo"))
-        self.assertEqual(len(self.ran()), 12 + 5 * 3 * 2)
+        self.assertIn("climb-solo-confirm1: confirm", self.ok("confirm", "solo"))
+        self.assertEqual(len(self.ran()), 24 + 5 * 3 * 2)
         self.ok("evidence", "solo")
         self.assertNotIn("confirm1", (self.lab / "climbs/solo/candidates/002/view/ledger.md").read_text())
 
@@ -319,7 +351,7 @@ class Steps(ClimbCase):
         self.assertEqual(self.ledger(), [])
 
     def test_a_worker_out_of_time(self):
-        self.ok("init", "short", "--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks", ",".join(TASKS), "--worker-minutes", "0")
+        self.ok("init", "short", "--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--worker-minutes", "0")
         self.model.codes = ["import time\ntime.sleep(60)"]
         self.until("propose", "short")
         self.ok("propose", "short")
@@ -378,12 +410,12 @@ class Resume(ClimbCase):
             p = subprocess.run([sys.executable, "-c", DYING, str(self.lab / "scripts"), "loop", "solo", "--steps", "1"], env=self.env, capture_output=True, text=True, timeout=60)
             codes.append(p.returncode)
             self.assertIn(p.returncode, (137, 138), p.stderr)
-        self.assertEqual(codes, [137, 138] * 8)  # evidence, brief, propose, gate, review, trial, decide, explain
+        self.assertEqual(codes, [137, 138] * 7 + [138] * 2 + [137, 138])  # evidence, brief, propose, gate, review, trial, decide; second trial, decide; explain
         state = self.state()
         self.assertEqual((state["step"], state["phase"], len(state["accepted"]), len(state["history"])), (2, "evidence", 1, 1))
-        self.assertEqual([x["name"] for x in self.ledger()], ["climb-solo-001"])
+        self.assertEqual([x["name"] for x in self.ledger()], ["climb-solo-001", "climb-solo-001-second"])
         self.assertEqual(len({x.split()[0] for x in self.ran()}), len(self.ran()))
-        self.assertEqual(len(self.ran()), 12)
+        self.assertEqual(len(self.ran()), 24)
 
     def test_killed_in_the_middle_of_proposing(self):
         self.until("propose")
@@ -408,7 +440,7 @@ class Resume(ClimbCase):
         self.assertIn("another batch owns the model slot", self.fails(3, "trial", "solo"))  # ab.py outlived it and still has the slot
         (self.here / "hold").unlink()
         self.ok("loop", "solo", "--wait", "0.2")
-        self.assertEqual((len(self.ran()), self.last()["outcome"]), (12, "accepted"))
+        self.assertEqual((len(self.ran()), self.last()["outcome"]), (24, "accepted"))
 
 
 class DryRun(ClimbCase):
@@ -416,7 +448,7 @@ class DryRun(ClimbCase):
         for name in ("solo", "boss"):
             before = {p: p.read_bytes() for p in (self.lab / f"climbs/{name}/state.json", self.lab / "scorecard/experiments.jsonl")}
             out = self.ok("loop", name, "--dry-run")
-            for text in ("evidence:", "brief:", "propose:", "gate: gate passed", "review:", "trial: experiment file is valid: 12 trials from job 5000", "decide: step 1 accepted"):
+            for text in ("evidence:", "brief:", "propose:", "gate: gate passed", "review:", "trial: experiment file is valid: 12 trials from job 5000", "decide: a first success", "12 trials from job 5000", "decide: step 1 accepted"):
                 self.assertIn(text, out)
             self.assertEqual({p: p.read_bytes() for p in before}, before)
         self.assertEqual((self.model.seen, self.ran(), self.asked()), ([], [], []))
@@ -437,7 +469,7 @@ class Supervisor(ClimbCase):
         self.model.codes = [edit(proposal=False)]
         self.ok("loop", "boss")
         self.assertEqual(self.last("boss")["outcome"], "accepted")
-        self.assertEqual(self.ledger()[0]["hypothesis"], "Fewer turns, because the model batches its commands.")
+        self.assertEqual([x["hypothesis"] for x in self.ledger()], ["Fewer turns, because the model batches its commands."] * 2)
         self.assertIn("Add one sentence to base_prompt", self.model.seen[0][1])
         self.assertEqual(json.loads((self.here / "saw").read_text()),
                          [[False] * 5, ["README.md", "awl", "candidate.diff", "history.md", "ledger.md", "levers.md", "trials"]])

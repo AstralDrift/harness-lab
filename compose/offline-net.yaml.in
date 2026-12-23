@@ -1,0 +1,12 @@
+# Harbor overlay for tasks whose agent runs offline (DeepSWE). It joins Harbor's egress sidecar, not `main`, to the
+# gateway's Docker network. `main` shares the sidecar's network, so while the agent works every TCP connection goes
+# through the sidecar's allowlist: only --allow-agent-host, the metering proxy. Giving `main` networks of its own, as
+# gateway-net.yaml does, would take it out of that control and leave the agent online.
+# scripts/light.sh writes cache/offline-net.yaml from this file.
+services:
+  harbor-docker-egress-control-sidecar:
+    networks: [default, gw]
+networks:
+  gw:
+    external: true
+    name: @NET@

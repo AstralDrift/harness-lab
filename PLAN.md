@@ -37,7 +37,7 @@ Rule for the next lever: name the share of cost it goes for before building it, 
 
 - A pull request from an accepted change. `scripts/climb.py` proposes, gates, measures and records, and stops there. The owner takes `climbs/NAME/candidates/NNN/candidate.patch` from it.
 - awl's end-to-end tests in the climb's gate. It runs build, unit tests, lint and check. Run `tests/e2e.sh` by hand before a pull request.
-- An overlay for offline DeepSWE tasks, and board-equivalent adapters for OpenCode and OpenHands SDK. See `tasks/deepswe.txt` and `prompts/harnesses/`.
+- Board-equivalent adapters for OpenCode and OpenHands SDK. See `prompts/harnesses/`.
 - The leaderboard manifest (`skills/agent-optimisation/references/publishing.md`).
 
 ## Built, not shown to work live
@@ -47,6 +47,8 @@ Rule for the next lever: name the share of cost it goes for before building it, 
 - whether the local model can write a useful change in the time given;
 - a signed-in supervisor call with real evidence (Claude Code has answered one small test call inside the box, the other presets none), and whether Codex's own sandbox starts inside the climb's;
 - a trial started by the climb on the GPU, and a climb of several steps.
+
+The DeepSWE sample (README.md, "DeepSWE sample") has run end to end with a stand-in for the model. Still open: any run on Glimmer, and Pi, Oppi or goose on it. They install inside the container before the network closes, which was not tried.
 
 ## Open, for the awl repository
 

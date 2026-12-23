@@ -132,7 +132,7 @@ def load_job(path, invalid=(), proxy_dir=None):
         r = json.loads(f.read_text())
         trial = r.get("trial_name") or f.parent.name
         task = r.get("task_name") or trial.split("__")[0]
-        task = task.removeprefix("terminal-bench/")
+        task = task.removeprefix("terminal-bench/").removeprefix("datacurve/")
         info = r.get("agent_info") or {}
         job.agent = job.agent or info.get("name", "")
         environment = (r.get("config") or {}).get("environment")

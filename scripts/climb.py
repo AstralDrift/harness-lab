@@ -2,7 +2,7 @@
 """The improvement loop: a supervisor picks one lever, the local model in awl writes the change, this lab judges it.
 
   climb.py setup [--supervisor NAME --send-evidence]     choose the supervisor; sends nothing
-  climb.py init NAME --base COMMIT [--patch F] [--binary F] --tasks a,b,...   build and pin the reference
+  climb.py init NAME --base COMMIT [--patch F] [--binary F] --tasks a,b,... --second-tasks c,d,...   build and pin the reference
   climb.py status NAME                  where the climb is and what comes next
   climb.py next NAME                    run the next phase; evidence, propose, gate, trial, decide and stack do the same by name
   climb.py brief NAME --file F          interactive supervisor: the lever, hypothesis and brief for the worker
@@ -13,6 +13,7 @@
   climb.py confirm NAME                 the confirm list, control against the current stack. Never part of the loop
 
 Phases of a step: evidence, brief, propose, gate, review, trial, decide, explain; every few acceptances a stack trial.
+A change that passes its trial gets a second one on --second-tasks, and is accepted only if it passes that too.
 Each phase can be repeated: a killed one starts over, except that finished trials are kept.
 Exit codes: 0 done, 1 refused, 3 the model slot is busy, 4 waiting for the supervisor, 5 the climb has stopped.
 Nothing here commits, pushes, opens a pull request or touches the model server. README.md, "Self-improvement loop".
@@ -190,7 +191,7 @@ class Climb:
 
     def verify(self):
         """Every step refuses to run once the evaluator differs from the one the climb started with."""
-        want, have = json.loads((self.dir / "evaluator.json").read_text()), evaluator(self.dir, self.lab, self.conf["tasks"])
+        want, have = json.loads((self.dir / "evaluator.json").read_text()), evaluator(self.dir, self.lab, self.conf["tasks"] + self.conf["second"])
         if want != have:
             changed = sorted(k for k in want.keys() | have.keys() if want.get(k) != have.get(k))
             raise ab.Refused(f"the evaluator changed since init: {', '.join(changed[:5])}. Restore it, or start a new climb from "
@@ -298,15 +299,17 @@ def init(o):
         boss = saved
     else:
         boss = {"name": chosen}
-    tasks = read_list(o.tasks) if Path(o.tasks).is_file() else [t for t in o.tasks.split(",") if t]
+    tasks, second = (read_list(x) if Path(x).is_file() else [t for t in x.split(",") if t] for x in (o.tasks, o.second_tasks))
     known = names(*DEVELOPMENT) - names(*WITHHELD, "vision-check", "smoke")
-    if bad := [t for t in tasks if t not in known]:
+    if bad := [t for t in tasks + second if t not in known]:
         raise ab.Refused(f"only development tasks may be used, not {', '.join(bad)}")
-    schedule = [t for _ in range(o.repeats) for t in dict.fromkeys(tasks)]
-    if len(set(tasks)) < ab.MIN_TASKS or len(schedule) < ab.MIN_PAIRS:
-        raise ab.Refused(f"the accept rule needs at least {ab.MIN_TASKS} tasks and {ab.MIN_PAIRS} pairs")
+    schedule, again = ([t for _ in range(o.repeats) for t in dict.fromkeys(x)] for x in (tasks, second))
+    if min(len(set(tasks)), len(set(second))) < ab.MIN_TASKS or min(len(schedule), len(again)) < ab.MIN_PAIRS:
+        raise ab.Refused(f"the accept rule needs at least {ab.MIN_TASKS} tasks and {ab.MIN_PAIRS} pairs in both trials")
+    if shared := sorted(set(tasks) & set(second)):
+        raise ab.Refused(f"the second trial needs other tasks than the first, not {', '.join(shared)}")
     lab, repo = o.lab.resolve(), o.awl.expanduser().resolve()
-    if missing := [t for t in set(tasks) if not (lab / "cache/terminal-bench-2-1/tasks" / t / "task.toml").is_file()]:
+    if missing := [t for t in set(tasks + second) if not (lab / "cache/terminal-bench-2-1/tasks" / t / "task.toml").is_file()]:
         raise ab.Refused(f"not in the dataset: {', '.join(missing)}")
     shutil.rmtree(home, ignore_errors=True)
     home.mkdir(parents=True)
@@ -327,7 +330,7 @@ def init(o):
         shutil.copyfile(o.patch, patch)
     shutil.copytree(tree / "arena", home / "adapter/arena", symlinks=True)
     isolate.make_etc(home / "etc")
-    conf = dict(name=o.name, base=base, lab=str(lab), awl=str(repo), model=o.model, effort=o.effort, tasks=schedule, first_job=o.first_job,
+    conf = dict(name=o.name, base=base, lab=str(lab), awl=str(repo), model=o.model, effort=o.effort, tasks=schedule, second=again, first_job=o.first_job,
                 tools=tools(repo), supervisor=boss, max_calls=o.max_calls, max_repairs=o.max_repairs, worker_minutes=o.worker_minutes)
     hooks = tree / "tests/attribution.sh"
     if hooks.is_file():
@@ -342,13 +345,13 @@ def init(o):
     if o.binary and digest(o.binary) != digest(binary):
         raise ab.Refused("--binary is not what the base commit and patch build to. Leave it out to use the fresh build, or fix the patch")
     write_json(home / "config.json", conf)
-    write_json(home / "evaluator.json", evaluator(home, lab, schedule))
+    write_json(home / "evaluator.json", evaluator(home, lab, schedule + again))
     ref = dict(patch=str(patch) if patch else None, binary=str(binary), sha256=digest(binary))
     (home / "unfinished").unlink()
     write_json(home / "state.json", dict(step=1, phase="evidence", kind="step", ref=ref, control=ref, accepted=[], history=[], calls=0, repairs=0,
-                                         gate_repairs=0, round=1, repeat=0, infra=0, failed=0, rejected=0, since_stack=0, stacks=0, confirms=0,
+                                         gate_repairs=0, round=1, repeat=0, first=None, infra=0, failed=0, rejected=0, since_stack=0, stacks=0, confirms=0,
                                          skip_jobs=[], stopped=None))
-    return Climb(o.name), f"climb {o.name}: reference {ref['sha256'][:12]}, {len(schedule)} pairs on {len(set(tasks))} tasks, supervisor {boss['name']}"
+    return Climb(o.name), f"climb {o.name}: reference {ref['sha256'][:12]}, {len(schedule)} pairs on {len(set(tasks))} tasks, {len(again)} on {len(set(second))} others for a second trial, supervisor {boss['name']}"
 
 
 # 1. evidence
@@ -382,7 +385,7 @@ def trajectory_text(data):
 
 def trials(c):
     """awl's finished development trials, newest first: (task, measured row, trajectory data)."""
-    allowed, jobs, found, logs = names(*DEVELOPMENT) - names(*WITHHELD), c.lab / "jobs", [], {}
+    allowed, jobs, found, logs = names(*DEVELOPMENT) - names(*WITHHELD) - set(c.conf["second"]), c.lab / "jobs", [], {}
     for path in jobs.glob("*/*__*/agent/trajectory.json"):
         trial = path.parents[1]
         job = trial.parent.name
@@ -466,7 +469,7 @@ def evidence(c):
     if leaks:
         raise ab.Refused(f"evidence would name a withheld task: {', '.join(leaks[:3])}")
     write_json(c.cand / "evidence.json", dict(trials=n, dropped=dropped, omitted=omitted, paths=sorted(paths)))
-    c.s.update(phase="brief", calls=0, repairs=0, gate_repairs=0, round=1, repeat=0, plan=None, feedback=None)
+    c.s.update(phase="brief", calls=0, repairs=0, gate_repairs=0, round=1, repeat=0, first=None, plan=None, feedback=None)
     return f"evidence for step {c.s['step']}: {n} trials in {c.view}" + (f", {dropped} left out because they held answers" if dropped else "")
 
 
@@ -819,7 +822,7 @@ def arms(c):
 
 def experiment_name(c):
     what = f"stack{c.s['stacks']}" if c.s["kind"] == "stack" else f"{c.s['step']:03d}"
-    return f"climb-{c.conf['name']}-{what}" + ("-dry" if c.dry else "") + (f"-r{c.s['repeat'] + 1}" if c.s["repeat"] else "")
+    return f"climb-{c.conf['name']}-{what}" + ("-second" if c.s["first"] else "") + ("-dry" if c.dry else "") + (f"-r{c.s['repeat'] + 1}" if c.s["repeat"] else "")
 
 
 def run_ab(c, path):
@@ -834,7 +837,7 @@ def run_ab(c, path):
 
 def trial(c):
     path = c.cand / f"{experiment_name(c)}.json"
-    experiment(c, path, c.conf["tasks"], arms(c))
+    experiment(c, path, c.conf["second" if c.s["first"] else "tasks"], arms(c))
     if c.dry:
         exp = ab.load(path, c.lab)
         write_json(path.with_name("dry-rows.json"), stand_in(ab.plan(exp, digest(c.dir / "adapter/arena/harbor/awl_agent.py"))))
@@ -863,20 +866,21 @@ def flagged(c, rows, label):
     return out
 
 
-def judge(c, path, hypothesis):
-    """The experiment's ledger line, added once. The rule is ledger.py's; this can only make it stricter."""
+def judge(c, path, hypothesis, first=None):
+    """The experiment's ledger line, added once. The rule is ledger.py's; this can only make it stricter. `first`: name of the trial it repeats."""
     name = path.stem
     if done := [x for x in ledger.read(c.ledger) if x["name"] == name]:
         return done[0]
     if c.dry:
         exp, rows = json.loads(path.read_text()), json.loads(path.with_name("dry-rows.json").read_text())
-        ledger.add(c.ledger, ledger.entry(name, hypothesis, rows, "ref", len(rows), exp["model"], exp["effort"], PRICE))
+        ledger.add(c.ledger, ledger.entry(name, hypothesis, rows, "ref", len(rows), exp["model"], exp["effort"], PRICE,
+                                        first=ledger.first_trial(ledger.read(c.ledger), first) if first else None))
         return ledger.read(c.ledger)[-1]
     exp, rows = ab.measured(path, c.lab)
     ref, label = (a["label"] for a in exp["arms"])
     path.with_suffix(".md").write_text(ab.report(rows, ref, list(dict.fromkeys(exp["tasks"])), len(exp["tasks"])) + "\n")
     done = [r for r in rows if r["status"] in ab.SCORED]
-    argv = ["add", str(path), "--hypothesis", hypothesis, "--lab", str(c.lab), "--file", str(c.ledger)]
+    argv = ["add", str(path), "--hypothesis", hypothesis, "--lab", str(c.lab), "--file", str(c.ledger), *(["--confirms", first] if first else [])]
     if done and ab.decide(rows, ref, label, PRICE, read_list(ROOT / "tasks/confirm.txt"))["verdict"] == "accepted" and (bad := flagged(c, rows, label)):
         argv += ["--verdict", "rejected", "--reason", f"integrity: {len(bad)} passes mention the tests, the solution or the benchmark: {', '.join(bad[:4])}"]
     with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
@@ -895,20 +899,23 @@ def decide(c):
     stack, plan = c.s["kind"] == "stack", c.s.get("plan") or {}
     path = c.cand / f"{experiment_name(c)}.json"
     hypothesis = "All accepted changes together still beat the control the climb started from." if stack else one_line(c.clean(plan["hypothesis"]), 400)
-    line = judge(c, path, hypothesis)
+    line = judge(c, path, hypothesis, c.s["first"])
     verdict, reason = line["verdict"], line["reason"]
     c.log(f"{line['name']}: {verdict}. {change(line)}. {reason}")
     if verdict == "repeat" and not c.s["repeat"]:
         c.s.update(phase="trial", repeat=1)
         return f"no answer yet ({reason}): one repeat with fresh trials"
     if stack:
-        c.s.update(since_stack=0, repeat=0, kind="step", stack=dict(name=line["name"], verdict=verdict, change=change(line)))
+        c.s.update(since_stack=0, repeat=0, kind="step", stack=dict(name=line["name"], verdict=verdict, change=change(line), sha256=c.s["ref"]["sha256"]))
         message = next_step(c)
         if verdict == "rejected":
             raise Stopped(f"the accepted stack does not beat the original control: {reason}")
         return message
+    if verdict == "confirm":
+        c.s.update(phase="trial", first=line["name"], repeat=0)
+        return f"a first success ({reason}; {change(line)}): now a second trial on {len(set(c.conf['second']))} other tasks"
     if verdict != "accepted":
-        c.s["skip_jobs"] += [t["job"] for t in ab.plan(ab.load(path, c.lab), "") if t["arm"] != "ref"]
+        c.s["skip_jobs"] += [t["job"] for p in c.cand.glob(f"climb-{c.conf['name']}-*.json") for t in ab.plan(ab.load(p, c.lab), "") if t["arm"] != "ref"]
         c.s["rejected"] += 1
         return finish(c, "rejected" if verdict == "rejected" else "inconclusive twice", f"{reason}; {change(line)}", trialled=True)
     binary = c.cand / "awl"
@@ -932,9 +939,9 @@ def finish(c, outcome, reason, trialled=False):
 
 def next_step(c):
     if c.s["since_stack"] >= STACK_EVERY and len(c.s["accepted"]) > 1:
-        c.s.update(phase="trial", kind="stack", stacks=c.s["stacks"] + 1, repeat=0)
+        c.s.update(phase="trial", kind="stack", stacks=c.s["stacks"] + 1, repeat=0, first=None)
         return "next: the accepted stack against the original control"
-    c.s.update(phase="evidence", kind="step", step=c.s["step"] + 1, repeat=0)
+    c.s.update(phase="evidence", kind="step", step=c.s["step"] + 1, repeat=0, first=None)
     if c.s["rejected"] >= ledger.PLATEAU:
         raise Stopped(f"plateau: {c.s['rejected']} rejected changes in a row")
     if c.s["failed"] >= MAX_FAILED:
@@ -1037,7 +1044,9 @@ def confirm(c):
     path = c.dir / f"confirm/climb-{c.conf['name']}-confirm{c.s['confirms']}.json"
     experiment(c, path, tasks * 3, [arm("control", c.s["control"]), arm("stack", c.s["ref"])])
     run_ab(c, path)
-    line = judge(c, path, "The accepted changes together solve more of the confirm list than the control.")
+    stack = c.s.get("stack") or {}
+    first = stack["name"] if stack.get("verdict") == "confirm" and stack["sha256"] == sha else None  # the stack trial used development tasks
+    line = judge(c, path, "The accepted changes together solve more of the confirm list than the control.", first)
     return f"{line['name']}: {line['verdict']}. {change(line)}. {line['reason']}"
 
 
@@ -1127,7 +1136,8 @@ def main(argv=None):
     q.add_argument("--patch", type=Path)
     q.add_argument("--binary", type=Path, help="must equal what base and patch build to")
     q.add_argument("--tasks", required=True, help="comma list or file, development tasks only")
-    q.add_argument("--repeats", type=int, default=2, help="pairs per task")
+    q.add_argument("--second-tasks", required=True, help="the same for the second trial of a change that did well in the first: other tasks")
+    q.add_argument("--repeats", type=int, default=2, help="pairs per task, in each trial")
     q.add_argument("--model", default="muse-glimmer-1.5")
     q.add_argument("--effort", default="xhigh")
     q.add_argument("--supervisor", help="default: the choice made with setup")

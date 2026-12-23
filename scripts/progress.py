@@ -11,8 +11,8 @@ from score import load_job, read_list
 root = Path(__file__).resolve().parents[1]
 tag = sys.argv[1] if len(sys.argv) > 1 else "w1"
 stage = sys.argv[2] if len(sys.argv) > 2 else "wide10"
-if stage not in ("wide10", "wide20"):
-    sys.exit("expected wide10 or wide20")
+if stage not in ("wide10", "wide20", "deepswe-sample"):
+    sys.exit("expected wide10, wide20 or deepswe-sample")
 out = root / "scorecard/filled" / f"{stage}-{tag}"
 tasks = read_list(out / "tasks.txt")
 agents = (out / "agents.txt").read_text().split() if (out / "agents.txt").exists() else ["pi", "oppi", "goose", "awl"]

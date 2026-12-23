@@ -42,7 +42,7 @@ if __name__ == "__main__":
     parser.add_argument("job")
     parser.add_argument("sha", help="short commit as printed by awl --version")
     args = parser.parse_args()
-    stage = args.job.split("-")[0]
-    if stage not in ("wide10", "wide20", "focus4", "smoke", "confirm", "heldout"):
+    stage = args.job.split("-glimmer-")[0]
+    if stage not in ("wide10", "wide20", "focus4", "smoke", "confirm", "heldout", "deepswe-sample"):
         parser.error("unknown task list")
     print(json.dumps(audit(args.job, stage, args.sha), indent=2))

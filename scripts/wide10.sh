@@ -6,6 +6,7 @@ export PATH="$HOME/.local/bin:$PATH" HLAB_STAGE=${HLAB_STAGE:-wide10} HLAB_SHA=$
 case $HLAB_STAGE in
   wide10|wide20) count=${HLAB_STAGE#wide};;
   confirm|heldout) count=13;;
+  deepswe-sample) count=8;;
   *) exit 2;;
 esac
 tag=${1:?fresh suffix required}

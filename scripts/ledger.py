@@ -5,8 +5,11 @@
   scripts/ledger.py add --rows ROWS.json [ROWS.json ...] --name NAME --ref LABEL --hypothesis TEXT
   scripts/ledger.py show
 
-`add` reads the same trials as `ab.py report` and applies its accept rule (ab.decide). --verdict with --reason
-overrides the rule; the line then keeps the rule's own verdict too. To correct a line, add a new one under a new name.
+`add` reads the same trials as `ab.py report` and applies its accept rule (ab.decide). A first success is recorded as
+"confirm". `--confirms NAME` names that first line: the new trial makes the change "accepted" if it succeeds too, and it
+must run the same two builds and settings on tasks the first did not use. Lines from before this rule stay as they are.
+--verdict with --reason overrides the rule, never to "accepted"; the line then keeps the rule's own verdict too. To correct a line, add a new
+one under a new name.
 """
 import argparse
 import json
@@ -22,8 +25,8 @@ FILE = ROOT / "scorecard/experiments.jsonl"
 PLATEAU = 3
 
 
-def entry(name, hypothesis, rows, ref, planned, model, effort, price, confirm=()):
-    """One ledger line. Refuses an experiment that is still running."""
+def entry(name, hypothesis, rows, ref, planned, model, effort, price, confirm=(), first=None):
+    """One ledger line. Refuses an experiment that is still running. `first`: the line this trial is to confirm."""
     waiting = [r["job"] for r in rows if r["status"] == "pending"]
     if waiting or len(rows) < planned:
         raise ab.Refused(f"not finished: {len(rows)} of {planned} trials started, {len(waiting)} without a result")
@@ -36,10 +39,35 @@ def entry(name, hypothesis, rows, ref, planned, model, effort, price, confirm=()
     done = max((r["window"][1] for r in rows if "window" in r), default=None)
     if done is None:
         raise ab.Refused("no trial has a result")
-    return dict(name=name, finished=datetime.fromtimestamp(done, timezone.utc).strftime("%Y-%m-%d"), hypothesis=hypothesis,
+    line = dict(name=name, finished=datetime.fromtimestamp(done, timezone.utc).strftime("%Y-%m-%d"), hypothesis=hypothesis,
                 model=model, effort=effort, reference=arms[ref], candidate=arms[candidate],
                 jobs=[rows[0]["job"], rows[-1]["job"]], gaps=sum(r["status"] == "infra" for r in rows),
                 price=list(price), **ab.decide(rows, ref, candidate, price, confirm))
+    if first:
+        same = lambda x: (x["model"], x["effort"], *(x[k][f] for k in ("reference", "candidate") for f in ("sha256", "env")))
+        if same(line) != same(first):
+            raise ab.Refused(f"{first['name']} compared other builds or settings, so this trial cannot confirm it")
+        if shared := {r["task"] for r in rows} & set(first["tasks"]):
+            raise ab.Refused(f"{first['name']} already used {', '.join(sorted(shared))}; a second trial needs other tasks")
+        line["confirms"] = first["name"]
+    elif line["verdict"] == "accepted":
+        line["verdict"] = "confirm"
+    return line
+
+
+def settled(lines):
+    """Names of the first trials whose second trial has an answer."""
+    return {x.get("confirms") for x in lines if x["verdict"] in ("accepted", "rejected")}
+
+
+def first_trial(lines, name):
+    """The line that a second trial is to confirm."""
+    first = next((x for x in lines if x["name"] == name), None)
+    if first is None or not (first["verdict"] == "confirm" or first["verdict"] == "accepted" and "confirms" not in first):
+        raise ab.Refused(f"{name} is not a first success in the ledger")
+    if name in settled(lines):
+        raise ab.Refused(f"{name} already had its second trial, and a verdict is final")
+    return first
 
 
 def read(path):
@@ -61,10 +89,12 @@ def show(lines):
         out.append(f"| {x['finished']} | {x['name']}: {b} against {a} | {len(x['tasks'])} | {x['pairs']} | {x['solves'][a]} / {x['solves'][b]} "
                    f"| {x['cost'][a]:.0f} / {x['cost'][b]:.0f} | {change} | {x['verdict']} | {x['reason']} |")
     run = 0
-    for x in lines:  # "repeat" is no answer yet: it neither counts nor resets
+    for x in lines:  # "repeat" and "confirm" are no answer yet: they neither count nor reset
         run = 0 if x["verdict"] == "accepted" else run + (x["verdict"] == "rejected")
     out += ["", f"{run} rejected in a row since the last accepted change. "
             + ("Plateau: write the STATUS section before trying another lever." if run >= PLATEAU else f"Plateau at {PLATEAU}.")]
+    if waiting := [x["name"] for x in lines if x["verdict"] == "confirm" and x["name"] not in settled(lines)]:
+        out.insert(-1, f"Not accepted yet, waiting for a second trial on other tasks: {', '.join(waiting)}.")
     return "\n".join(out)
 
 
@@ -78,8 +108,9 @@ def main(argv=None):
     p.add_argument("--model", default="muse-glimmer-1.5", help="with --rows, which do not record it")
     p.add_argument("--effort", default="xhigh", help="with --rows, which do not record it")
     p.add_argument("--hypothesis")
-    p.add_argument("--verdict", choices=("accepted", "rejected", "repeat"))
+    p.add_argument("--verdict", choices=("confirm", "rejected", "repeat"))
     p.add_argument("--reason")
+    p.add_argument("--confirms", metavar="NAME", help="the first success that this trial repeats on other tasks")
     p.add_argument("--lab", type=Path, default=ROOT, help="harness-lab checkout with jobs/")
     p.add_argument("--file", type=Path, default=FILE)
     p.add_argument("--price", type=ab.prices, default=ab.prices("0.15:0.03:0.5"))
@@ -99,7 +130,8 @@ def main(argv=None):
             exp, rows = ab.measured(o.experiment, o.lab.resolve())
             name, ref, planned = exp["name"], o.ref or exp["arms"][0]["label"], 2 * len(exp["tasks"])
             model, effort = exp["model"], exp["effort"]
-        line = entry(name, o.hypothesis, rows, ref, planned, model, effort, o.price, read_list(ROOT / "tasks/confirm.txt"))
+        line = entry(name, o.hypothesis, rows, ref, planned, model, effort, o.price, read_list(ROOT / "tasks/confirm.txt"),
+                     first_trial(read(o.file), o.confirms) if o.confirms else None)
         if o.verdict:
             line.update(rule_verdict=line["verdict"], rule_reason=line["reason"], verdict=o.verdict, reason=o.reason)
         add(o.file, line)

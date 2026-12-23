@@ -18,6 +18,7 @@ from unittest import TestCase
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / "scripts"), str(REPO / "tests")]
 TASKS = ["kv-store-grpc", "overfull-hbox", "query-optimize", "polyglot-c-py", "pypi-server", "sqlite-with-gcov"]
+SECOND = ["build-cython-ext", "write-compressor", "extract-elf", "regex-log", "sanitize-git-repo", "openssl-selfsigned-cert"]
 CONFIRM = ["bn-fit-modify", "fix-ocaml-gc", "hf-model-inference", "llm-inference-batching-scheduler"]
 
 AGENT = '''const std = @import("std");
@@ -190,7 +191,7 @@ class ClimbCase(TestCase):
         write(lab / "local.env", f"# comment\nHLAB_PROXY={cls.model.url}\nHLAB_MODEL=muse-glimmer-1.5\nHLAB_EFFORT=xhigh\nOPENAI_API_KEY=local\n")
         write(lab / "cache/gateway-net.yaml", "")
         (lab / "jobs/proxy").mkdir(parents=True)
-        for t in [*TASKS, "mailman"]:
+        for t in [*TASKS, *SECOND, "mailman"]:
             write(lab / f"cache/terminal-bench-2-1/tasks/{t}/task.toml", "")
             write(lab / f"cache/terminal-bench-2-1/tasks/{t}/tests/test_outputs.py", f"assert open('/app/{t}.out').read() == 'the hidden expected answer'\n")
         said = [{"step_id": 2, "source": "agent", "message": "Looking.", "tool_calls": [{"function_name": "bash", "arguments": {"command": "cat a"}}],
@@ -221,7 +222,7 @@ class ClimbCase(TestCase):
                    "CLIMB_TEST": str(cls.here), "BOSS": str(cls.here), "CLIMB_REPO_TESTS": str(REPO / "tests"), "SOME_API_KEY": "very-secret-value-1"}
         for name, choice in (("solo", ["none"]), ("hand", ["interactive"]),
                              ("boss", ["command", "--command", json.dumps([str(cls.here / "bin/boss")]), "--send-evidence"])):
-            for args in (["setup", "--supervisor", *choice], ["init", name, "--awl", str(cls.awl), "--base", "main", "--tasks", ",".join(TASKS), "--repeats", "1"]):
+            for args in (["setup", "--supervisor", *choice], ["init", name, "--awl", str(cls.awl), "--base", "main", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1"]):
                 p = cls.climb(*args)
                 assert p.returncode == 0, p.stderr
         shutil.copytree(cls.top / "live", cls.top / "fresh", symlinks=True)

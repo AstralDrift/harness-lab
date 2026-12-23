@@ -1,6 +1,6 @@
 # Protocol
 
-Source for the board method: the Space page "How it runs", plus Harbor `0.24.0` as installed here (`harbor run --help` and the agent schemas). The Terminal-Bench commands have been run here. The DeepSWE ones have not.
+Source for the board method: the Space page "How it runs", plus Harbor `0.24.0` as installed here (`harbor run --help` and the agent schemas). The Terminal-Bench commands have been run here. The DeepSWE ones have run only with a stand-in for the model.
 
 ## Kept from the board
 
@@ -36,7 +36,7 @@ These are part of the result. Write them on every scorecard.
 - The key is the Local AI gateway key. Harnesses send the dummy `local`. The proxy reads the key file and adds it. The key does not go into `local.env`, a prompt, a scorecard, or git.
 - Sandbox is local Docker. The board uses HF Sandbox. This machine has KVM. The two QEMU tasks stay out of the comparable cell so the task set matches the board's 87.
 - One metering proxy for every harness in a cell: awl's `arena/proxy.py`, started by `scripts/proxy-up.sh`. Like the board's meter, it sets the cell's effort on every chat request and logs every request's tokens. Unlike the board's meter, it does not fill or shorten the reply limit. Cost on the scorecard is wall clock plus the proxy's prompt, completion and cached tokens. The board prices tokens at the cheapest checked provider, or GPU-hour divided by tokens per hour on a dedicated endpoint. The Overall chart weighs score 70% and cost 30%. This baseline does not mix them.
-- DeepSWE tasks declare themselves offline, but this project's network overlay defeats that. Follow `tasks/deepswe.txt` before any run.
+- DeepSWE runs offline: the agent's container reaches the metering proxy and nothing else. That needs `compose/offline-net.yaml.in`. The Terminal-Bench overlay would leave it online. See `tasks/deepswe.txt`.
 - Do not pass `--upload` or `--public`.
 
 ## Scoring a comparison

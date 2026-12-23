@@ -41,7 +41,7 @@ Checked 2026-12-19, while writing this project. Re-check before a run. Do not tr
 
 - `prompts/` — the procedure, one file per stage and per harness.
 - `tasks/` — pinned task names and the smoke list.
-- `compose/gateway-net.yaml.in` — the Harbor overlay that puts task containers on the gateway's network, where the proxy runs.
+- `compose/gateway-net.yaml.in` — the Harbor overlay that puts task containers on the gateway's network, where the proxy runs. `compose/offline-net.yaml.in` is the one for offline tasks: proxy only.
 - `scripts/` — proxy, runners, scorer, paired experiments, targets, task splits and ledger.
 - `scorecard/experiments.jsonl` — the experiment ledger.
 - `AGENTS.md` — what an agent working here must know. `CLAUDE.md` and `GEMINI.md` point to it.
@@ -142,15 +142,42 @@ Glimmer is another model, so a cleared rung is a passed bar and not proof that a
 | smoke, focus4, wide10, wide20 | 3, 4, 10, 20 | development. Seen while tuning |
 | confirm | 13 | the only list a higher solve rate may be claimed on |
 | heldout | 13 | release candidates only, never to choose between changes |
+| deepswe-sample | 8 | a first look at DeepSWE, 8 of its 108 scored tasks. Too few for a score |
 
 `python3 scripts/split.py` prints how confirm and heldout were chosen: public verdicts and task metadata only, unseen by any awl experiment, no image tasks, agent timeout up to an hour, harness results that disagree, dealt evenly within each category from a fixed seed. Estimated GPU time per harness and attempt is 1.5 to 2.5 hours for confirm and 1.7 to 2.8 for heldout, from public trial times scaled by what wide10 and wide20 took here. Both work with `scripts/light.sh` and `scripts/wide10.sh` through `HLAB_STAGE`.
 
+## DeepSWE sample
+
+DeepSWE is half of the board's headline. `tasks/deepswe-sample.txt` holds 8 of its 108 scored tasks, with the rule that chose them (`python3 scripts/deepswe_sample.py` prints the table): two each in Go, Python and TypeScript, one in Rust and one in JavaScript, public pass rates from 29% to 82%. Every DeepSWE task has a 3-hour limit, so the rule looks at the public median time instead, at most an hour.
+
+Prepare once, without the GPU: the pinned dataset, the images (about 2 GB to download and 8 GB unpacked) and the awl build as in [the awl instructions](prompts/harnesses/awl.md).
+
+```bash
+git clone https://github.com/datacurve-ai/deep-swe.git cache/deep-swe
+git -C cache/deep-swe checkout 0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea
+for t in $(grep -v '^#' tasks/deepswe-sample.txt); do
+  docker pull "$(sed -n 's/^docker_image = "\(.*\)"/\1/p' "cache/deep-swe/tasks/$t/task.toml")"
+done
+```
+
+Run it when the model slot is free. `HLAB_SHA` is the short commit of the build in `cache/`, and `AWL_REPO` a checkout whose adapter matches it:
+
+```bash
+HLAB_STAGE=deepswe-sample HLAB_SHA=COMMIT scripts/wide10.sh TAG awl
+python3 scripts/progress.py TAG deepswe-sample    # in another terminal
+```
+
+Expect 1.5 to 3 hours for awl, one attempt per task. That is the public mean time of these tasks over Qwen4 high and Inkling 2 Mini max, 5.4 hours, times 0.24 to 0.51, what awl on Glimmer took of the public time on wide10 and wide20. The limit is 3 hours per task, so the worst case is a day. The output tokens of the public runs at Glimmer's measured speed give the same range. No task has run on Glimmer yet.
+
+While the agent works, its container reaches the metering proxy and nothing else ([how, and the proof](tasks/deepswe.txt)). Compare harnesses on this list only with each other. A result is no board score.
+
 ## Experiment ledger
 
-`scorecard/experiments.jsonl` holds one line per finished experiment and is only ever appended to. `add` applies the accept rule in the [skill](skills/agent-optimisation/SKILL.md) to the trials that `ab.py report` reads.
+`scorecard/experiments.jsonl` holds one line per finished experiment and is only ever appended to. `add` applies the accept rule in the [skill](skills/agent-optimisation/SKILL.md) to the trials that `ab.py report` reads. A first success is recorded as `confirm`. Only a second trial of the same two builds and settings, on tasks the first did not use, can make the change `accepted`.
 
 ```bash
 python3 scripts/ledger.py add exp.json --hypothesis "What the change should do, and why"
+python3 scripts/ledger.py add second.json --confirms NAME --hypothesis "The same on other tasks"   # NAME: the first line
 python3 scripts/ledger.py show    # the table, and how close the climb is to a plateau
 ```
 
@@ -162,7 +189,7 @@ python3 scripts/ledger.py show    # the table, and how close the climb is to a p
 - The **worker**, the local model in awl, writes the change in a sandbox.
 - **This lab** gates the change, runs the paired trials, applies the accept rule and writes the ledger. Neither model can change a verdict or the evaluator.
 
-A step: evidence, brief, propose, gate, review, trial, decide, explain. An accepted change becomes the reference of the next step. After every third one the whole stack is measured against the original control. The loop never commits, pushes, opens a pull request or touches the model server.
+A step: evidence, brief, propose, gate, review, trial, decide, explain. A change that passes its trial gets a second one on other tasks (`--second-tasks`), and only then is it accepted and the reference of the next step. The worker and the supervisor see no trials of those tasks. After every third one the whole stack is measured against the original control. That is one trial, so its best result is `confirm`; `climb.py confirm` can be the second. The loop never commits, pushes, opens a pull request or touches the model server.
 
 **What leaves the machine.** A hosted supervisor receives awl's source and redacted logs of development trials, under your own account and its limits. Hidden tests, solutions and the confirm and held-out names are left out. Redaction works by pattern and can miss a secret of an unknown shape, so look at one evidence folder first.
 
@@ -184,7 +211,8 @@ Then pin the reference and try a step without a model. `--patch` and `--binary` 
 
 ```bash
 python3 scripts/climb.py init first --awl ~/Dev/awl --base COMMIT --patch accepted.patch \
-  --tasks configure-git-webserver,kv-store-grpc,pypi-server,nginx-request-logging,polyglot-c-py,sqlite-with-gcov,distribution-search,modernize-scientific-stack
+  --tasks configure-git-webserver,kv-store-grpc,pypi-server,nginx-request-logging,polyglot-c-py,sqlite-with-gcov,distribution-search,modernize-scientific-stack \
+  --second-tasks build-cython-ext,openssl-selfsigned-cert,sanitize-git-repo,git-multibranch,regex-log,sqlite-db-truncate,largest-eigenval,multi-source-data-merger
 python3 scripts/climb.py loop first --dry-run
 ```
 
@@ -211,7 +239,7 @@ What holds the parties apart:
 
 Supervisor calls are limited per step (`--max-calls`, 6) and logged in `climbs/first/supervisor.jsonl` with model, tokens and cost where the tool reports them. They are not part of awl's benchmark cost. The worker's use is in `worker.jsonl`.
 
-Time on the model for the eight tasks above, from saved trials: about 35 minutes for 16 pairs, plus up to 45 minutes per worker round (`--worker-minutes`), with at most three rounds. What has not run live yet is in [PLAN.md](PLAN.md).
+Time on the model for the eight tasks above, from saved trials: about 35 minutes for 16 pairs. The second trial, only after a first success, takes at least as long: four of its eight tasks have not run here. Add up to 45 minutes per worker round (`--worker-minutes`), with at most three rounds. What has not run live yet is in [PLAN.md](PLAN.md).
 
 ## Live tool activity
 

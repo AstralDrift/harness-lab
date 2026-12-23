@@ -15,6 +15,6 @@ Measures coding-agent harnesses on one local model, and improves awl by experime
 
 - You choose the lever, write the brief and review the diff. The local model writes the change. The scripts judge it.
 - Do not edit `scripts/`, `tasks/`, `tests/`, `compose/`, `climbs/` or the dataset cache. The climb records their hashes and refuses to go on when they change.
-- Do not edit `scorecard/experiments.jsonl` or an old verdict. A verdict is final. A new idea is a new step.
+- Do not edit `scorecard/experiments.jsonl` or an old verdict. A verdict is final, and a first success is `confirm`, not `accepted`. A new idea is a new step.
 - Do not write the change to awl yourself, and do not run `scripts/ab.py` or `harbor` beside the climb.
 - Read evidence only from the folder that `climb.py status` prints. The rest of the lab holds answers.

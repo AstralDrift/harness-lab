@@ -48,6 +48,11 @@ class Score(unittest.TestCase):
             f.write('{"status":200,"cut":false}\n')
         self.assertEqual(score.load_job(job, proxy_dir=self.root).mean(), 0)
 
+    def test_deepswe_task_names(self):
+        job = self.root / "deepswe-sample"
+        trial(job, "attempt", "datacurve/etree-xml-diff-patch", reward=1)
+        self.assertEqual(score.load_job(job).task_scores(), {"etree-xml-diff-patch": 1})
+
     def test_serial_trials_do_not_share_replies(self):
         job = self.root / "smoke-glimmer-oppi"
         for name, minute in [("a", 0), ("b", 2)]:

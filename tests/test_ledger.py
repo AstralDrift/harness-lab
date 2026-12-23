@@ -73,6 +73,41 @@ class Ledger(TestCase):
                               candidate=dict(label="new", sha256="newnew", env={}), jobs=["j0-old", "j11-new"], gaps=0,
                               pairs=6, solves={"old": 6, "new": 6}))
 
+    def second(self, first, tasks="ghijkl", passed=1, **arm):
+        got = [dict(r, **arm) if r["arm"] == "new" else r for r in rows(*[(t, 1, passed, 10, 6) for t in tasks])]
+        return ledger.entry("two", "h", got, "old", 12, "m", "e", PRICE, first=first)
+
+    def test_accepted_only_by_a_second_trial_on_other_tasks(self):
+        first = ledger.entry("one", "h", rows(*[(t, 1, 1, 10, 6) for t in "abcdef"]), "old", 12, "m", "e", PRICE)
+        self.assertEqual((first["verdict"], "confirms" in first), ("confirm", False))
+        got = self.second(first)
+        self.assertEqual((got["verdict"], got["confirms"], got["reason"]), ("accepted", "one", "lower cost, no solve claim: pairs won 0, lost 0"))
+        got = self.second(first, passed=0)
+        self.assertEqual((got["verdict"], got["confirms"]), ("rejected", "one"))
+
+    def test_a_second_trial_needs_other_tasks_and_the_same_change(self):
+        first = self.line("one", "confirm")
+        for text, kw in (("one already used f; a second trial needs other tasks", dict(tasks="fghijk")), ("one compared other builds or settings", dict(sha256="other")),
+                         ("one compared other builds or settings", dict(env={"AWL_CTX": "1"}))):
+            with self.assertRaisesRegex(ab.Refused, text):
+                self.second(first, **kw)
+        # A task that gave no complete pair was still used.
+        got = rows(*[(t, 1, 1, 10, 6) for t in "aghijkl"])
+        got[0]["status"] = "infra"
+        with self.assertRaisesRegex(ab.Refused, "already used a;"):
+            ledger.entry("two", "h", got, "old", 14, "m", "e", PRICE, first=first)
+
+    def test_which_line_can_be_confirmed(self):
+        one, two = self.line("one", "confirm"), dict(self.line("two", "accepted"), confirms="one")
+        self.assertEqual(ledger.first_trial([one], "one"), one)
+        self.assertEqual(ledger.first_trial([self.line("old", "accepted")], "old")["name"], "old")  # from before the rule
+        self.assertEqual(ledger.first_trial([one, dict(two, verdict="repeat")], "one"), one)
+        for lines, name, text in (([one], "none", "not a first success"), ([self.line("no", "rejected")], "no", "not a first success"),
+                                  ([one, two], "two", "not a first success"), ([one, two], "one", "already had its second trial"),
+                                  ([one, dict(two, verdict="rejected")], "one", "already had its second trial")):
+            with self.assertRaisesRegex(ab.Refused, text):
+                ledger.first_trial(lines, name)
+
     def test_unfinished_refused(self):
         got = rows(("a", 1, 1, 10, 6))
         with self.assertRaisesRegex(ab.Refused, "2 of 4 trials started, 0 without"):
@@ -100,11 +135,16 @@ class Ledger(TestCase):
                          "2 rejected in a row since the last accepted change. Plateau at 3.")
         self.assertEqual(last("accepted", "rejected", "rejected", "rejected"),
                          "3 rejected in a row since the last accepted change. Plateau: write the STATUS section before trying another lever.")
+        self.assertEqual(last("rejected", "confirm", "rejected"), "2 rejected in a row since the last accepted change. Plateau at 3.")
+        one, two = self.line("one", "confirm"), dict(self.line("two", "rejected"), confirms="one")
+        self.assertIn("Not accepted yet, waiting for a second trial on other tasks: one.", ledger.show([one]))
+        self.assertNotIn("waiting for a second trial", ledger.show([one, two]))
 
     def test_committed_ledger(self):
         got = {x["name"]: (x["verdict"], x["pairs"], x["candidate"]["sha256"][:8]) for x in ledger.read(ledger.FILE)}
         self.assertEqual((got["simple041"], got["preserve041"]), (("accepted", 24, "1cf5f429"), ("rejected", 6, "21268f36")))
 
     def test_override_needs_a_reason(self):
-        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-            ledger.main(["add", "x.json", "--hypothesis", "h", "--verdict", "accepted"])
+        for args in (["rejected"], ["accepted", "--reason", "it looks good"]):  # nobody can write "accepted" by hand
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                ledger.main(["add", "x.json", "--hypothesis", "h", "--verdict", *args])

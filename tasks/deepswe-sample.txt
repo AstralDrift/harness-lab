@@ -1,0 +1,17 @@
+# Frozen. Chosen by scripts/deepswe_sample.py, seed hlab-deepswe-1, from public data and metadata only.
+# Rule, fixed before the first draw:
+# 1. Start from the 108 tasks the board scores. All have the same agent limit, 10800 s, so the limit cannot choose. Drop
+#    instead the tasks whose median public agent time over Qwen4 high and Inkling 2 Mini max is above MAX_MEDIAN.
+# 2. Keep a signal (split.py: 4p(1-p) of the pass rate over all harnesses, averaged over both models) of MIN_SIGNAL or more.
+# 3. Two tasks each for Go, Python and TypeScript, one from the easier and one from the harder half of the kept tasks by
+#    pass rate, and one each for Rust and JavaScript. That is 8.
+# 4. Within each group take the first task by SHA-256 of SEED/task whose repository is not taken yet and whose image is
+#    at most MAX_IMAGE bytes compressed (TOO_BIG lists drawn tasks that were not).
+task-task-graph-export
+etree-xml-diff-patch
+mobly-grouped-test-barriers
+fastapi-implicit-head-options
+obsidian-linter-scoped-ignore-markers
+optique-conditional-option-dependencies
+fd-deterministic-multi-key-sorting
+testem-per-launcher-reports

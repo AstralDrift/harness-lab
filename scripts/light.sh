@@ -6,7 +6,7 @@ agent=${1:?expected oppi, goose, pi or awl}
 tag=${2:?unique run suffix required}
 [[ $tag =~ ^[a-zA-Z0-9_-]+$ ]]
 stage=${HLAB_STAGE:-smoke}
-[[ $stage == smoke || $stage == light || $stage == wide10 || $stage == wide20 || $stage == focus4 || $stage == confirm || $stage == heldout ]]
+[[ $stage == smoke || $stage == light || $stage == wide10 || $stage == wide20 || $stage == focus4 || $stage == confirm || $stage == heldout || $stage == deepswe-sample ]]
 case ${HLAB_CPU:-host} in
   host) cpu=(--cpus ignore);;
   task) cpu=();;
@@ -28,9 +28,18 @@ docker compose version >/dev/null
 docker inspect hlab-proxy --format '{{join .Args " "}}' | grep -Fq -- "--model $HLAB_MODEL --ctx $HLAB_CTX --reasoning $HLAB_EFFORT"
 [[ $HLAB_PROXY == "http://$HLAB_PROXY_IP:${HLAB_PROXY_PORT:-18090}" && $OPENAI_API_KEY == local ]]
 dataset=$PWD/cache/terminal-bench-2-1
-[[ $(git -C "$dataset" rev-parse HEAD) == d49e28f1e4ddd13d289e85a5f312a66750951932 ]]
+pin=d49e28f1e4ddd13d289e85a5f312a66750951932
+place=(--extra-docker-compose "$PWD/cache/gateway-net.yaml" -x qemu-startup -x qemu-alpine-ssh)
+if [[ $stage == deepswe-sample ]]; then
+  dataset=$PWD/cache/deep-swe
+  pin=0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea
+  # Offline: while the agent runs, the container reaches the proxy and nothing else.
+  place=(--extra-docker-compose "$PWD/cache/offline-net.yaml" --allow-agent-host "$HLAB_PROXY_IP")
+fi
+[[ $(git -C "$dataset" rev-parse HEAD) == "$pin" ]]
 [[ -z $(git -C "$dataset" status --porcelain) ]]
 net=$(sed -n 's/^    name: //p' cache/gateway-net.yaml)
+[[ $stage != deepswe-sample ]] || sed "s/@NET@/$net/" compose/offline-net.yaml.in >cache/offline-net.yaml
 docker run --rm --network "$net" python:3.13-alpine wget -qO- -T5 "$HLAB_PROXY/run/reach/v1/models" |
   python3 -c 'import json,sys
 models=json.load(sys.stdin)["data"]
@@ -76,6 +85,9 @@ elif [[ $stage == focus4 ]]; then
 elif [[ $stage == confirm || $stage == heldout ]]; then
   taskfile=tasks/$stage.txt
   count=13
+elif [[ $stage == deepswe-sample ]]; then
+  taskfile=tasks/$stage.txt
+  count=8
 fi
 mapfile -t tasks < <(grep -Ev '^#|^$' "$taskfile")
 [[ ${#tasks[@]} == "$count" ]]
@@ -84,5 +96,4 @@ for task in "${tasks[@]}"; do
   args+=(-i "$task")
 done
 harbor run --job-name "$job" --jobs-dir "$PWD/jobs" -p "$dataset/tasks" \
-  -n 1 -k 1 -r 2 -e docker "${cpu[@]}" --extra-docker-compose "$PWD/cache/gateway-net.yaml" \
-  -x qemu-startup -x qemu-alpine-ssh "${args[@]}" "${mode[@]}"
+  -n 1 -k 1 -r 2 -e docker "${cpu[@]}" "${place[@]}" "${args[@]}" "${mode[@]}"

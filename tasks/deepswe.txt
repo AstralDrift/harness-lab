@@ -20,17 +20,22 @@
 #     A no-op check reported unrelated deprecation failures with polars 1.40 or later.
 # Drop all five from the comparable cell.
 #
-# What a run here needs. Read from the pin, the image manifests and Harbor 0.24.0's code. Nothing was run.
+# What a run here needs. Checked 2026-12-22 on the 8 tasks of tasks/deepswe-sample.txt with a stand-in for the model,
+# never yet with Glimmer.
 #
-# Network: the board runs the agent offline. The four task.toml files read at the pin say
-#   network_mode = "no-network" for the agent and the verifier. Check the rest after cloning.
-#   compose/gateway-net.yaml.in must not be used as it is. It gives `main` its own networks, and Harbor then
-#   leaves `main` out of its egress control, so the agent would stay online. An offline overlay has to join
-#   harbor-docker-egress-control-sidecar to the gateway network instead, with --allow-agent-host for the proxy.
-#   Prove it before a trial: from the agent phase the proxy answers and github.com does not.
-# Time: the agent timeout is 10800 s and the verifier's 1800 s. Public trials average 0.5 h (Qwen4 high) and
-#   1.1 h (Inkling 2 Mini max). Scaled by the ratio measured on wide10 and wide20 (0.37 to 0.61), expect 0.3 to
-#   0.5 h a trial, so 32 to 53 h for one attempt at 108 tasks and 4 to 7 days for three, per harness.
-# Disk: one prebuilt image per task. Four manifests came to 0.8 to 1.2 GB compressed, 0.7 GB of it shared.
-#   For 108 tasks that is about 35 GB to download and, at two to three times that unpacked, 70 to 110 GB.
+# Network: every task.toml sets network_mode = "no-network" for the agent and the verifier. compose/gateway-net.yaml.in
+#   must not be used: it gives `main` its own networks, and Harbor then leaves `main` out of its egress control, so the
+#   agent would stay online. compose/offline-net.yaml.in joins harbor-docker-egress-control-sidecar to the gateway
+#   network instead, and --allow-agent-host opens the proxy's address alone. scripts/light.sh sets both for the stage
+#   deepswe-sample. Probed from the agent's own shell: the proxy answered. github.com, pypi.org, example.com, 1.1.1.1
+#   (also with the proxy's Host header), UDP, name lookups and another container on the gateway network did not. The
+#   same probes in the same image without the sidecar all got through.
+#   Harbor lifts the rule when the agent phase ends. A process the agent left behind could then reach the network for
+#   the seconds until the container is removed. The graded patch is what the agent committed.
+# Commits: the grader takes `git diff BASE HEAD` of /app. Work that is not committed is not graded.
+# Graders: offline on this machine, Harbor's oracle passed all 8, and the stand-in's empty change failed all 8 with every
+#   existing test still passing.
+# Time: the agent timeout is 10800 s for every task and the verifier's 1800 s.
+# Disk: one prebuilt image per task on shared layers, plus a verifier image that Harbor builds from the task. All 108:
+#   at 0.8 to 1.2 GB compressed each and 0.7 GB of it shared, about 35 GB to download.
 # Memory: 8 GB and 2 CPUs per container. The verifier runs in a separate container.

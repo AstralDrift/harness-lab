@@ -42,7 +42,7 @@ export OPENAI_BASE_URL=$HLAB_PROXY/run/$JOB/v1 OPENAI_API_BASE=$HLAB_PROXY/run/$
 
 Pass `--extra-docker-compose "$PWD/cache/gateway-net.yaml"` on every `harbor run`.
 
-Do not use this overlay on a task whose `network_mode` is `no-network`, such as DeepSWE. It would leave the agent online. `tasks/deepswe.txt` says what is needed instead.
+Do not use this overlay on a task whose `network_mode` is `no-network`, such as DeepSWE. It would leave the agent online. `compose/offline-net.yaml.in` is the one for those, and `scripts/light.sh` uses it for the stage `deepswe-sample`.
 
 ## Stop
 

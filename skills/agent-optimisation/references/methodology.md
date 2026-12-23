@@ -12,7 +12,7 @@ Cost is the board's other axis: 70% score against the best harness, 30% cost aga
 
 - The proposer sees development tasks only.
 - A task that informs a change becomes a development task. Move it out of the frozen list and say so. Never move one the other way.
-- Both frozen lists come from Terminal-Bench. DeepSWE has no split yet, because nothing has run on it here.
+- Both frozen lists come from Terminal-Bench. DeepSWE has only a sample of 8 tasks, `tasks/deepswe-sample.txt`, and no split.
 
 ## Noise
 
@@ -20,7 +20,7 @@ Cost is the board's other axis: 70% score against the best harness, 30% cost aga
 - Pair every trial with one of the control on the same task, close in time, and alternate which goes first. `scripts/ab.py` does this.
 - Repeats of one task are not independent. Prefer more tasks to more repeats.
 - Fix the schedule first. Looking early, or adding pairs after a good result, makes every interval too narrow.
-- The accept rule is in `SKILL.md`. Whole harnesses are compared with `scripts/score.py --ref`, where an interval that covers 0 is a tie, as on the board.
+- The accept rule is in `SKILL.md`. It has to be passed twice, the second time on other tasks. Whole harnesses are compared with `scripts/score.py --ref`, where an interval that covers 0 is a tie, as on the board.
 
 ## Same facts every run
 

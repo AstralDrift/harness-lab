@@ -51,7 +51,7 @@ Print the resolved config before the first real job of a day:
 
 `AGENT` and `AGENT_FLAGS` come from the harness file.
 
-DeepSWE uses `-p $PWD/cache/deep-swe/tasks` and a job name `deepswe-<cell>-<agent>`. Read the network note in `tasks/deepswe.txt` first: the overlay above does not work for offline tasks.
+DeepSWE uses `-p $PWD/cache/deep-swe/tasks` and a job name `deepswe-<cell>-<agent>`. Read the network note in `tasks/deepswe.txt` first: offline tasks need `cache/offline-net.yaml` and `--allow-agent-host`, not the overlay above. For the sample of 8 tasks, `scripts/light.sh` does this (README.md, "DeepSWE sample").
 
 ## Dataset clone
 

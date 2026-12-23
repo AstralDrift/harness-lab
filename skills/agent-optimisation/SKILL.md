@@ -4,8 +4,8 @@ description: >
   Hill-climb a coding-agent harness (awl by default) on a local model, toward the Harness
   Leaderboard's score: the macro-average resolve rate over Terminal-Bench 2.1 and DeepSWE v1.1,
   with cost on the other axis. Sets targets from the public board and the other harnesses on the
-  same model, changes one lever at a time, accepts a change on lower paired token cost with solves
-  as a guardrail, keeps a ledger, and turns every accepted change into a pull request
+  same model, changes one lever at a time, accepts a change on lower paired token cost, shown twice on
+  different tasks, with solves as a guardrail, keeps a ledger, and turns every accepted change into a pull request
   with its proof. Use when asked to improve, tune, hill-climb or self-improve an agent harness,
   to find what limits awl's score, or to prepare a leaderboard submission.
   Triggers: harness hill climb, agent optimisation, self-improve awl, beat pi, leaderboard rank.
@@ -74,7 +74,9 @@ targets + ceiling -> read development failures -> one-lever diff -> T0 gates
      ^                                                                |
      |                                               T2 paired trials, development lists
      |                                                                |
-     +--- ledger + levers.md <--- accept, repeat or reject <--- integrity check
+     +--- ledger + levers.md <--- confirm, repeat or reject <-- integrity check
+                                    |
+                 second trial on other tasks -> accept or reject
 ```
 
 ### Run it with climb.py
@@ -96,13 +98,14 @@ If you are the worker: `/work/evidence/README.md` lists what you have. Make one 
 | --- | --- | --- |
 | T0 | `climb.py gate`: the diff rules, then awl's build, unit tests, lint and check. By hand before a pull request: `tests/e2e.sh`, `arena/run.py t0` | all pass |
 | T1 | `tasks/smoke.txt`, one attempt | no task the control solves is lost |
-| T2 | `scripts/ab.py` pairs on development tasks, 5 or more tasks and 6 or more pairs | the accept rule |
+| T2 | `scripts/ab.py` pairs on development tasks, 5 or more tasks and 6 or more pairs | the accept rule: `confirm` |
+| T2b | the same two builds on 5 or more other tasks, 6 or more pairs | the accept rule again: `accepted` |
 | T3 | `scripts/ab.py` pairs on all of `tasks/confirm.txt`, 3 or more per task | only for a claim of a higher solve rate |
 | T4 | `tasks/heldout.txt`, then the full cell (`prompts/05-full-cell.md`) | qualification only |
 
 ### Accept rule
 
-Small samples can show a cost change. They cannot show a small change in solve rate. So cost decides and solves are a guardrail. `ab.decide` applies this to complete pairs, in order:
+Small samples can show a cost change. They cannot show a small change in solve rate. So cost decides and solves are a guardrail. `ab.decide` applies this to the complete pairs of one trial, in order:
 
 1. Fewer than 6 pairs: repeat.
 2. The candidate lost 2 or more pairs more than it won: reject, whatever it saved.
@@ -111,7 +114,9 @@ Small samples can show a cost change. They cannot show a small change in solve r
 5. Dearer on the pairs both arms solved: reject. The saving came from failing early.
 6. Fewer than 5 tasks: repeat on more tasks. Otherwise accept as a cost win, with no claim about solves.
 
-T0 and the integrity check must also pass. Know what the guardrail misses. In a simulation of 24 independent pairs at an 80% solve rate it rejects 29% of harmless changes, 62% of those that lose 10 points and 86% of those that lose 20. Three attempts on the confirm list detect a gain of 20 points about a third of the time and 30 points about 70%. Several accepted changes can therefore hide a loss: compare the stack with the original control before a release.
+**One success is not enough.** simple041 looked 27% cheaper over 24 pairs and was rejected on 13 other tasks. So `ledger.py add` records a first success as `confirm`. The change counts as accepted only after a second trial that passes the same rule on tasks the first did not use: `ledger.py add second.json --confirms FIRST --hypothesis "..."`. The ledger refuses a shared task, another build or setting in either arm, and another try once the second trial has an answer. `--verdict` cannot write `accepted`. Lines from before 2026-12-23 stay as they are.
+
+T0 and the integrity check must also pass, in both trials. Know what the guardrail misses. In a simulation of 24 independent pairs at an 80% solve rate it rejects 29% of harmless changes, 62% of those that lose 10 points and 86% of those that lose 20. Three attempts on the confirm list detect a gain of 20 points about a third of the time and 30 points about 70%. Several accepted changes can therefore hide a loss: compare the stack with the original control before a release.
 
 "Repeat" means a new experiment name with fresh pairs, planned in advance. Record both.
 
@@ -121,7 +126,7 @@ T0 and the integrity check must also pass. Know what the guardrail misses. In a 
 
 ### Plateau
 
-`scripts/ledger.py show` counts rejected changes since the last accepted one. Three in a row is a plateau. Write a STATUS section in `PLAN.md` with three parts:
+`scripts/ledger.py show` counts rejected changes since the last accepted one. A `confirm` neither counts nor resets, and stays listed until its second trial has an answer. Three in a row is a plateau. Write a STATUS section in `PLAN.md` with three parts:
 
 - the best score against the baseline and the ceiling;
 - what limits further gains, with evidence;
