@@ -48,7 +48,7 @@ class States(TestCase):
         patches += [mock.patch.object(climb, "run_ab", self.watched(self.run_ab)), mock.patch.object(ab, "report", lambda *a: ""),
                     mock.patch.object(ab, "bootstrap", lambda diffs: slow(tuple(diffs))), mock.patch.object(climb, "say", lambda *a: None),
                     mock.patch.object(climb, "CLIMBS", self.top / "climbs"), mock.patch.multiple(climb, MAX_INFRA=2, MAX_FAILED=2, STACK_EVERY=2),
-                    mock.patch.object(ledger, "PLATEAU", 2), mock.patch.object(climb.Climb, "verify", lambda c: None),
+                    mock.patch.multiple(ledger, PLATEAU=2, lab_commit=lambda: None), mock.patch.object(climb.Climb, "verify", lambda c: None),
                     mock.patch.dict(climb.PHASES, evidence=self.evidence, propose=self.propose, gate=self.gate)]
         for p in patches:
             p.start()
@@ -174,6 +174,10 @@ class States(TestCase):
         self.assertEqual(s["ref"]["sha256"], best, "the reference is not the last accepted build")
         steps = [x["name"] for x in lines if x["verdict"] == "accepted" and "confirm" not in x["name"]]
         self.assertEqual(steps, [x["name"] for x in s["accepted"]], "an accepted change was lost")
+        for x in lines:
+            if "-stack" in x["name"] or "-confirm" in x["name"]:
+                self.assertEqual(x["reference"]["sha256"], s["control"]["sha256"], "a stack trial is against the control")
+                self.assertIn(x["candidate"]["sha256"], [a["sha256"] for a in s["accepted"]])
         jobs = [t["job"].split("-")[2] for name, data in files.items() if "/ab-" in name for t in json.loads(data)]
         self.assertEqual(len(jobs), len(set(jobs)), "two trials share a job number")
         if not s["stopped"] and s["phase"] != "explain":  # that step does the stopping
@@ -199,7 +203,12 @@ class States(TestCase):
                 todo.append((self.through(files, resume, None), None))
                 continue
             for choice in CHOICES.get(s["phase"], (None,)):
-                todo.append((self.through(files, climb.advance, choice), choice))
+                after = self.through(files, climb.advance, choice)
+                now = json.loads(after[STATE])
+                self.assertEqual(now["infra"], s["infra"] + 1 if choice == "infra" else 0)
+                if s["phase"] == "decide" and s["kind"] == "stack":
+                    self.assertEqual(bool(now["stopped"]), last == "dearer")
+                todo.append((after, choice))
             if s["accepted"] and s["phase"] == "evidence":
                 self.check(self.through(files, climb.confirm, "cheaper"))
         self.assertEqual({p for p, *_ in seen}, set(climb.PHASES))

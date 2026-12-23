@@ -969,6 +969,7 @@ def attempt(c, work):
         message = work(c)
         c.s["infra"] = 0
     except Rejected as e:
+        c.s["infra"] = 0  # the setup worked, or there would be no answer about the candidate
         try:
             message = finish(c, "rejected", str(e))
         except Stopped as stop:
