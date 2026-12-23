@@ -111,13 +111,16 @@ def main(argv=None):
     p.add_argument("experiments", nargs="+", type=Path)
     p.add_argument("--lab", type=Path, default=Path(__file__).resolve().parents[1])
     o = p.parse_args(argv)
-    lab, runs = o.lab.resolve(), {}
+    lab, runs, setups = o.lab.resolve(), {}, set()
     try:
         for file in o.experiments:
             exp, rows = ab.measured(file, lab)
+            setups.add((exp.get("setup"), exp["model"], exp["effort"]))
             for r in rows:
                 if r["status"] in ab.SCORED:  # the latest attempt of a task stands for its harness
                     runs.setdefault(f"{r['arm']} ({exp['name']})" if len(o.experiments) > 1 else r["arm"], {})[r["task"]] = r
+        if len(setups) != 1:
+            raise ab.Refused("the two ran under different setups, models or efforts, so a page beside each other would mislead")
         if len(runs) != 2:
             raise ab.Refused(f"needs the finished runs of two harnesses, found {', '.join(runs) or 'none'}")
         names = list(runs)
@@ -132,7 +135,8 @@ def main(argv=None):
                 text = text.replace(mark + "- \n", mark + old.rstrip() + "\n", 1)
             file.write_text(text)
             print(file)
-        print(f"{len(both)} tasks that both ran")
+        alone = sorted(set(runs[names[0]]) ^ set(runs[names[1]])) if len(o.experiments) == 1 else [t for t in runs[names[1]] if t not in both]
+        print(f"{len(both)} tasks that both ran" + (f"; without a verdict from the other: {', '.join(alone)}" if alone else ""))
         return 0
     except (ab.Refused, OSError, ValueError) as e:
         print(f"side: {e}", file=sys.stderr)

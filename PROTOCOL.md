@@ -41,6 +41,13 @@ These are part of the result. Write them on every scorecard.
 - Keep the task text off the agent's command line. Harbor starts an agent through a shell in the task container. When the adapter puts the task text on that shell's command line, a `pkill -f` by the model with any word of the task ends the shell. The trial then looks like a failure of the machine, and Harbor deletes the attempt and starts another. This hits every harness whose adapter does it. In Harbor 0.24.0 those are Pi, mini-swe-agent, Qwen Code, OpenCode and Codex; goose reads a file, and so do Pi and Oppi through `scripts/pi_agent.py` and `scripts/oppi_agent.py`. awl's adapter does so since commit c5da189, and `ab.py` refuses an older one. It is a known unfairness between harnesses: before comparing two, look at the retries of each, and at the last command before every `NonZeroAgentExitCodeError`.
 - Report retries per harness. A retry is a second chance at the task, and its calls are not in the cost. `ab.py` shows them in its table and keeps the logs of thrown-away attempts of its own trials in `jobs/attempts/`.
 
+## Comparisons with fixed rules
+
+An experiment that `scripts/versus.py` writes carries its own rules, and they replace two of the rules above. README.md, "Against the public local model board", has the details.
+
+- Harbor's retries are off (`-r 0`). `ab.py` repeats a trial once when the model server or the machine spoiled it, by the proxy's and the relay's records and never by the harness's exit code. The rule is the same for every harness.
+- Under the setup `local-llm` the time limits are 2.5 times the task's, the window is 262,144 tokens, a reply holds up to 32,768, no request names an effort, and CPUs and memory are limited per task. Results under it are never mixed with those of a Glimmer cell at `xhigh`.
+
 ## Scoring a comparison
 
 A harness is ahead of another on a shared task list when its task-mean is higher. With one attempt, that lead is a smoke or a light result. With three attempts, compute the task scores first, then the mean. Do not average attempts across tasks and call that the benchmark score.

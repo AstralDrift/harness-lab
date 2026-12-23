@@ -116,7 +116,7 @@ class Relay(BaseHTTPRequestHandler):
                        headers={**{k: v for k, v in self.headers.items() if k.lower() not in HOP}, "Content-Length": str(len(body))})
             r = up.getresponse()
             status = r.status
-        except OSError as e:
+        except (OSError, http.client.HTTPException) as e:
             status, error = 502, type(e).__name__
         try:
             if error:

@@ -1,18 +1,45 @@
 #!/bin/bash
-# scripts/local-llm.sh NAME [UNIT ...]: one experiment of scripts/versus.py --setup local-llm, from the proxy to the report.
+# awl and Pi 1.10.0 under the public local model board's setup, from the experiment file to the report:
 #
-# It waits for the systemd user units and for the model slot, starts a proxy of its own (hlab-proxy-public) and the relay, runs
-# or goes on with the experiment, then writes the record check, the pages, the scores and the report to LAB/jobs/pages/NAME/.
-# Safe to repeat. `touch LAB/jobs/stop-NAME` ends it after the current task's trials, without loss; remove the file to go on.
+#   scripts/local-llm.sh shakedown NAME BINARY COMMIT                       awl alone on the 20 tasks it was developed with. No score
+#   scripts/local-llm.sh causes NAME LIST AWL_RUN                           Pi on the tasks named in the file LIST, for finding causes and not
+#                                                                           a score, and a page per task beside awl's finished run AWL_RUN
+#   scripts/local-llm.sh full NAME BINARY COMMIT [--harness awl pi]         all 88 tasks, awl alone or paired with Pi
+#   scripts/local-llm.sh full NAME --harness pi                             all 88 tasks, Pi alone
+#
+# Further options go to scripts/versus.py (--awl-repo DIR, --first-job N, --rounds N). WRITE_ONLY=1 writes the experiment with its
+# rules and stops there, to be read first.
+# It waits for the systemd user units in AFTER and for the model slot, starts a proxy of its own (hlab-proxy-public) and the relay,
+# and runs what is missing. The record check, pages, scores and report go to LAB/jobs/pages/NAME/, the side-by-side pages to
+# LAB/jobs/pages/side/AWL_RUN-NAME/. The same command goes on after an interruption. `touch LAB/jobs/stop-NAME` ends it after the
+# current task's trials, without loss; remove the file to go on.
 # LAB: the harness-lab checkout with jobs/ and cache/ (default: this one). WEIGHTS: part of the served model file's name.
 set -u
 cd "$(dirname "$0")/.." || exit 2
-name=${1:?usage: scripts/local-llm.sh NAME [UNIT ...]}; shift
+usage() { sed -n '4,8s/^# \{0,3\}//p' scripts/local-llm.sh >&2; exit 2; }
+[ $# -ge 2 ] || usage
+mode=$1 name=$2; shift 2
 export LAB=${LAB:-$PWD} HLAB_PROXY_NAME=${HLAB_PROXY_NAME:-hlab-proxy-public} PYTHONDONTWRITEBYTECODE=1
-AB=${AB:-scripts/ab.py} WEIGHTS=${WEIGHTS-UD-Q4_K_XL} exp=$LAB/scorecard/filled/$name.json pages=$LAB/jobs/pages/$name
-for u in "$@"; do while systemctl --user is-active -q "$u"; do sleep 5; done; done
-until flock -n "$LAB/jobs/wide10.lock" true; do sleep 10; done
-mkdir -p "$pages" cache
+filled=$LAB/scorecard/filled exp=$LAB/scorecard/filled/$name.json pages=$LAB/jobs/pages/$name awl_run=
+AB=${AB:-scripts/ab.py} WEIGHTS=${WEIGHTS-UD-Q4_K_XL}
+case $mode in
+  shakedown) [ $# -ge 2 ] || usage; what=(--set wide20 --harness awl);;
+  causes) [ $# -ge 2 ] || usage; awl_run=$2 what=(--tasks "$1" --harness pi --beside "$2"); shift 2;;
+  full) what=(--set tb);;
+  *) usage;;
+esac
+python3 scripts/versus.py "$name" "$@" --lab "$LAB" --setup local-llm --go-on "${what[@]}" || exit 2
+if [ -n "${WRITE_ONLY:-}" ]; then
+  python3 -c 'import json, sys; print("\n".join("- " + x for x in json.load(open(sys.argv[1]))["rules"]["text"]))' "$exp"
+  exit 0
+fi
+
+for u in ${AFTER:-}; do while systemctl --user is-active -q "$u"; do sleep 5; done; done
+until flock -n "$LAB/jobs/wide10.lock" true; do
+  [ -n "${told:-}" ] || echo "waiting for the batch that owns the model slot"
+  told=1; sleep 10
+done
+mkdir -p "$pages" "$LAB/cache"
 if [ -n "$WEIGHTS" ]; then
   engine=$(docker ps --format '{{.Names}}' | grep -- '-engine$' | head -1)
   docker inspect "$engine" --format '{{join .Args " "}} {{range .Mounts}}{{.Source}} {{end}}' >"$pages/server.txt" || exit 2
@@ -21,18 +48,23 @@ if [ -n "$WEIGHTS" ]; then
   done
 fi
 if [ -z "${HLAB_ENV:-}" ]; then
-  HLAB_CTX=262144 HLAB_LAB=$LAB scripts/proxy-up.sh default >cache/public.env || { cat cache/public.env >&2; exit 2; }
-  HLAB_ENV=$PWD/cache/public.env
+  HLAB_ENV=$LAB/cache/public.env
+  HLAB_CTX=262144 HLAB_LAB=$LAB scripts/proxy-up.sh default >"$HLAB_ENV" || { cat "$HLAB_ENV" >&2; exit 2; }
 fi
-HLAB_ENV=$HLAB_ENV scripts/record-up.sh "$LAB" >"cache/recorded-$name.env" || exit 2
+HLAB_ENV=$HLAB_ENV scripts/record-up.sh "$LAB" >"$LAB/cache/recorded-$name.env" || exit 2
 set -a
 # shellcheck disable=SC1090
-. "cache/recorded-$name.env"
+. "$LAB/cache/recorded-$name.env"
 set +a
 python3 -u "$AB" run "$exp" --lab "$LAB"; code=$?
-python3 scripts/records.py check "$exp" --lab "$LAB"
-python3 scripts/records.py pages "$exp" --lab "$LAB"
-python3 scripts/index.py "$exp" --lab "$LAB" | tee "$pages/scores.md"
-python3 scripts/ab.py report "$exp" --lab "$LAB" >"$pages/report.md"
-echo "ended with code $code; everything is in $pages"
-exit $code
+bad=0
+python3 scripts/records.py check "$exp" --lab "$LAB" || bad=1
+python3 scripts/records.py pages "$exp" --lab "$LAB" || bad=1
+python3 scripts/index.py "$exp" --lab "$LAB" >"$pages/scores.md" || bad=1
+cat "$pages/scores.md"
+python3 scripts/ab.py report "$exp" --lab "$LAB" >"$pages/report.md" || bad=1
+[ -z "$awl_run" ] || python3 scripts/side.py "$filled/$awl_run.json" "$exp" --lab "$LAB" || bad=1
+echo "the run ended with code $code; everything is in $pages"
+[ $bad = 0 ] || echo "local-llm: a record is missing or a page could not be made, see above" >&2
+[ "$code" != 0 ] || code=$bad
+exit "$code"

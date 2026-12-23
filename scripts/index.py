@@ -86,9 +86,13 @@ def score_text(rows, wanted, arm="awl", known=None):
         got = mine[kind] = interval(kind, [sum(r["passed"] or 0 for r in rs) / len(rs) for rs in by.values()])
         pi = published(kind)
         out.append(f"| {TITLE[kind]}, {len(tasks)} tasks | {cells(got)} | {cells(pi)} |")
-        for skip, what in ((board_setup.worked_on(), "awl was not developed with"), ({*board_setup.worked_on(), *(known or {})}, "awl had never been run on")):
+        for skip, what in ((board_setup.worked_on(), "awl was not developed with"), *([] if known is None else [({*board_setup.worked_on(), *(t for t, n in known.items() if n)}, "awl had never been run on")])):
             fresh = [sum(r["passed"] or 0 for r in rs) / len(rs) for t, rs in by.items() if t not in skip]
-            if 10 <= len(fresh) < len(tasks):
+            if not fresh:
+                lines.append(f"- {TITLE[kind]}: there is no task that {what}.")
+            elif len(fresh) < 10:
+                lines.append(f"- {TITLE[kind]}: only {len(fresh)} tasks that {what}, {sum(fresh):g} solved. Too few for a score of their own.")
+            elif len(fresh) < len(tasks):
                 out.append(f"| of these, the {len(fresh)} {what} | {cells(interval(kind, fresh))} | not published | |")
         overlap = got[1] <= pi[2] and pi[1] <= got[2]
         far = abs(got[0] - pi[0]) > chance(kind, runs)
@@ -151,7 +155,8 @@ def main(argv=None):
             if exp.get("setup") != board_setup.NAME:
                 raise ab.Refused(f"{file} did not run under the setup {board_setup.NAME}")
             purpose = purpose or exp.get("purpose")
-            known.update(exp.get("earlier", {}))
+            for t in exp["tasks"]:  # the first of several experiments saw the least; what was not counted may have been seen
+                known[t] = min(known.get(t, math.inf), exp["earlier"].get(t, 0) if "earlier" in exp else math.inf)
             histories.append(ab.history(exp))
             for r in got:
                 builds.setdefault(r["arm"], set()).add((r["sha256"], str(sorted(r["env"].items()))))
@@ -171,7 +176,8 @@ def main(argv=None):
             kinds = {"tb": [r for r in mine if not board_setup.is_swe(r["task"])], "swe": [r for r in mine if board_setup.is_swe(r["task"])]}
             if purpose:
                 print(f"## {arm}\n\n**{ab.PURPOSES[purpose]}**\n\nSolved: "
-                      + (", ".join(r["task"] for r in mine if r["passed"]) or "none") + ". Not solved: " + (", ".join(r["task"] for r in mine if r["passed"] == 0) or "none") + ".\n")
+                      + (", ".join(r["task"] for r in mine if r["passed"]) or "none") + ". Not solved: " + (", ".join(r["task"] for r in mine if r["passed"] == 0) or "none")
+                      + ". No verdict: " + (", ".join(r["task"] for r in mine if r["passed"] is None) or "none") + ".\n")
             else:
                 print(score_text(mine, {k: board_setup.tasks(lab, k) for k, rs in kinds.items() if rs}, arm, known) + "\n")
             for kind, rs in kinds.items():

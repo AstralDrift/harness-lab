@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+import tempfile
 import types
 from pathlib import Path
 from unittest import TestCase, mock
@@ -12,6 +13,9 @@ from unittest import TestCase, mock
 import ab
 import board_setup
 import index
+import record
+import records
+import side
 import test_versus
 import versus
 from test_ab import Lab
@@ -29,7 +33,7 @@ class Setup(Lab):
             (self.lab / f"cache/terminal-bench-2-1/tasks/{t}/task.toml").write_text(TOML.format(cpus, 2048 * cpus))
         subprocess.run([*self.data, "commit", "-qam", "sizes"], check=True)
         pin = subprocess.run([*self.data, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-        awl = dict(self.exp["arms"][1], label="awl")
+        awl = {k: v for k, v in dict(self.exp["arms"][1], label="awl").items() if k != "env"}
         self.exp.update(setup="local-llm", effort="default", tasks=["x", "y"], arms=[awl, dict(label="pi", agent="pi-board")])
         for p in (mock.patch.object(ab, "DATASET", pin), mock.patch.dict(os.environ, HLAB_CTX="262144", HLAB_EFFORT="default", HLAB_PROXY_IP="10.0.0.9")):
             p.start()
@@ -79,6 +83,13 @@ class Setup(Lab):
         self.exp.update(effort="xhigh")
         self.assertIn("at the effort default", self.ab("check")[2])
 
+    def test_neither_harness_takes_a_setting(self):
+        for i, env in ((0, {"AWL_THINK_MAX": "64"}), (1, {"WINDOW": "128000"})):
+            self.exp["arms"][i]["env"] = env
+            self.assertIn("takes no settings", self.ab("check")[2])
+            del self.exp["arms"][i]["env"]
+        self.assertEqual(self.ab("check")[0], 0)
+
     def test_another_window_is_refused(self):
         with mock.patch.dict(os.environ, HLAB_CTX="524288"):
             self.assertIn("not the setup's 262144", self.ab("check")[2])
@@ -96,12 +107,12 @@ class Setup(Lab):
 class SecondTry(Setup):
     """The same failures of the model server for awl and for Pi. The two end differently: awl exits 1 and Pi exits 0."""
 
-    def spoil(self, calls, bodies=None):
-        """The first attempt of either harness on x gets these calls. Its second try, and y, go well."""
+    def spoil(self, calls, bodies=None, kind="fail", twice=False):
+        """The first attempt of either harness on x gets these calls. Its second try, and y, go well. `twice`: the second try too."""
         text = (self.lab / "bin/harbor").read_text()
         (self.lab / "bin/harbor").write_text(text.replace("fake_trials.trial(pathlib.Path(\"jobs\"), job, task, kind)", f"""
-first = task == "x" and not job.endswith("-again")
-fake_trials.trial(pathlib.Path("jobs"), job, task, "fail" if first else kind, calls=[dict(fake_trials.call(10 + i, s, 2000, 1000, 100)) for i, s in enumerate({calls})] if first else None)
+first = task == "x" and ({twice} or not job.endswith("-again"))
+fake_trials.trial(pathlib.Path("jobs"), job, task, {kind!r} if first else kind, calls=[dict(fake_trials.call(10 + i, s, 2000, 1000, 100)) for i, s in enumerate({calls})] if first else None)
 if first:
     p = next(pathlib.Path("jobs", job).glob("*__*/result.json"))
     d = json.loads(p.read_text())
@@ -128,10 +139,37 @@ if first:
         self.assertIn("- awl: 1 attempts, 3 calls, cost 5. awl-verify-500-awl x: the model server failed", text)
         self.assertIn("- pi: 1 attempts, 3 calls, cost 5. awl-verify-501-pi x: the model server failed", text)
 
-    def none_repeated(self, calls, **more):
+    def none_repeated(self, calls, want=("scored", 0), **more):
         ran, rows = self.spoil(calls, **more)
         self.assertEqual(ran, ["500-awl", "501-pi", "502-pi", "503-awl"])
-        self.assertEqual({a: (r["status"], r["passed"]) for a, r in rows.items()}, {"awl": ("scored", 0), "pi": ("scored", 0)})
+        self.assertEqual({a: (r["status"], r["passed"]) for a, r in rows.items()}, {"awl": want, "pi": want})
+
+    def test_a_second_failure_ends_it_for_both(self):
+        ran, rows = self.spoil([200, 500], twice=True)
+        self.assertEqual(ran, ["500-awl", "500-awl-again", "501-pi", "501-pi-again", "502-pi", "503-awl"])
+        for arm in ("awl", "pi"):
+            self.assertEqual((rows[arm]["status"], rows[arm]["passed"], rows[arm]["reason"]), ("infra", None, "the model server failed the last request (status 500), 1 of 2 in all"))
+        text = self.ab("report")[1]
+        self.assertIn("- awl-verify-500-awl-again x: the model server failed the last request (status 500), 1 of 2 in all (2 calls, cost 3)", text)
+        self.assertIn("- pi: 1 attempts, 2 calls, cost 3.", text)
+
+    def test_a_passed_task_is_repeated_like_a_failed_one(self):
+        ran, _ = self.spoil([200, 500], kind="pass")
+        self.assertEqual(ran[:4], ["500-awl", "500-awl-again", "501-pi", "501-pi-again"])
+
+    def test_a_trial_whose_relay_died_is_repeated(self):
+        """Each trial asks twice: before it, in check(), and after it. The relay is gone after the first trial of either harness on x."""
+        self.exp["rules"] = dict(rounds=1, text=["the rule"])
+        there = iter([True, True, False, True, True, False, True, True, True, True, True])
+        with mock.patch.object(ab, "recording", side_effect=lambda: next(there)):
+            code, _, err = self.ab("run")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl", "500-awl-again", "501-pi", "501-pi-again", "502-pi", "503-awl"])
+        self.assertEqual([(r["status"], r.get("first", {}).get("reason")) for r in self.state()],
+                         [("scored", "the relay was gone when the trial ended")] * 2 + [("scored", None)] * 2)
+
+    def test_a_gap_of_the_harness_own_making_is_not(self):
+        self.none_repeated([200, 200], ("infra", None), kind="no-trajectory")
 
     def test_a_failure_that_the_harness_got_over_is_not(self):
         self.none_repeated([200, 500, 503, 200])
@@ -144,6 +182,7 @@ if first:
 
     def test_a_reply_broken_off_by_the_server_is_repeated(self):
         head = lambda t, error: json.dumps(dict(t0=t, path="/run/j/v1/chat/completions", status=200, first_s=0.1, end_s=1.0, cut=bool(error), error=error, reply={})) + "\n"
+        self.assertEqual(ab.HEAD.match(head(1, None))[2], "200")
         ran, _ = self.spoil([200, 200], bodies=head(10.5, None) + head(11.5, "IncompleteRead"))
         self.assertEqual(ran[:4], ["500-awl", "500-awl-again", "501-pi", "501-pi-again"])
 
@@ -172,6 +211,14 @@ class SameFile(Setup):
         with mock.patch.object(ab, "recording", return_value=True):
             self.assertEqual(self.ab("run")[0], 0)
         self.assertEqual(self.ab("report")[0], 0)
+        without = {k: v for k, v in self.exp.items() if k != "rules"}
+        for name, main in (("records", lambda f: records.main(["check", *f])), ("index", index.main), ("side", side.main)):  # whatever reads the trials
+            (self.lab / "exp.json").write_text(json.dumps(dict(self.exp, earlier={"x": 3})))
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main([str(self.lab / "exp.json"), "--lab", str(self.lab)]), 1, name)
+            self.assertIn("is not the file that 4 trials ran under", err.getvalue(), name)
+        (self.lab / "exp.json").write_text(json.dumps(without))
+        self.assertIn("is not the file", self.ab("report", str(self.lab / "exp.json"))[2])
         for change in (dict(rules=dict(rounds=1, text=["another"])), dict(tasks=["y", "x"]), dict(earlier={"x": 3}), dict(purpose="shakedown")):
             was = dict(self.exp)
             self.exp.update(change)
@@ -186,8 +233,21 @@ class SameFile(Setup):
             self.ab("run")
         text = self.ab("report")[1]
         self.assertTrue(text.startswith("**A shakedown, not a score."), text[:80])
-        self.assertIn("60 on 1 of 2 tasks. x 60.", text)
-        self.assertNotIn("by the rules fixed", text)
+        self.assertIn("60 on 1 of 2 tasks. x 60. No saved trial on the other 1.", text)
+        self.assertIn("## Solves and cost, 2 tasks", text)
+        for word in ("by the rules fixed", "Score", "Overall", "never been run on"):
+            self.assertNotIn(word, text)
+
+    def test_a_full_run_shows_the_tasks_awl_never_saw_apart(self):
+        self.exp.update(rules=dict(rounds=1, text=["the rule"]), earlier={"x": 60})
+        with mock.patch.object(ab, "recording", return_value=True):
+            self.outcomes(**{"_502-pi": "fail"})
+            self.ab("run")
+        text = self.ab("report")[1].partition("Only the 1 tasks awl had never been run on:\n\n")[2].partition("\n\n## ")[0]
+        self.assertIn("| pi | 1 | 1 | 0 | 0 | 0.0 |", text)
+        self.assertIn("| awl | 1 | 1 | 0 | 1 | 100.0 |", text)
+        self.exp["earlier"]["y"] = 1
+        self.assertIn("awl had been run on every one of these tasks before", ab.unseen_text([], self.exp, (1, 1, 1)))
 
 
 class Leftovers(TestCase):
@@ -226,6 +286,32 @@ class Rules(TestCase):
         self.assertNotIn("not run again", text(88, ["awl", "pi"], None))
         self.assertNotIn("60 pairs", text(88, ["awl", "pi"], None))
 
+    def test_awl_settings_are_all_listed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", "-C", tmp]
+            said = "| Setting | Default | What |\n|---|---|---|\n| `AWL_RETRIES` | `5` | r |\n| `AWL_MAX_TOKENS` | 0 | m |\n| `AWL_NEW` |  | n |\n\nAlso `AWL_ODD`.\n"
+            (Path(tmp) / "docs").mkdir()
+            (Path(tmp) / "docs/settings.md").write_text(said)
+            for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "one"]):
+                subprocess.run([*git, *args], check=True)
+            self.assertEqual(versus.awl_settings(tmp, "HEAD"),
+                             "awl: AWL_REASONING=off (no effort sent), AWL_MAX_TOKENS=32768, AWL_SANDBOX=off (the task's container is the sandbox); window 262144 from /v1/models. "
+                             "Shipped defaults, from its docs/settings.md: AWL_RETRIES 5, AWL_NEW (empty). Named there without a default in a table, and not set: AWL_ODD.")
+            (Path(tmp) / "docs/settings.md").write_text("nothing\n")
+            subprocess.run([*git, "commit", "-qam", "two"], check=True)
+            with self.assertRaisesRegex(ab.Refused, "could not list awl's settings"):
+                versus.awl_settings(tmp, "HEAD")
+
+
+class Relayed(TestCase):
+    def test_what_the_relay_writes_is_what_the_rule_reads(self):
+        """The runner reads the relay's lines with a pattern, so the two must not drift apart."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(record.LAST, clear=True):
+            (Path(tmp) / "bodies").mkdir()
+            for status, first, cut, error in ((200, 0.5, False, None), (502, None, False, "ConnectionRefusedError"), (200, 0.1, True, "IncompleteRead"), (200, None, True, "BrokenPipeError")):
+                record.keep(Path(tmp) / "bodies", "j", dict(t0=12.5, path="/run/j/v1/chat/completions", status=status, first_s=first, end_s=1.0, cut=cut, error=error, reply={}), b'{"messages": []}')
+            self.assertEqual(ab.relayed(Path(tmp), "j"), [(12.5, 200, False), (12.5, 502, False), (12.5, 200, True), (12.5, 200, False)])
+
 
 class Scores(TestCase):
     def test_the_published_row(self):
@@ -248,6 +334,14 @@ class Scores(TestCase):
         self.assertIn("too close to call", text)
         self.assertIn("more than luck explains", self.text(80))
         self.assertIn("No score before all have run", self.text(20, 20))
+
+    def test_the_tasks_awl_never_saw_have_a_line_of_their_own(self):
+        rows = [dict(task=f"n{i}", status="scored", passed=int(i >= 44)) for i in range(88)]
+        tasks = [f"n{i}" for i in range(88)]
+        said = lambda known: index.score_text(rows, {"tb": tasks}, known=known)
+        self.assertIn("of these, the 44 awl had never been run on | 100.0 |", said({t: int(i < 44) for i, t in enumerate(tasks)}))
+        self.assertIn("only 5 tasks that awl had never been run on, 5 solved", said({t: int(i < 83) for i, t in enumerate(tasks)}))
+        self.assertIn("there is no task that awl had never been run on", said(dict.fromkeys(tasks, 2)))
 
     def test_a_task_without_a_verdict_is_not_solved(self):
         rows = [dict(task=f"n{i}", status="infra" if i < 4 else "scored", passed=None if i < 4 else 1) for i in range(88)]
@@ -306,7 +400,8 @@ class Write(Lab):
 
     def test_refusals(self):
         for args, why in ((["a", "--setup", "local-llm", "--set", "tb"], "awl needs the first two"), (["a", "--setup", "local-llm", "--harness", "pi"], "--set or --tasks"),
-                          (["a", "b", "c", "--set", "tb"], "go with --setup")):
+                          (["a", "b", "c", "--set", "tb"], "go with --setup"),
+                          (["a", "b", "c", "--setup", "local-llm", "--set", "tb", "--env", "AWL_CTX=1"], "takes no --env")):
             code, text = self.call(*args, "--first-job", "1")
             self.assertEqual(code, 2)
             self.assertIn(why, text)

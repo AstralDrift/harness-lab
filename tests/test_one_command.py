@@ -1,0 +1,146 @@
+"""scripts/local-llm.sh from the command to the pages, in its three modes. Harbor, Docker and awl are made up; the rest is real."""
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import board_setup
+import record
+from test_ab import ADAPTER, Lab
+
+AB = '''"""The real ab.py, apart from the checks that look at this machine and its model server."""
+import sys
+sys.path.insert(0, {scripts!r})
+import ab
+ab.other_harbor = lambda: False
+ab.reach = lambda model: None
+ab.unpinned = lambda lab: []
+sys.exit(ab.main())
+'''
+DOCKER = '''#!/bin/sh
+case "$*" in
+  "ps --format {{.Names}}") echo local-engine;;
+  *"join .Args"*) echo "--temp 1.0 --top-p 0.95 --top-k 64 -m /models/UD-Q4_K_XL.gguf";;
+  *IPAddress*) echo 127.0.0.1;;
+  *Networks*) echo net;;
+esac
+'''
+# A trial with every record that a real one leaves. awl fails its first task.
+HARBOR = '''#!/usr/bin/env python3
+import json, os, pathlib, sys
+sys.path.insert(0, os.environ["TESTS"])
+import fake_trials
+arg = dict(zip(sys.argv, sys.argv[1:]))
+job, task, jobs = arg["--job-name"], arg["-i"], pathlib.Path(arg["--jobs-dir"])
+awl = arg["-a"] == "awl_board:Awl"
+with open(jobs.parent / "ran.jsonl", "a") as f:
+    f.write(json.dumps([job, task]) + "\\n")
+calls = [dict(fake_trials.call(t), sent={}) for t in (11, 12)]
+fake_trials.trial(jobs, job, task, "fail" if awl and job.endswith("-1-awl") else "pass", calls=calls)
+trial = next((jobs / job).glob("*__*"))
+own = ["agent/awl.log", "agent/state/awl/sessions/s.jsonl"] if awl else ["agent/pi.txt", "agent/pi/sessions/s.jsonl"]
+for f in ["lock.json", "trial.log", "verifier/reward.txt", "verifier/test-stdout.txt", *own]:
+    (trial / f).parent.mkdir(parents=True, exist_ok=True)
+    (trial / f).write_text("x")
+(jobs / "bodies").mkdir(exist_ok=True)
+reply = dict(content="done", reasoning="", tool_calls=[], finish="stop")
+with open(jobs / "bodies" / (job + ".jsonl"), "a") as f:
+    for c in calls:
+        f.write(json.dumps(dict(t0=c["t0"], path="p", status=200, first_s=0.1, end_s=0.5, cut=False, error=None, reply=reply, same=0, messages=[dict(role="user", content="do it")], request={})) + "\\n")
+'''
+
+
+class OneCommand(Lab):
+    def setUp(self):
+        super().setUp()
+        self.known = board_setup.read(board_setup.LISTS["wide20"])
+        for t in ["x", "y", *self.known, *(f"n{i}" for i in range(66))]:
+            folder = self.lab / "cache/terminal-bench-2-1/tasks" / t
+            folder.mkdir(exist_ok=True)
+            (folder / "task.toml").write_text("[environment]\ncpus = 1\nmemory_mb = 2048\n")
+        awl = self.lab / "awl"
+        (awl / "docs").mkdir()
+        (awl / "docs/settings.md").write_text("| `AWL_RETRIES` | `5` | tries |\n")
+        (awl / "arena/harbor/awl_agent.py").write_text(ADAPTER)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", "-C", str(awl)]
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "awl"]):
+            subprocess.run([*git, *args], check=True)
+        commit = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        (self.lab / "build").write_text(f"#!/bin/sh\necho 'awl 9.9 ({commit[:7]})'\n")
+        for name, text in (("bin/harbor", HARBOR), ("bin/docker", DOCKER)):
+            (self.lab / name).write_text(text)
+        (self.lab / "build").chmod(0o755)
+        (self.lab / "ab.py").write_text(AB.format(scripts=str(ROOT / "scripts")))
+        relay = record.server("http://127.0.0.1:9", self.lab, 0, "127.0.0.1")
+        threading.Thread(target=relay.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(relay.server_close)
+        self.addCleanup(relay.shutdown)
+        (self.lab / "given.env").write_text("HLAB_PROXY=http://127.0.0.1:1\nHLAB_PROXY_IP=127.0.0.1\nHLAB_MODEL=muse-glimmer-1.5\nHLAB_CTX=262144\nHLAB_EFFORT=default\n")
+        p = mock.patch.dict(os.environ, LAB=str(self.lab), AB=str(self.lab / "ab.py"), HLAB_ENV=str(self.lab / "given.env"), HLAB_PROXY_PORT=str(relay.server_port), no_proxy="127.0.0.1")
+        p.start()
+        self.addCleanup(p.stop)
+        self.build = [str(self.lab / "build"), "HEAD"]
+
+    def one(self, *args, code=0, **env):
+        p = subprocess.run([str(ROOT / "scripts/local-llm.sh"), *args], env={**os.environ, **env}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        self.assertEqual(p.returncode, code, p.stdout[-2000:] + p.stderr[-2000:])
+        return p.stdout + p.stderr
+
+    def written(self, name):
+        return json.loads((self.lab / f"scorecard/filled/{name}.json").read_text())
+
+    def test_the_20_tasks_and_then_pi_on_some_of_them(self):
+        self.one("shakedown", "shake", *self.build)
+        exp = self.written("shake")
+        self.assertEqual((sorted(exp["tasks"]), exp["purpose"], [a["label"] for a in exp["arms"]], exp["first_job"]), (sorted(self.known), "shakedown", ["awl"], 1))
+        self.assertIn("AWL_RETRIES 5", " ".join(exp["rules"]["text"]))
+        self.assertEqual(len(self.ran()), 20)
+        pages = self.lab / "jobs/pages/shake"
+        self.assertTrue((pages / "report.md").read_text().startswith("**A shakedown, not a score."))
+        self.assertIn("**A shakedown, not a score.", (pages / "scores.md").read_text())
+        self.assertIn(f"Not solved: {exp['tasks'][0]}. No verdict: none.", (pages / "scores.md").read_text())
+        self.assertIn("goes on", self.one("shakedown", "shake", *self.build))
+        self.assertEqual(len(self.ran()), 20)
+
+        picked = exp["tasks"][:2]
+        (self.lab / "failed.txt").write_text("\n".join(picked) + "\n")
+        self.one("causes", "why", str(self.lab / "failed.txt"), "shake")
+        exp = self.written("why")
+        self.assertEqual((sorted(exp["tasks"]), exp["purpose"], exp["arms"], exp["first_job"]), (sorted(picked), "causes", [dict(label="pi", agent="pi-board", env={})], 21))
+        self.assertTrue((self.lab / "jobs/pages/why/report.md").read_text().startswith("**For finding causes, not a score."))
+        side = self.lab / "jobs/pages/side/shake-why"
+        self.assertEqual(sorted(p.name for p in side.iterdir()), sorted(f"{t}.md" for t in picked))
+        text = (side / f"{picked[0]}.md").read_text()
+        self.assertIn("## awl (shake), not solved", text)
+        self.assertIn("## pi (why), solved", text)
+        self.assertEqual(len(self.ran()), 22)
+
+        (self.lab / "failed.txt").write_text("x\n")
+        self.assertIn("shake has no verdict on x", self.one("causes", "more", str(self.lab / "failed.txt"), "shake", code=2))
+        (self.lab / "failed.txt").write_text(picked[0] + "\n")
+        self.assertIn("why.json exists with other tasks", self.one("causes", "why", str(self.lab / "failed.txt"), "shake", code=2))
+
+    def test_all_88_alone_or_paired(self):
+        for name, args, arms, last in (("alone", self.build, ["awl"], 88), ("pi", ["--harness", "pi"], ["pi"], 88), ("both", [*self.build, "--harness", "awl", "pi"], ["awl", "pi"], 176)):
+            text = self.one("full", name, *args, "--first-job", "1", WRITE_ONLY="1")
+            self.assertIn(f"jobs 1 to {last}", text)
+            exp = self.written(name)
+            self.assertEqual((len(exp["tasks"]), len(set(exp["tasks"])), [a["label"] for a in exp["arms"]], "purpose" in exp), (88, 88, arms, False))
+            self.assertIn("- Setup: the public local model board's", text)
+        self.assertEqual(self.ran(), [])
+        (self.lab / "jobs/stop-both").touch()
+        self.assertIn("stopped between two tasks", self.one("full", "both", *self.build, "--harness", "awl", "pi", code=1))
+
+    def test_what_is_refused(self):
+        for args in ([], ["shakedown", "a"], ["causes", "a", "list"], ["else", "a"]):
+            self.assertIn("scripts/local-llm.sh shakedown NAME BINARY COMMIT", self.one(*args, code=2))
+        engine = (self.lab / "bin/docker").read_text()
+        (self.lab / "bin/docker").write_text(re.sub("--top-k 64", "--top-k 40", engine))
+        self.assertIn('lack "--top-k 64"', self.one("shakedown", "a", *self.build, code=2))
+        self.assertEqual(self.ran(), [])

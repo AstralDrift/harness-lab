@@ -4,6 +4,7 @@
   scripts/versus.py NAME BINARY COMMIT --first-job N [--env AWL_CTX=128000 ...] [--against pi oppi ...] [--window pi=128000 ...]
   scripts/versus.py NAME [BINARY COMMIT] --first-job N --setup local-llm --harness awl|pi|awl pi --set tb|swe|full|sample|wide20
                      with the public local model board's setup; --tasks LIST in place of --set is for finding causes and gives no score
+                     (scripts/local-llm.sh does this and the run in one command)
                      [--rounds 3] [--tasks FILE] [--awl-repo DIR] [--lab DIR]
 
 BINARY is a clean build of COMMIT; its --version must say so. Its source file is written beside it (README.md, "Paired
@@ -12,7 +13,9 @@ Every round takes each task once per harness, one after the other. The lead chan
 round to round. `ab.py run --round N` does a round, `ab.py report` compares, scripts/records.py checks the records.
 """
 import argparse
+import contextlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -26,27 +29,31 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 SECOND = ("Second try: Harbor repeats nothing. An attempt is spoiled when the last request before the agent ended got no answer from the model server (status 5xx, 408, 429 or none, or a reply "
-          "broken off), when no request was sent, when the container or the agent did not start, or when the grader gave no verdict. The proxy's and the relay's records decide this, for every harness "
+          "broken off), when the relay that keeps the records was gone at the end, when no request was sent, when the container or the agent did not start, or when the grader gave no verdict. The proxy's and the relay's records decide this, for every harness "
           "by the same rule, before anybody looks at the verdict or the exit code. A spoiled attempt is run once more, and the last one counts. Its records are kept, and its calls and cost are reported apart. "
-          "A failed call that the harness got over spoils nothing, and neither does a request that was refused as wrong.")
+          "A failed call that the harness got over spoils nothing, and neither does a request that was refused as wrong. "
+          "Two kinds of gap are the harness's own and get no second try: a request that named an effort other than the experiment's, and a pass that left no trajectory to check.")
 LOAD = f"Load: the machine's load and free memory are recorded for every trial. Busy means {ab.BUSY}. Trials on a busy machine are named in the report and stay in it."
-SHIPPED = ("RETRIES", "TIMEOUT", "MAX_STEPS", "DEADLINE", "CTX_MODE", "RESET_AT", "ELIDE", "THINK_MAX", "THINK_BUDGET", "THINKING", "REPEAT", "KEEP_REASONING", "PLAN", "CHANGES", "AGENTS",
-           "PROFILE", "SYSTEM", "VISION", "REDACT", "ADVISOR")
-PI_SETTINGS = ("Pi 1.10.0: contextWindow 262144 and maxTokens 32768 in models.json, reasoning true but no effort sent, no developer role and no store; --print, --mode json; no version check or telemetry. "
-               "Up to 3 nudges when a run ends on an empty reply, as on the public board. Shipped defaults: compaction on, reserveTokens 16384 (it starts at 245760), keepRecentTokens 20000; 3 retries from 2 s on.")
+PI_SETTINGS = ("Pi 1.10.0: contextWindow 262144 and maxTokens 32768 in models.json, reasoning true but no effort sent, text input only, no developer role and no store; --print, --mode json; "
+               "PI_OFFLINE=1, PI_SKIP_VERSION_CHECK=1, PI_TELEMETRY=0. One thing is neither shipped nor given to awl: up to 3 nudges when a run ends on an empty reply, as the public board gives Pi. "
+               "Shipped defaults: compaction on, reserveTokens 16384 (it starts at 245760), keepRecentTokens 20000; 3 retries from 2 s on. Everything else is as Pi ships it.")
 
 
-def awl_settings(repo, commit, env):
-    """What awl runs with under the public setup: what we set, then the defaults its own documentation gives at that commit."""
+def awl_settings(repo, commit):
+    """What awl runs with under the public setup: what we set, then every default its own documentation gives at that commit."""
     said = subprocess.run(["git", "-C", str(repo), "show", f"{commit}:docs/settings.md"], capture_output=True, text=True).stdout
     shipped = {k: v.replace("`", "") for k, v in re.findall(r"^\| `AWL_(\w+)` \| ([^|]*?) \|", said, re.M)}
-    ours = {"AWL_REASONING": "off (no effort sent)", "AWL_MAX_TOKENS": board_setup.REPLY, "AWL_SANDBOX": "off (the task's container is the sandbox)", **env}
-    return ("awl: " + ", ".join(f"{k}={v}" for k, v in ours.items()) + f"; window {board_setup.WINDOW} from /v1/models. Shipped defaults: "
-            + (", ".join(f"AWL_{k} {shipped[k]}" for k in SHIPPED if k in shipped and "AWL_" + k not in env) or "as in its docs/settings.md") + ".")
+    if not shipped:
+        raise ab.Refused(f"docs/settings.md of awl at {commit[:12]} has no table of AWL_ settings and defaults, so the rules could not list awl's settings")
+    ours = {"AWL_REASONING": "off (no effort sent)", "AWL_MAX_TOKENS": board_setup.REPLY, "AWL_SANDBOX": "off (the task's container is the sandbox)"}
+    rest = sorted(set(re.findall(r"\bAWL_[A-Z][A-Z_]*[A-Z]\b", said)) - set(ours) - {"AWL_" + k for k in shipped})
+    return ("awl: " + ", ".join(f"{k}={v}" for k, v in ours.items()) + f"; window {board_setup.WINDOW} from /v1/models. Shipped defaults, from its docs/settings.md: "
+            + ", ".join(f"AWL_{k} {v or '(empty)'}" for k, v in shipped.items() if "AWL_" + k not in ours) + "."
+            + (f" Named there without a default in a table, and not set: {', '.join(rest)}." if rest else ""))
 
 
 def earlier(lab):
-    """How many trials of awl each task has had in this checkout's jobs/."""
+    """How many trials of awl each task has had, by the results saved in this checkout's jobs/."""
     n = {}
     for file in (lab / "jobs").glob("*/*__*/result.json"):
         try:
@@ -82,10 +89,10 @@ def board_rules(tasks, rounds, harnesses, purpose=None, known=None, settings=())
     out = [f"Setup: the public local model board's ({board_setup.NAME}, scripts/board_setup.py): {board_setup.WINDOW} tokens of context, replies of up to {board_setup.REPLY}, "
            "no effort or sampling named in any request, 2.5 times each task's time limits.",
            f"Order: shuffled once with the seed {board_setup.SEED}, the tasks awl was developed with dealt evenly over {board_setup.PARTS} equal stretches.",
-           "Settings: both are told the same window, and each otherwise keeps its shipped defaults.", *settings]
+           "Settings: both are told the same window and the same longest reply. Each otherwise keeps its shipped defaults, but for what is named here.", *settings]
     known, used = known or {}, [t for t in tasks if (known or {}).get(t)]
-    out.append(f"Earlier use: awl was run {sum(known.get(t, 0) for t in used)} times before on {len(used)} of these {len(tasks)} tasks, {sum(known.get(t, 0) for t in tasks if t in board_setup.worked_on())} of them on the "
-               f"{sum(t in board_setup.worked_on() for t in tasks)} it was developed with. The report names each count, and gives a full run's score without those tasks as well.")
+    out.append(f"Earlier use, by the trials saved in this lab: awl was run {sum(known.get(t, 0) for t in used)} times before on {len(used)} of these {len(tasks)} tasks, {sum(known.get(t, 0) for t in tasks if t in board_setup.worked_on())} of them on the "
+               f"{sum(t in board_setup.worked_on() for t in tasks)} it was developed with. The report names each count, and a full run also gives the results on the tasks awl never saw, by themselves.")
     if purpose:
         out.insert(0, ab.PURPOSES[purpose])
     if len(harnesses) > 1 and not purpose:
@@ -103,6 +110,35 @@ def board_rules(tasks, rounds, harnesses, purpose=None, known=None, settings=())
         "Stop: after the last task, whatever the results so far. Only a fault of the setup stops it earlier (three gaps in a row), and then it goes on where it stopped."])
 
 
+def next_job(lab):
+    """The first number after every job on disk and every experiment written so far."""
+    used = [int(m[1]) for d in ("jobs", "jobs/proxy") for p in (lab / d).glob("awl-verify-*") if (m := re.match(r"awl-verify-(\d+)", p.name))]
+    for file in (lab / "scorecard/filled").glob("*.json"):
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            exp = json.loads(file.read_text())
+            used.append(exp["first_job"] + len(exp["tasks"]) * len(exp["arms"]) - 1)
+    return max(used, default=0) + 1
+
+
+def goes_on(file, exp):
+    """Whether this experiment was written before with the same tasks, harnesses and settings. Another one of the same name is refused."""
+    if not file.exists():
+        return False
+    was = json.loads(file.read_text())
+    if other := [k for k in ("setup", "purpose", "model", "effort", "tasks", "arms") if was.get(k) != exp.get(k)]:
+        raise ab.Refused(f"{file.name} exists with other {', '.join(other)}; take another name")
+    return True
+
+
+def beside(lab, name, tasks):
+    """Refuse a run for side-by-side pages before it starts when awl's run cannot give the other side."""
+    exp, rows = ab.measured(lab / "scorecard/filled" / f"{name}.json", lab)
+    if exp.get("setup") != board_setup.NAME or [a.get("agent", "awl") for a in exp["arms"]] != ["awl"]:
+        raise ab.Refused(f"{name} is not a run of awl alone under the setup {board_setup.NAME} (scripts/side.py makes the pages of a paired run from its one file)")
+    if lost := [t for t in tasks if t not in {r["task"] for r in rows if r["status"] in ab.SCORED}]:
+        raise ab.Refused(f"{name} has no verdict on {', '.join(lost)}")
+
+
 def settings(pairs):
     out = dict(x.partition("=")[::2] for x in pairs)
     if len(out) != len(pairs) or not all(k and v for k, v in out.items()):
@@ -115,7 +151,9 @@ def main(argv=None):
     p.add_argument("name")
     p.add_argument("binary", type=Path, nargs="?")
     p.add_argument("commit", nargs="?")
-    p.add_argument("--first-job", type=int, required=True)
+    p.add_argument("--first-job", type=int, help="with --setup by default the next free number")
+    p.add_argument("--go-on", action="store_true", help="with --setup: accept the experiment of this name if it is the same one")
+    p.add_argument("--beside", metavar="NAME", help="with --setup and --tasks: awl's run that this one is to be put beside; it must have a verdict on every task")
     p.add_argument("--env", nargs="+", default=[], help="awl's settings, AWL_NAME=VALUE")
     p.add_argument("--against", nargs="+", default=None, choices=[a for a in ab.AGENTS if a != "pi-board"], help="default: pi")
     p.add_argument("--harness", nargs="+", choices=("awl", "pi"), help="with --setup: who runs (default: awl)")
@@ -123,14 +161,20 @@ def main(argv=None):
     p.add_argument("--set", choices=("tb", "swe", "full", "sample", "wide20"), help="the tasks, with --setup")
     p.add_argument("--window", nargs="+", default=[], help="HARNESS=TOKENS: the window it is told, by default the served one")
     p.add_argument("--rounds", type=int, help="default: 3, or 1 with --setup")
-    p.add_argument("--awl-repo", type=Path, default=Path.home() / "Dev/awl", help="repository that holds COMMIT")
+    p.add_argument("--awl-repo", type=Path, default=Path(os.environ.get("AWL_REPO") or Path.home() / "Dev/awl"), help="repository that holds COMMIT (default: AWL_REPO, else ~/Dev/awl)")
     p.add_argument("--tasks", type=Path, help="default: tasks/wide20.txt")
     p.add_argument("--lab", type=Path, default=ROOT, help="harness-lab checkout with jobs/ and cache/")
     o = p.parse_intermixed_args(argv)
     if o.setup and (o.against or o.window or bool(o.set) == bool(o.tasks)):
         p.error("--setup takes --set or --tasks, --harness in place of --against, and sets the window itself")
-    if not o.setup and (o.set or o.harness):
-        p.error("--set and --harness go with --setup")
+    if not o.setup and (o.set or o.harness or o.go_on or o.beside):
+        p.error("--set, --harness, --go-on and --beside go with --setup")
+    if not o.setup and o.first_job is None:
+        p.error("--first-job is needed")
+    if o.setup and o.env:
+        p.error("--setup takes no --env: each harness keeps its shipped defaults")
+    if o.beside and not o.tasks:
+        p.error("--beside goes with --tasks")
     who = sorted(set(o.harness or ["awl"])) if o.setup else ["awl", *(o.against or ["pi"])]
     if ("awl" in who) != bool(o.commit) or o.env and "awl" not in who:
         p.error("BINARY, COMMIT and --env are for awl, and awl needs the first two")
@@ -150,16 +194,22 @@ def main(argv=None):
             raise ab.Refused(f"--window for {', '.join(sorted(extra))}, which does not take part")
         tasks = board_setup.tasks(o.lab.resolve(), o.set) if o.set else read_list(o.tasks or ROOT / "tasks/wide20.txt")
         tasks = board_setup.ordered(tasks) if o.setup else tasks
-        known = earlier(o.lab.resolve())
+        lab = o.lab.resolve()
+        if o.beside:
+            beside(lab, o.beside, tasks)
+        known = earlier(lab)
         how = dict(rules=rules(tasks, o.rounds, o.against))
         if o.setup:
             purpose = "causes" if o.tasks else "shakedown" if o.set in board_setup.LISTS else None
-            told = [awl_settings(o.awl_repo.expanduser(), commit, awl[0]["env"])] if awl else []
+            told = [awl_settings(o.awl_repo.expanduser(), commit)] if awl else []
             how = dict(setup=o.setup, rules=board_rules(tasks, o.rounds, who, purpose, known, [*told, *([PI_SETTINGS] if o.against else [])]), **(dict(purpose=purpose) if purpose else {}))
-        exp = dict(name=o.name, model="muse-glimmer-1.5", effort=board_setup.EFFORT if o.setup else "xhigh", first_job=o.first_job,
+        exp = dict(name=o.name, model="muse-glimmer-1.5", effort=board_setup.EFFORT if o.setup else "xhigh", first_job=next_job(lab) if o.first_job is None else o.first_job,
                    earlier={t: known[t] for t in tasks if t in known}, **how, tasks=tasks * o.rounds,
                    arms=[*awl, *(dict(label=a, agent="pi-board" if o.setup else a, env={"WINDOW": windows[a]} if a in windows else {}) for a in o.against)])
-        file = o.lab.resolve() / "scorecard/filled" / f"{o.name}.json"
+        file = lab / "scorecard/filled" / f"{o.name}.json"
+        if o.go_on and goes_on(file, exp):
+            print(f"{file}\nwritten before; goes on")
+            return 0
         file.parent.mkdir(parents=True, exist_ok=True)
         if awl and not (patch := ab.source(awl[0])).exists():
             patch.write_text(f"commit {commit}\n")
@@ -167,12 +217,12 @@ def main(argv=None):
             json.dump(exp, f, indent=1)
             f.write("\n")
         try:
-            ab.load(file, o.lab.resolve())
+            ab.load(file, lab)
         except ab.Refused:
             file.unlink()
             raise
-        last = o.first_job + len(exp["tasks"]) * len(exp["arms"]) - 1
-        print(f"{file}\n{said if awl else 'without awl'}; {len(tasks)} tasks, {o.rounds} rounds, {len(exp['arms'])} arms, jobs {o.first_job} to {last}")
+        last = exp["first_job"] + len(exp["tasks"]) * len(exp["arms"]) - 1
+        print(f"{file}\n{said if awl else 'without awl'}; {len(tasks)} tasks, {o.rounds} rounds, {len(exp['arms'])} arms, jobs {exp['first_job']} to {last}")
         return 0
     except (ab.Refused, OSError, ValueError) as e:
         print(f"versus: {e}", file=sys.stderr)

@@ -72,7 +72,7 @@ Checked 2026-12-19, while writing this project. Re-check before a run. Do not tr
 - `prompts/` — the procedure, one file per stage and per harness.
 - `tasks/` — pinned task names and the smoke list.
 - `compose/gateway-net.yaml.in` — the Harbor overlay that puts task containers on the gateway's network, where the proxy runs. `compose/offline-net.yaml.in` is the one for offline tasks: proxy only.
-- `scripts/` — proxy, runners, scorer, paired experiments, targets, task splits and ledger.
+- `scripts/` — proxy, runners (`local-llm.sh` for the public local model board's setup), scorer, paired experiments, targets, task splits and ledger.
 - `scorecard/experiments.jsonl` — the experiment ledger.
 - `AGENTS.md` — what an agent working here must know. `CLAUDE.md` and `GEMINI.md` point to it.
 - `skills/agent-optimisation/` — the climb procedure and its references.
@@ -190,7 +190,87 @@ The pages are for learning how a harness works. Rule 7 of [PROTOCOL.md](PROTOCOL
 
 ### A public reference for Pi on Glimmer
 
-The [local model board](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), read on December 23, has Pi on Glimmer UD-Q4_K_XL at 73.9% of Terminal-Bench 2.1 (95% interval 64.5 to 83.2), NVFP4 at 75.0% and Q8_0 at 80.7%. Each is one attempt at each of 88 tasks. It gives no results per task, so this is a reference for the whole benchmark and not for wide20. Its setup differs from ours: Pi 1.10.0, 2.5 times the time limits, a 262,144-token window, default effort and four trials at once.
+The [local model board](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), read on December 23, has Pi on Glimmer UD-Q4_K_XL at 73.9% of Terminal-Bench 2.1 (95% interval 64.5 to 83.2), NVFP4 at 75.0% and Q8_0 at 80.7%. Each is one attempt at each of 88 tasks. It gives no results per task, so this is a reference for the whole benchmark and not for wide20. Its setup differs from the one above: Pi 1.10.0, 2.5 times the time limits, a 262,144-token window, default effort and four trials at once. The next section runs that setup here.
+
+## Against the public local model board
+
+`scripts/local-llm.sh` runs awl and Pi 1.10.0 on Glimmer UD-Q4_K_XL under the setup of the [local model board](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), as its methodology page and its runner described it on December 23. One command writes the experiment with its rules, starts a proxy and a relay of its own, runs, checks the records and writes the pages. Give the same command again to go on after an interruption.
+
+```bash
+# awl alone on the 20 tasks it was developed with: a shakedown, never a score
+scripts/local-llm.sh shakedown NAME BINARY COMMIT
+# Pi 1.10.0 on the tasks in a file, one name per line, for finding causes and not a score, with a page per task beside awl's run AWL_RUN
+scripts/local-llm.sh causes NAME LIST AWL_RUN
+# all 88 tasks: awl alone, Pi alone, or paired
+scripts/local-llm.sh full NAME BINARY COMMIT
+scripts/local-llm.sh full NAME --harness pi
+scripts/local-llm.sh full NAME BINARY COMMIT --harness awl pi
+```
+
+`WRITE_ONLY=1` in front writes the experiment, prints its rules and stops, so that they can be read before the first trial. `touch jobs/stop-NAME` ends a run after the current task. BINARY is a clean build of COMMIT, and `AWL_REPO` (default `~/Dev/awl`) the checkout that holds COMMIT and awl's Harbor adapter. The job numbers are the next free ones, or start at `--first-job N`.
+
+| Result | Place |
+| --- | --- |
+| scores, or for the first two modes what was solved | `jobs/pages/NAME/scores.md` |
+| rules, costs, pairs, gaps, second tries, busy machine | `jobs/pages/NAME/report.md` |
+| unsolved tasks, with a column for the cause | `jobs/pages/NAME/failures.md` |
+| both runs of a task side by side | `jobs/pages/side/AWL_RUN-NAME/TASK.md` |
+
+**What is compared.** The harnesses, on one model, one server and the same tasks. Terminal-Bench 2.1 has 89 tasks, and the public board leaves one out ([which](tasks/local-llm.txt)). A paired run takes each task with both harnesses, one straight after the other, and the lead changes from task to task.
+
+**Settings.** The same for both:
+
+| | |
+| --- | --- |
+| window each is told | 262,144 tokens |
+| longest reply | 32,768 tokens |
+| effort and sampling | named in no request. The server's temperature 1.0, top_p 0.95 and top_k 64 hold |
+| time | 2.5 times each task's limits, 3 times for building its container |
+| machine | 2 CPUs for a task that asks for up to 2, else 8, and 16 for two tasks. At least 8 GB of memory |
+| trials at once | one |
+
+Otherwise each keeps its shipped defaults, and `ab.py` refuses an experiment that sets anything else for either. The rules in the experiment file list the settings of each: awl's from `docs/settings.md` at COMMIT, Pi's from `scripts/versus.py`. One thing is on one side only. When Pi's run ends on an empty reply, it is told to go on, up to three times, because the public board does that. awl gets no such help from this lab.
+
+**One rule for failures.** Harbor's own retries are off. An attempt is spoiled when the model server or the machine ended it: the last request got a 5xx, 408, 429, a broken reply or no answer, no request was sent, the container or the agent did not start, or the grader gave no verdict. The records of the proxy and the relay decide this, not the harness's exit code: awl ends with an error when the server fails, and Pi does not. Either harness gets one second try, as `JOB-again`. The first attempt's records stay, and the report gives its calls and cost apart.
+
+**What awl has seen.** The rules and the report give the number of earlier awl trials on each task, counted from the results in `jobs/`. Trials that were deleted, or ran elsewhere, are not in it. A full run also shows the tasks without an earlier awl trial by themselves, for every harness that ran.
+
+**The rules cannot change afterwards.** Each trial's record holds a hash of the experiment file. The report, the scores and the pages refuse a file that is not the one the trials ran under.
+
+**A busy machine.** Load and free memory are recorded during every trial. A trial is flagged when the 1-minute load is above 16 at the start, at the end or on average, or when less than 2 GB of memory was available at any time. The machine has 32 CPUs. The trial's own work counts too, so a flag is a reason to look and not proof of a disturbance. Flagged trials stay in the result.
+
+**What the result can show.** A paired full run can show that one harness solves more of these 88 tasks on this model, if the lead is large: a true lead of 20 points is found about 9 times in 10, one of 10 points 1 in 3, one of 5 points 1 in 10. Too close to call does not mean equal.
+
+**What it cannot show.**
+
+- The shakedown says that the setup works, and which tasks to look at. awl was developed with those 20 tasks.
+- Pi on picked tasks helps to find causes. The tasks were picked because awl failed them, so Pi can only look better there.
+- A single run next to Pi's published 73.9% is not a paired comparison. The published row has one attempt per task and no results per task. Two equally good harnesses can lie about 10 points apart by luck.
+- This is not the board's machine. It gives a task 16 GB of memory at least and runs four at a time. It also blocks the addresses where the benchmark's own sources lie, and here they are open: `records.py check` names every trial that asked for them.
+- Nothing here holds for another model, other weights or another effort.
+
+**Time.** About 2.5 to 4.5 hours for the 20 tasks, from what the 13-task lists [below](#task-lists) are estimated at. A full run takes at least 10 to 19 hours for one harness and twice that paired, since the longest tasks are not in those lists. All of this is an estimate: no run under this setup has finished yet, and a task that runs into its limit takes 2.5 times as long as before.
+
+### Before the first run
+
+The tests stand in for Harbor, Docker and the model. These steps prove the real ones, on the machine with the model. From the third on they need the model slot.
+
+```bash
+export AWL_REPO=~/Dev/awl HLAB_PROXY_NAME=hlab-proxy-public
+mise x -- tests/lint.sh && tests/run.py
+python3 scripts/versus.py proof BINARY COMMIT --setup local-llm --harness awl pi --tasks tasks/smoke.txt   # writes, runs nothing
+HLAB_CTX=262144 scripts/proxy-up.sh default > cache/public.env
+HLAB_ENV=$PWD/cache/public.env scripts/record-up.sh > cache/recorded-proof.env
+set -a; source cache/recorded-proof.env; set +a
+curl -fsS "$HLAB_PROXY/run/proof/v1/models"                    # must name 262144
+python3 scripts/ab.py check scorecard/filled/proof.json
+python3 scripts/ab.py run scorecard/filled/proof.json          # three small tasks with each harness
+python3 scripts/records.py check scorecard/filled/proof.json   # nothing missing
+python3 scripts/ab.py report scorecard/filled/proof.json       # no gaps, and no call at another effort
+python3 scripts/side.py scorecard/filled/proof.json
+```
+
+Then prove the second try. Write `proof2` in the same way, start it, and run `docker stop hlab-proxy-public` in another terminal during awl's first trial. `ab.py run` stops because the proxy does not answer. Start proxy and relay again as above and repeat `ab.py run`: awl's trial must run again as `JOB-again`. Do the same during a trial of Pi. Both must appear in the report under the attempts that were thrown away.
 
 ## Targets from the public board, no inference
 
