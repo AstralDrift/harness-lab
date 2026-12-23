@@ -8,12 +8,12 @@ def call(t0, status=200, prompt=1000, cached=400, out=30):
 
 
 def trial(jobs, job, task, kind="pass", start=10, calls=None):
-    """kind: pass, fail, timeout, late-pass, noverdict, no-trajectory (a pass) or 500. The agent runs from start to start+10, the trial to +20."""
+    """kind: pass, fail, timeout, late-pass, noverdict, no-trajectory (a pass), 500 (a pass whose first call failed) or 500-last (its last call failed). The agent runs from start to start+10, the trial to +20."""
     d = jobs / job / f"{task}__x{start}"
     (d / "verifier").mkdir(parents=True)
     at = "1970-01-01T00:00:{:02}Z".format
     exc = {"timeout": "AgentTimeoutError", "late-pass": "AgentTimeoutError", "noverdict": "RuntimeError"}.get(kind)
-    good = kind in ("pass", "late-pass", "500", "no-trajectory")
+    good = kind in ("pass", "late-pass", "500", "500-last", "no-trajectory")
     (d / "config.json").write_text(json.dumps({"task": {"path": "/t/" + task}}))
     (d / "result.json").write_text(json.dumps(dict(
         task_name="terminal-bench/" + task, finished_at=at(start + 20), agent_info={"version": "1"},
@@ -27,6 +27,6 @@ def trial(jobs, job, task, kind="pass", start=10, calls=None):
         (d / "agent").mkdir()
         (d / "agent/trajectory.json").write_text('{"agent": {"name": "made up"}, "steps": []}')
     (jobs / "proxy").mkdir(exist_ok=True)
-    calls = calls or [call(start + 1), call(start + 2, 500 if kind == "500" else 200, 2000, 1000, 60)]
+    calls = calls or [call(start + 1, 500 if kind == "500" else 200), call(start + 2, 500 if kind == "500-last" else 200, 2000, 1000, 60)]
     with open(jobs / "proxy" / (job + ".jsonl"), "a") as f:
         f.writelines(json.dumps(c) + "\n" for c in calls)

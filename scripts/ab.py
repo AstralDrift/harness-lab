@@ -497,8 +497,8 @@ def ended_by_server(calls, faults, start, stopped, timed_out):
     return None
 
 
-def measure(result, logged, effort=None, strict=True, retried=False, faults=None):
-    """One finished trial. `retried`: a call that failed is a note, since the harness may have repeated it. Its calls are those that started between its agent's start and the trial's end:
+def measure(result, logged, effort=None, strict=True, faults=()):
+    """One finished trial. A failed call that the harness got over is a note (`failed_calls`). Its calls are those that started between its agent's start and the trial's end:
     that includes requests an agent still made after its timeout, and leaves out attempts Harbor retried."""
     out = blank()
     try:
@@ -525,13 +525,11 @@ def measure(result, logged, effort=None, strict=True, retried=False, faults=None
                    failed_calls=len(bad), late_calls=sum(c["t0"] > stopped for c in calls),
                    estimated_calls=sum(bool(c.get("completion_estimated") or c.get("prompt_estimated")
                                             or c["cached_tokens"] is None) for c in calls))
-        if faults is not None:  # one rule for every harness, whatever its exit code: did the model server end the run?
-            if why := ended_by_server(calls, faults, start, stopped, exc == "AgentTimeoutError"):
-                raise Spoiled(why)
-        elif len(bad) == len(calls):
+        # One rule for every harness, whatever its exit code: did the model server end the run?
+        if strict and (why := ended_by_server(calls, list(faults), start, stopped, exc == "AgentTimeoutError")):
+            raise Spoiled(why)
+        if not strict and len(bad) == len(calls):
             raise ValueError(f"no answered proxy call of {len(calls)}")
-        if bad and strict and not retried:
-            raise ValueError(f"proxy status {bad[0]} on {len(bad)} of {len(calls)} calls")
         if effort == board_setup.EFFORT and any({"reasoning_effort", "reasoning", "temperature", "top_p", "top_k"} & set(c["sent"]) for c in calls) or \
                 effort not in (None, "", board_setup.EFFORT) and any(c["sent"].get("reasoning_effort") != effort for c in calls):
             raise ValueError("a call went out at another effort")
@@ -584,8 +582,8 @@ def refresh(row, jobs):
         logged = proxy_log(jobs, row["job"])
     except ValueError:
         return dict(row, **blank("infra", "unreadable proxy log"), spoiled=True)
-    new = dict(row, **measure(results[0], logged, row.get("effort"), retried=fair(row) or row.get("mixed", False),
-                             faults=relayed(jobs, row["job"]) if fair(row) else None))
+    new = dict(row, **measure(results[0], logged, row.get("effort"),
+                             faults=relayed(jobs, row["job"]) if fair(row) else ()))
     new.update(unattributed_calls=len(logged) - new["calls"], retries=retries(jobs, row["job"]))
     if row.get("relay_lost"):  # what failed after that is in no record
         new.update(status="infra", reason="the relay was gone when the trial ended", passed=None, spoiled=True)
