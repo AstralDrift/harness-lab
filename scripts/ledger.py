@@ -124,7 +124,7 @@ def main(argv=None):
     p.add_argument("--lab", type=Path, default=ROOT, help="harness-lab checkout with jobs/")
     p.add_argument("--file", type=Path, default=FILE)
     p.add_argument("--price", type=ab.prices, default=ab.prices("0.15:0.03:0.5"))
-    o = p.parse_args(argv)
+    o = p.parse_intermixed_args(argv)
     if o.command == "show":
         print(show(read(o.file)))
         return 0

@@ -598,7 +598,7 @@ def main(argv=None):
     ap.add_argument("--tasks", type=Path, help="report --jobs: task list for coverage (default: every task seen)")
     ap.add_argument("--ref", help="report: the reference arm's label (default: the first arm)")
     ap.add_argument("--price", type=prices, default=prices("0.15:0.03:0.5"), help="report: IN:CACHED:OUT, default 0.15:0.03:0.5")
-    o = ap.parse_args(argv)
+    o = ap.parse_intermixed_args(argv)
     if sum(map(bool, (o.experiment, o.rows, o.jobs))) != 1 or (o.command != "report" and not o.experiment):
         ap.error("give an experiment file, or --rows or --jobs with report")
     lab = o.lab.resolve()

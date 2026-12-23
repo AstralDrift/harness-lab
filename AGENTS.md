@@ -1,6 +1,6 @@
 # harness-lab
 
-Measures coding-agent harnesses on one local model, and improves awl by experiment. Python 3 standard library only.
+Measures coding-agent harnesses on one local model, and improves awl by experiment. Python 3.12 or newer, standard library only.
 
 - Tests: `tests/run.py`, about 15 seconds; `tests/run.py Steps` runs those whose name holds the text. They need Linux, git and bubblewrap. No GPU, model or Docker. CI runs them and `tests/lint.sh` on every push.
 - One model, one slot. Before anything that sends a completion, check that no other batch runs. Never change or restart the model server.

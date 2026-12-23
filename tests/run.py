@@ -6,6 +6,7 @@
 import argparse
 import io
 import os
+import platform
 import sys
 import tempfile
 import time
@@ -35,7 +36,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("-j", type=int, default=min(6, os.cpu_count() or 1))
     p.add_argument("part", nargs="*")
-    o = p.parse_args()
+    o = p.parse_intermixed_args()
     sys.path.insert(0, HERE)
     start = time.monotonic()
     todo = [n for n in names(unittest.defaultTestLoader.discover(HERE)) if not o.part or any(x in n for x in o.part)]
@@ -54,7 +55,7 @@ def main():
     if ran != len(todo):
         failed += 1
         print(f"{len(todo)} tests found, but {ran} ran")
-    print(f"{ran} tests, {failed} failed, {skipped} skipped, {time.monotonic() - start:.1f} s")
+    print(f"{ran} tests, {failed} failed, {skipped} skipped, {time.monotonic() - start:.1f} s, Python {platform.python_version()}")
     return bool(failed)
 
 

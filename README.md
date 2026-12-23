@@ -4,7 +4,7 @@ Benchmark [awl](https://github.com/AstralDrift/awl) against Oppi and goose on Mu
 
 ## Four-harness smoke run
 
-Read [operator rules](prompts/00-operator.md). Verify the [serve](prompts/01-serve.md), [proxy](prompts/02-reachability.md), [dataset and oracle](prompts/run.md) and [clean awl build](prompts/harnesses/awl.md). Use Harbor 0.24.0 installed via uv, Docker Compose, Bash, Git and Python 3. Harbor installs reference pins inside task containers.
+Read [operator rules](prompts/00-operator.md). Verify the [serve](prompts/01-serve.md), [proxy](prompts/02-reachability.md), [dataset and oracle](prompts/run.md) and [clean awl build](prompts/harnesses/awl.md). Use Harbor 0.24.0 installed via uv, Docker Compose, Bash, Git and Python 3.12 or newer. Harbor installs reference pins inside task containers.
 
 From this directory, check configuration without inference. Choose a fresh suffix for each new job.
 

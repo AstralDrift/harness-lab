@@ -91,6 +91,13 @@ class Repository(TestCase):
         for p in [*files, *ROOT.glob("*.md"), *(ROOT / "scorecard").glob("*.md")]:
             self.assertEqual(set(pattern.findall(p.read_text())), set(), p.name)
 
+    def test_an_argument_that_may_be_missing_can_follow_an_option(self):
+        """Python 3.12.3, which Ubuntu 24.04 has, takes such an argument as missing once an option came first, unless the two may be mixed."""
+        for p in [*(ROOT / "scripts").glob("*.py"), ROOT / "tests/run.py"]:
+            text = p.read_text()
+            if re.search(r"""add_argument\("[a-z]\w*",[^\n]*nargs="[?*]""", text):
+                self.assertNotIn(".parse_args(", text, p.name)
+
     def test_nothing_private(self):
         for name in git("ls-files", "-z").split("\0"):
             if name and (ROOT / name).is_file():

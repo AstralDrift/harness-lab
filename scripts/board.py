@@ -172,7 +172,7 @@ def main(argv=None):
     p.add_argument("--jobs", nargs="+", default=[], metavar="LABEL=JOB")
     p.add_argument("--lab", type=Path, default=ROOT, help="harness-lab checkout with jobs/ and cache/")
     p.add_argument("--detail", nargs="*", default=["Qwen4-35B-A3B-FP8", "Inkling-2-Mini"], metavar="MODEL")
-    o = p.parse_args(argv)
+    o = p.parse_intermixed_args(argv)
     try:
         cells = snapshot(o.lab)
         rows = ab.job_rows(o.jobs, o.lab / "jobs") if o.jobs else []

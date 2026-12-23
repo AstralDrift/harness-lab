@@ -92,7 +92,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tag")
     parser.add_argument("stage", choices=["wide10", "wide20"], nargs="?", default="wide20")
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
     try:
         report(args.stage, args.tag)
     except json.JSONDecodeError:

@@ -207,7 +207,7 @@ def main():
     parser.add_argument("tag")
     parser.add_argument("stage", choices=("wide10", "wide20"), nargs="?", default="wide20")
     parser.add_argument("--once", action="store_true", help="print one plain-text snapshot")
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.tag):
         parser.error("invalid tag")
     if not (ROOT / "scorecard/filled" / f"{args.stage}-{args.tag}").is_dir():
