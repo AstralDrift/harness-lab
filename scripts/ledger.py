@@ -44,11 +44,12 @@ def entry(name, hypothesis, rows, ref, planned, model, effort, price, confirm=()
                 model=model, effort=effort, reference=arms[ref], candidate=arms[candidate],
                 jobs=[rows[0]["job"], rows[-1]["job"]], gaps=sum(r["status"] == "infra" for r in rows),
                 price=list(price), **ab.decide(rows, ref, candidate, price, confirm))
+    line["used"] = sorted({r["task"] for r in rows})  # "tasks" leaves out those whose every pair has a gap
     if first:
         same = lambda x: (x["model"], x["effort"], *(x[k][f] for k in ("reference", "candidate") for f in ("sha256", "env")))
         if same(line) != same(first):
             raise ab.Refused(f"{first['name']} compared other builds or settings, so this trial cannot confirm it")
-        if shared := {r["task"] for r in rows} & set(first["tasks"]):
+        if shared := {r["task"] for r in rows} & set(first.get("used", first["tasks"])):
             raise ab.Refused(f"{first['name']} already used {', '.join(sorted(shared))}; a second trial needs other tasks")
         line["confirms"] = first["name"]
     elif line["verdict"] == "accepted":

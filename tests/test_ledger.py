@@ -97,6 +97,12 @@ class Ledger(TestCase):
         got[0]["status"] = "infra"
         with self.assertRaisesRegex(ab.Refused, "already used a;"):
             ledger.entry("two", "h", got, "old", 14, "m", "e", PRICE, first=first)
+        got = rows(*[(t, 1, 1, 10, 6) for t in "abcdefz"])
+        got[-1]["status"] = "infra"
+        first = ledger.entry("one", "h", got, "old", 14, "m", "e", PRICE)
+        self.assertEqual((first["verdict"], first["tasks"]), ("confirm", list("abcdef")))
+        with self.assertRaisesRegex(ab.Refused, "already used z;"):
+            self.second(first, tasks="ghijkz")
 
     def test_which_line_can_be_confirmed(self):
         one, two = self.line("one", "confirm"), dict(self.line("two", "accepted"), confirms="one")

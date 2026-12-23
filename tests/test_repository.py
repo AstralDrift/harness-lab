@@ -44,7 +44,7 @@ def ledger_problems(lines):
         if "confirms" in x:
             if not first or first["verdict"] not in ("accepted", "confirm"):
                 out.append(f"{name}: confirms no first success")
-            elif set(first["tasks"]) & set(x["tasks"]) or any(first[k][f] != x[k][f] for k in ("reference", "candidate") for f in ("sha256", "env")):
+            elif set(first.get("used", first["tasks"])) & set(x.get("used", x["tasks"])) or any(first[k][f] != x[k][f] for k in ("reference", "candidate") for f in ("sha256", "env")):
                 out.append(f"{name}: not the same change on other tasks")
         before[name] = x
     return out
