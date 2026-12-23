@@ -2,7 +2,7 @@
 """Write the ab.py experiment for awl against other harnesses on one task list, with the rules that decide it.
 
   scripts/versus.py NAME BINARY COMMIT --first-job N [--env AWL_CTX=128000 ...] [--against pi oppi ...] [--window pi=128000 ...]
-                     [--rounds 3] [--model NAME --effort LEVEL] [--tasks FILE] [--awl-repo DIR] [--lab DIR]
+                     [--rounds 3] [--tasks FILE] [--awl-repo DIR] [--lab DIR]
 
 BINARY is a clean build of COMMIT; its --version must say so. Its source file is written beside it (README.md, "Paired
 experiments"). The experiment goes to scorecard/filled/NAME.json, and nothing that exists is overwritten or run.
@@ -57,8 +57,6 @@ def main(argv=None):
     p.add_argument("--against", nargs="+", default=["pi"], choices=ab.AGENTS)
     p.add_argument("--window", nargs="+", default=[], help="HARNESS=TOKENS: the window it is told, by default the served one")
     p.add_argument("--rounds", type=int, default=3)
-    p.add_argument("--model", default="muse-glimmer-1.5", help="the served name")
-    p.add_argument("--effort", default="xhigh", help="the reasoning effort the proxy sets")
     p.add_argument("--awl-repo", type=Path, default=Path.home() / "Dev/awl", help="repository that holds COMMIT")
     p.add_argument("--tasks", type=Path, default=ROOT / "tasks/wide20.txt")
     p.add_argument("--lab", type=Path, default=ROOT, help="harness-lab checkout with jobs/ and cache/")
@@ -75,7 +73,7 @@ def main(argv=None):
             raise ab.Refused(f"--window for {', '.join(sorted(extra))}, which does not take part")
         awl = dict(label="awl", binary=str(binary), sha256=ab.sha256(binary), env=settings(o.env))
         tasks = read_list(o.tasks)
-        exp = dict(name=o.name, model=o.model, effort=o.effort, first_job=o.first_job, rules=rules(tasks, o.rounds, o.against), tasks=tasks * o.rounds,
+        exp = dict(name=o.name, model="muse-glimmer-1.5", effort="xhigh", first_job=o.first_job, rules=rules(tasks, o.rounds, o.against), tasks=tasks * o.rounds,
                    arms=[awl, *(dict(label=a, agent=a, env={"WINDOW": windows[a]} if a in windows else {}) for a in o.against)])
         file = o.lab.resolve() / "scorecard/filled" / f"{o.name}.json"
         file.parent.mkdir(parents=True, exist_ok=True)

@@ -188,27 +188,9 @@ Everything lies in `jobs/`, which git ignores, and nothing is deleted:
 
 The pages are for learning how a harness works. Rule 7 of [PROTOCOL.md](PROTOCOL.md) holds: nothing from a task's tests or solution goes into awl or a prompt.
 
-### The same on Qwen4
+### A public reference for Pi on Glimmer
 
-A second set, on the model of a public column. Serve the recipe in [01-serve-qwen4.md](prompts/01-serve-qwen4.md), then:
-
-```bash
-scripts/proxy-up.sh high > local.env && scripts/record-up.sh > cache/recorded.env
-python3 scripts/versus.py rematch-qwen4 /path/awl COMMIT --first-job 700 --model qwen4-35b-a3b --effort high --env AWL_MAX_TOKENS=262144
-python3 scripts/board.py --anchor scorecard/filled/rematch-qwen4.json
-```
-
-`AWL_MAX_TOKENS` is needed because this server cuts a reply at 32,768 tokens when the request names no limit, and Pi names one. The server reports no cached tokens, so the cost here counts all input as uncached and does not compare with the board. `--anchor` shows the public results for these tasks. Pi's public score minus its local one is what the smaller model and the local setup cost together. Added to awl's local score, that gives a range for awl on the public board. It is an estimate and not a score.
-
-A second public reference is the [local model board](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), read on December 23. It runs Pi on Terminal-Bench 2.1 with one attempt at each of 88 tasks:
-
-| Model | Score % | 95% interval |
-| --- | ---: | --- |
-| Glimmer UD-Q4_K_XL | 73.9 | 64.5 to 83.2 |
-| Qwen4 FP8 | 68.2 | 58.3 to 78.1 |
-| Qwen4 GSQ-RCO IQ3_S, the weights of our recipe | 65.9 | 55.8 to 76.0 |
-
-So the smaller Qwen4 costs about 2 points there, well inside the noise. The table gives no results per task, so it is a reference for the whole benchmark and not for our 20 tasks. Its setup is another one too: Pi 1.10.0, 2.5 times the time limits, a 262,144-token window, default effort, four trials at once and llama.cpp.
+The [local model board](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), read on December 23, has Pi on Glimmer UD-Q4_K_XL at 73.9% of Terminal-Bench 2.1 (95% interval 64.5 to 83.2), NVFP4 at 75.0% and Q8_0 at 80.7%. Each is one attempt at each of 88 tasks. It gives no results per task, so this is a reference for the whole benchmark and not for wide20. Its setup differs from ours: Pi 1.10.0, 2.5 times the time limits, a 262,144-token window, default effort and four trials at once.
 
 ## Targets from the public board, no inference
 

@@ -42,11 +42,11 @@ MIN_PAIRS, MIN_TASKS = 6, 5  # the least evidence decide() accepts a change on
 COVERED = 0.9  # the share of planned pairs a comparison with rules needs for a verdict
 HARBOR, DATASET = "0.24.0", "d49e28f1e4ddd13d289e85a5f312a66750951932"  # as in PROTOCOL.md and light.sh
 # Other harnesses: the pinned version, Harbor's arguments, and the files that make up the adapter. WINDOW is the arm's
-# setting of that name, by default the served window. EFFORT is the experiment's; goose calls xhigh "max". Harbor's own pi gets neither window nor reply limit (pi_agent.py).
-PI = ["--effort", "EFFORT", "--ak", "version=1.2.0", "--ak", "model_api=openai-completions", "--ak", "context_window=WINDOW", "--ak", "max_tokens=WINDOW"]
+# setting of that name, by default the served window. Harbor's own pi gets neither window nor reply limit (pi_agent.py).
+PI = ["--effort", "xhigh", "--ak", "version=1.2.0", "--ak", "model_api=openai-completions", "--ak", "context_window=WINDOW", "--ak", "max_tokens=WINDOW"]
 AGENTS = {"pi": ("Pi 1.2.0", ["-a", "pi_agent:Pi", *PI], ["pi_agent.py"]),
           "oppi": ("Oppi 69332e8 on Pi 1.2.0", ["-a", "oppi_agent:Oppi", *PI], ["oppi_agent.py", "pi_agent.py"]),
-          "goose": ("goose v1.63.0", ["-a", "goose", "--effort", "EFFORT", "--ak", "version=v1.63.0", "--ak", "context_limit=WINDOW"], [])}
+          "goose": ("goose v1.63.0", ["-a", "goose", "--effort", "max", "--ak", "version=v1.63.0", "--ak", "context_limit=WINDOW"], [])}
 HERE = Path(__file__).resolve().parent
 LOOK = 0.5  # seconds between two looks at the running trial's folder
 MAX_GAPS = 3  # consecutive infrastructure gaps before `run` stops instead of using up the schedule
@@ -431,8 +431,7 @@ def launch(t, lab, repo, lock):
         env = {k: v for k, v in env.items() if not k.startswith("AWL_")}
         env["PYTHONPATH"] = str(HERE)
         window = t["env"].get("WINDOW") or os.environ["HLAB_CTX"]
-        effort = "max" if (t["agent"], t["effort"]) == ("goose", "xhigh") else t["effort"]
-        agent = ["-m", "openai/" + t["model"], *(x.replace("WINDOW", window).replace("EFFORT", effort) for x in AGENTS[t["agent"]][1])]
+        agent = ["-m", "openai/" + t["model"], *(x.replace("WINDOW", window) for x in AGENTS[t["agent"]][1])]
     cmd = ["harbor", "run", "--yes", "--job-name", t["job"], "--jobs-dir", str(lab / "jobs"),
            "-p", str(lab / "cache/terminal-bench-2-1/tasks"), "-n", "1", "-k", "1", "-r", "2", "-e", "docker",
            "--cpus", "ignore", "--extra-docker-compose", str(lab / "cache/gateway-net.yaml"),

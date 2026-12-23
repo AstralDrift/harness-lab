@@ -4,7 +4,7 @@
 #   scripts/record-up.sh [LAB] > recorded.env     LAB: the harness-lab checkout whose jobs/ the proxy writes to (default: this one)
 #   scripts/record-up.sh --down
 #
-# It prints LAB/local.env with the relay's address in place of the proxy's. Run it again after proxy-up.sh switched the model.
+# It prints LAB/local.env with the relay's address in place of the proxy's. Run it again after proxy-up.sh started another proxy.
 # The proxy itself is not touched. Bodies go to LAB/jobs/bodies/JOB.jsonl, which git ignores.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
