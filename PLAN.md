@@ -50,6 +50,8 @@ Rule for the next lever: name the share of cost it goes for before building it, 
 
 The DeepSWE sample (README.md, "DeepSWE sample") has run end to end with a stand-in for the model. Still open: any run on Glimmer, and Pi, Oppi or goose on it. They install inside the container before the network closes, which was not tried.
 
+The public local model board's setup (README.md, "Against the public local model board") has run end to end only with stand-ins for Harbor, Docker, awl and the model. Still open: Pi 1.10.0 and awl's adapter in a real container under it, the second try after a real failure of the proxy or the engine, the engine's real arguments in the rules, and whether Pi 1.10.0's defaults are the ones that `scripts/versus.py` lists. README.md, "Before the first run", has the commands.
+
 ## Open, for the awl repository
 
 - `arena/tb.sh` takes the window from the gateway's `/v1/models`. On Glimmer that is 1,048,576, the trained window. The engine loaded 524,288. `scripts/proxy-up.sh` reads the engine log instead.

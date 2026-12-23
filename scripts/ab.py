@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Paired A/B experiment on two awl binaries (or two settings of one), one trial at a time.
+"""Paired A/B experiment on two awl binaries (or two settings of one), one trial at a time. An arm may also be another
+harness ("agent": "pi", "oppi" or "goose"), and then there may be more than two.
 
   scripts/ab.py check  EXPERIMENT.json   validate, no inference
-  scripts/ab.py run    EXPERIMENT.json   run what is missing; safe to repeat after an interruption
+  scripts/ab.py run    EXPERIMENT.json [--round N]   run what is missing; safe to repeat after an interruption
   scripts/ab.py report EXPERIMENT.json   paired report, also while the run is going
   scripts/ab.py report --rows ROWS.json [ROWS.json ...] --ref LABEL    old cycle scripts' rows
   scripts/ab.py report --jobs LABEL=JOB [LABEL=JOB ...] --ref LABEL    jobs with many tasks each
@@ -11,8 +12,11 @@ README.md, "Paired experiments", has the file format. State: scorecard/filled/ab
 
 Trial status: scored (a verdict), timeout (Harbor's agent timeout; a pass only if the verifier still
 passed, as in score.py), infra (no verdict, a non-200 or missing proxy call, wrong effort, a pass without a trajectory; left out),
-pending (no trial result yet). An infra trial keeps its job number and is never rerun. With --jobs a
-non-200 call is a note, not a gap, as in score.py: those harnesses may have retried it.
+pending (no trial result yet). An infra trial keeps its job number and is never rerun, except in an experiment with rules, where a
+trial that the model server or the machine (a full disk too) spoiled is run once more as JOB-again (ended_by_server(), again()). An attempt during which
+this script was stopped uses up no try: the next is JOB-again, then JOB-again-2 and so on, and all of them are reported. With --jobs a
+non-200 call is a note, not a gap, as in score.py: those harnesses may have retried it. The same holds for every arm,
+awl's too, of an experiment with another harness in it.
 """
 import argparse
 import ast
@@ -22,22 +26,45 @@ import hashlib
 import json
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
 import sys
 import threading
+import time
+import urllib.error
 import urllib.request
+from functools import lru_cache
 from pathlib import Path
 
+import board_setup
 from score import _ts, paired_bootstrap, read_list, verifier_never_ran
 
 COUNTS = ("calls", "tokens", "seconds", "prompt", "cached")
-IDENTITY = ("arm", "task", "sha256", "env", "model", "effort", "adapter_sha256", "patch_sha256")
+IDENTITY = ("arm", "task", "sha256", "env", "model", "effort", "adapter_sha256", "patch_sha256", "rules_sha256")
 SCORED = ("scored", "timeout")
+PURPOSES = {"causes": "For finding causes, not a score. The tasks were picked by hand, so nothing here says which harness is better.",
+            "shakedown": "A shakedown, not a score. awl was developed with these tasks, so its results here say little about new ones."}
+BUSY_LOAD, BUSY_MEMORY = 16, 2  # a machine is busy above this 1-minute load (half of its 32 CPUs) or below this much free memory in GB
+BUSY = f"a 1-minute load above {BUSY_LOAD} at the start, at the end or on average (the machine has 32 CPUs, and the trial's own work counts), or less than {BUSY_MEMORY} GB of memory available at any time"
 MIN_PAIRS, MIN_TASKS = 6, 5  # the least evidence decide() accepts a change on
+COVERED = 0.9  # the share of planned pairs a comparison with rules needs for a verdict
 HARBOR, DATASET = "0.24.0", "d49e28f1e4ddd13d289e85a5f312a66750951932"  # as in PROTOCOL.md and light.sh
+# Other harnesses: the pinned version, Harbor's arguments, and the files that make up the adapter. WINDOW is the arm's
+# setting of that name, by default the served window. Harbor's own pi gets neither window nor reply limit (pi_agent.py).
+PI = ["--effort", "xhigh", "--ak", "version=1.2.0", "--ak", "model_api=openai-completions", "--ak", "context_window=WINDOW", "--ak", "max_tokens=WINDOW"]
+AGENTS = {"pi": ("Pi 1.2.0", ["-a", "pi_agent:Pi", *PI], ["pi_agent.py"]),
+          "oppi": ("Oppi 69332e8 on Pi 1.2.0", ["-a", "oppi_agent:Oppi", *PI], ["oppi_agent.py", "pi_agent.py"]),
+          "goose": ("goose v1.63.0", ["-a", "goose", "--effort", "max", "--ak", "version=v1.63.0", "--ak", "context_limit=WINDOW"], []),
+          "pi-board": ("Pi 1.10.0", ["-a", "pi_agent:BoardPi", "--ak", "version=1.10.0", "--ak", "model_api=openai-completions", "--ak", "context_window=WINDOW",
+                                     "--ak", f"max_tokens={board_setup.REPLY}"], ["pi_agent.py", "board_setup.py"])}  # for board_setup.NAME alone
+HERE = Path(__file__).resolve().parent
 LOOK = 0.5  # seconds between two looks at the running trial's folder
+TRIES = 2  # for every harness, when the model server or the machine spoils an attempt
+ENGINE_WAIT, ENGINE_ASK = 600, 10  # seconds to wait for a model server that does not answer, and between two questions
+STOPPED = "this script was stopped during the attempt, which uses up no try"
+ROOM, FULL = 10, 2  # GB free on the disks of jobs/ and of Docker: a try starts with at least ROOM, and a failure with less than FULL is the disk's
 MAX_GAPS = 3  # consecutive infrastructure gaps before `run` stops instead of using up the schedule
 
 
@@ -60,36 +87,86 @@ def source(arm):
 def load(path, lab):
     exp = json.loads(Path(path).read_text())
     want = {"name": str, "model": str, "effort": str, "first_job": int, "tasks": list, "arms": list}
-    if set(exp) != set(want) or any(type(exp[k]) is not t for k, t in want.items()):
+    if set(exp) - {"rules", "setup", "purpose", "earlier"} != set(want) or any(type(exp[k]) is not t for k, t in want.items()):
         raise Refused("experiment needs exactly these fields: " + ", ".join(f"{k} ({t.__name__})" for k, t in want.items()))
     if not re.fullmatch(r"[A-Za-z0-9_-]+", exp["name"]):
         raise Refused("name may hold letters, digits, _ and -")
-    if not exp["tasks"] or len(exp["arms"]) != 2:
-        raise Refused("needs at least one task and exactly two arms")
+    if "setup" in exp and (exp["setup"], exp["effort"]) != (board_setup.NAME, board_setup.EFFORT):
+        raise Refused(f"the only setup is {board_setup.NAME}, at the effort {board_setup.EFFORT}")
+    if not exp["tasks"] or len(exp["arms"]) < (1 if "setup" in exp else 2):
+        raise Refused("needs at least one task and two arms")
+    if exp.get("purpose", "causes") not in PURPOSES:
+        raise Refused(f"a purpose is {' or '.join(PURPOSES)}, and without one the run gives a score")
+    if not isinstance(exp.get("earlier", {}), dict):
+        raise Refused("earlier gives the number of awl's earlier trials for each task")
+    if any((x.get("agent") == "pi-board") != ("setup" in exp) for x in exp["arms"] if "agent" in x):
+        raise Refused(f"pi-board belongs to the setup {board_setup.NAME}, and is the only other harness there")
+    if "rules" in exp:
+        n = exp["rules"].get("rounds") if isinstance(exp["rules"], dict) and set(exp["rules"]) == {"rounds", "text"} else 0
+        if type(n) is not int or n < 1 or len(exp["tasks"]) % n or exp["tasks"] != exp["tasks"][:len(exp["tasks"]) // n] * n or len(set(exp["tasks"])) * n != len(exp["tasks"]):
+            raise Refused("rules are rounds and text, and tasks is one list of different tasks, repeated once per round")
+    if len(exp["arms"]) > 2 and not mixed(exp["arms"]):
+        raise Refused("awl against awl takes exactly two arms")
     for arm in exp["arms"]:
+        if "agent" in arm:
+            if arm["agent"] not in AGENTS or not {"label", "agent"} <= set(arm) <= {"label", "agent", "env"}:
+                raise Refused(f"another harness has label, agent ({', '.join(AGENTS)}) and optionally env")
+            arm.setdefault("env", {})
+            if "setup" in exp and arm["env"]:
+                raise Refused(f"arm {arm['label']}: the setup {board_setup.NAME} takes no settings, each harness keeps its shipped defaults")
+            if set(arm["env"]) - {"WINDOW"} or not re.fullmatch(r"[1-9]\d*", arm["env"].get("WINDOW", "1")):
+                raise Refused(f"arm {arm['label']}: the only setting is WINDOW, the tokens the harness is told it has")
+            continue
         if not {"label", "binary", "sha256"} <= set(arm) <= {"label", "binary", "sha256", "env"}:
             raise Refused("an arm has label, binary, sha256 and optionally env")
         arm["binary"] = str(lab / Path(arm["binary"]).expanduser())
         arm.setdefault("env", {})
+        if "setup" in exp and arm["env"]:
+            raise Refused(f"arm {arm['label']}: the setup {board_setup.NAME} takes no settings, each harness keeps its shipped defaults")
         if not all(isinstance(v, str) for v in arm["env"].values()):
             raise Refused(f"arm {arm['label']}: env values must be strings")
-    if exp["arms"][0]["label"] == exp["arms"][1]["label"]:
-        raise Refused("the two arms need different labels")
+    if len({arm["label"] for arm in exp["arms"]}) != len(exp["arms"]):
+        raise Refused("the arms need different labels")
     return exp
 
 
+def mixed(arms):
+    """Whether another harness than awl takes part."""
+    return any("agent" in x for x in arms)
+
+
+def rules_hash(exp):
+    """What was fixed before the first trial: the whole experiment file but for the place of the binaries."""
+    fixed = {**exp, "arms": [{k: v for k, v in a.items() if k != "binary"} for a in exp["arms"]]}
+    return hashlib.sha256(json.dumps(fixed, sort_keys=True).encode()).hexdigest()
+
+
+def adapter_of(t, repo):
+    """What Harbor runs this trial through, as one hash."""
+    if "agent" not in t:
+        own = sha256(repo / "arena/harbor/awl_agent.py")
+        return hashlib.sha256(own.encode() + b"".join((HERE / f).read_bytes() for f in ("awl_board.py", "board_setup.py"))).hexdigest() if "setup" in t else own
+    files = b"".join((HERE / f).read_bytes() for f in AGENTS[t["agent"]][2])
+    return hashlib.sha256(json.dumps(AGENTS[t["agent"]][1]).encode() + files).hexdigest()
+
+
 def plan(exp, adapter_sha):
-    """Every trial in order. The first arm leads the first pair; the lead alternates within each task's repeats."""
+    """Every trial in order. The first arm leads the first pair; the lead alternates within each task's repeats.
+    With more arms the lead moves on by one."""
     trials, order, seen = [], list(dict.fromkeys(exp["tasks"])), {}
-    patches = {a["label"]: sha256(source(a)) if source(a).is_file() else None for a in exp["arms"]}
+    patches = {a["label"]: sha256(source(a)) if "agent" not in a and source(a).is_file() else None for a in exp["arms"]}
+    n, setup = len(exp["arms"]), {k: exp[k] for k in ("setup",) if k in exp}
     for i, task in enumerate(exp["tasks"]):
-        flip = (order.index(task) + seen.get(task, 0)) % 2
+        lead = (order.index(task) + seen.get(task, 0)) % n
         seen[task] = seen.get(task, 0) + 1
-        for j, arm in enumerate(exp["arms"][::-1] if flip else exp["arms"]):
+        for j, arm in enumerate(exp["arms"][lead:] + exp["arms"][:lead]):
             slug = re.sub(r"[^A-Za-z0-9_-]+", "-", arm["label"])
-            trials.append(dict(job=f"awl-verify-{exp['first_job'] + 2 * i + j}-{slug}", pair=i, arm=arm["label"],
-                               task=task, sha256=arm["sha256"], binary=arm["binary"], env=arm["env"],
-                               model=exp["model"], effort=exp["effort"], adapter_sha256=adapter_sha, patch_sha256=patches[arm["label"]]))
+            trials.append(dict(job=f"awl-verify-{exp['first_job'] + n * i + j}-{slug}", pair=i, arm=arm["label"],
+                               task=task, env=arm["env"], model=exp["model"], effort=exp["effort"], patch_sha256=patches[arm["label"]],
+                               **(dict(agent=arm["agent"], sha256=AGENTS[arm["agent"]][0], adapter_sha256=adapter_of(arm, None)) if "agent" in arm
+                                  else dict(sha256=arm["sha256"], binary=arm["binary"], adapter_sha256=adapter_sha)), **setup,
+                               **(dict(mixed=True) if mixed(exp["arms"]) else {}),
+                               **(dict(rules_sha256=rules_hash(exp)) if "rules" in exp else {})))
     return trials
 
 
@@ -134,6 +211,70 @@ def reach(model):
         return f"model endpoint not reachable ({type(e).__name__})"
 
 
+def answers(model):
+    """None when the model server itself answers, else the problem. The proxy knows the answer to /v1/models without it, so this asks
+    for one token. Only for a run that holds the model slot."""
+    body = json.dumps(dict(model=model, messages=[dict(role="user", content="ok")], max_tokens=1)).encode()
+    try:
+        ask = urllib.request.Request(os.environ["HLAB_PROXY"] + "/run/ab-check/v1/chat/completions", body, {"Content-Type": "application/json", "Authorization": "Bearer local"})
+        with urllib.request.urlopen(ask, timeout=60) as r:
+            return None if json.load(r).get("choices") else "the model server's answer holds no reply"
+    except urllib.error.HTTPError as e:
+        return f"the model server does not answer (status {e.code})"
+    except Exception as e:  # as in reach()
+        return f"the model server does not answer ({type(e).__name__})"
+
+
+def wait_for_engine(model, job):
+    """No attempt is started, and so none is lost, while the model server is away."""
+    end, told = time.monotonic() + ENGINE_WAIT, False
+    while problem := answers(model):
+        if time.monotonic() >= end:
+            raise Refused(f"{problem}, and did not for {ENGINE_WAIT / 60:.0f} minutes. {job} was not started and has lost no try; run again to go on")
+        if not told:
+            print(f"waiting for the model server before {job}: {problem}", flush=True)
+        told = True
+        time.sleep(ENGINE_ASK)
+
+
+@lru_cache(maxsize=1)
+def disks(lab):
+    """The folders whose disks a trial fills: jobs/, and where Docker keeps images and containers."""
+    try:
+        root = subprocess.run(["docker", "info", "--format", "{{.DockerRootDir}}"], capture_output=True, text=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        root = ""
+    return [lab / "jobs", *([Path(root)] if root else [])]
+
+
+def free(lab):
+    """GB free on the fuller of these disks. One that cannot be looked at, as when Docker runs in a machine of its own, is not counted."""
+    out = []
+    for folder in disks(lab):
+        with contextlib.suppress(OSError):
+            out.append(shutil.disk_usage(folder).free / 1e9)
+    return min(out, default=math.inf)
+
+
+def no_room(lab):
+    """Why no try may start now, or None."""
+    left = free(lab)
+    return f"only {left:.0f} GB free on the disk of jobs/ or of Docker, and a try needs {ROOM}" if left < ROOM else None
+
+
+def task_folder(row, lab, task):
+    return board_setup.folder(lab, task) if "setup" in row else lab / "cache/terminal-bench-2-1/tasks" / task
+
+
+def recording():
+    """Whether HLAB_PROXY is the relay that keeps every request and reply (scripts/record.py)."""
+    try:
+        with urllib.request.urlopen(os.environ["HLAB_PROXY"] + "/recording", timeout=10) as r:
+            return json.load(r) == {"recording": True}
+    except (OSError, ValueError):
+        return False
+
+
 def unpinned(lab):
     """How Harbor and the dataset differ from the pinned ones."""
     out, data = [], lab / "cache/terminal-bench-2-1"
@@ -170,6 +311,70 @@ def adapter_problem(adapter):
     return None
 
 
+def numbers(exp):
+    return range(exp["first_job"], exp["first_job"] + len(exp["tasks"]) * len(exp["arms"]))
+
+
+def owner(exp):
+    """Who an experiment is, wherever its file lies. Without rules its file may still grow, so there the name has to do."""
+    return dict(experiment=exp["name"], rules_sha256=rules_hash(exp) if "rules" in exp else None)
+
+
+def claimed(exp, lab):
+    """{number: the experiment that has it}, for those of this experiment's job numbers that belong to another. The first to claim a
+    number has it. An experiment that began before there were claims has the numbers of its trials and of its file in scorecard/filled."""
+    mine, wanted, out = owner(exp), numbers(exp), {}
+    for n in wanted:
+        with contextlib.suppress(FileNotFoundError):
+            has = json.loads((lab / "jobs/claims" / str(n)).read_text())
+            if has != mine:
+                out[n] = has["experiment"] + (" (another file of the same name)" if has["experiment"] == exp["name"] else "")
+    filled = lab / "scorecard/filled"
+    if (filled / f"ab-{exp['name']}.json").exists():
+        return out
+    for file in filled.glob("ab-*.json"):
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+            theirs = {int(m[1]) for r in json.loads(file.read_text()) if (m := re.match(r"awl-verify-(\d+)", r["job"]))}
+            name = file.stem.removeprefix("ab-")
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                theirs |= set(numbers(json.loads((filled / f"{name}.json").read_text()))) if theirs else set()
+            out.update({n: name for n in theirs & set(wanted) if n not in out and not (lab / "jobs/claims" / str(n)).exists()})
+    return out
+
+
+def taken(exp, lab):
+    """Why this experiment cannot have its job numbers, or None."""
+    if not (got := claimed(exp, lab)):
+        return None
+    by = {who: sorted(n for n in got if got[n] == who) for who in got.values()}
+    return "; ".join(f"job number{'s' * (len(ns) > 1)} {ns[0]}{f' to {ns[-1]}' if len(ns) > 1 else ''} belong{'s' * (len(ns) == 1)} to the experiment {who}" for who, ns in by.items()) \
+        + ". Take other numbers (first_job), or free them in jobs/claims if that experiment will never run (README.md, Paired experiments)"
+
+
+def claim(exp, lab):
+    """Take this experiment's job numbers, all or none: one file for each, which only one can create."""
+    folder, made = lab / "jobs/claims", []
+    folder.mkdir(parents=True, exist_ok=True)
+    whole = folder / f".{os.getpid()}"  # linked into place, so a claim is there with its owner's name or not at all
+    whole.write_text(json.dumps(owner(exp)) + "\n")
+    try:
+        if why := taken(exp, lab):
+            raise Refused(why)
+        for n in numbers(exp):
+            try:
+                os.link(whole, folder / str(n))
+                made.append(folder / str(n))
+            except FileExistsError:  # ours from before, or somebody was faster
+                if n in claimed(exp, lab):
+                    raise Refused(taken(exp, lab)) from None
+    except BaseException:
+        for path in made:
+            path.unlink()
+        raise
+    finally:
+        whole.unlink()
+
+
 def check(exp, trials, state, lab, adapter):
     bad = []
     for k, want in (("HLAB_PROXY", None), ("HLAB_MODEL", exp["model"]), ("HLAB_EFFORT", exp["effort"])):
@@ -179,12 +384,26 @@ def check(exp, trials, state, lab, adapter):
             bad.append(f"{k} differs from the experiment's {want}")
     if os.environ.get("HLAB_PROXY") and (problem := reach(exp["model"])):
         bad.append(problem)
+    elif "rules" in exp and os.environ.get("HLAB_PROXY") and not recording():
+        bad.append("requests and replies would not be kept: take HLAB_PROXY from scripts/record-up.sh")
     bad += unpinned(lab)
+    if problem := no_room(lab):
+        bad.append(problem)
+    if "setup" in exp:
+        bad += board_setup.unpinned(exp["tasks"])
+        if os.environ.get("HLAB_CTX") != str(board_setup.WINDOW):
+            bad.append(f"HLAB_CTX is not the setup's {board_setup.WINDOW} (README.md, Against the public local model board)")
     if why := adapter_problem(adapter):
         bad.append(why)
     if not (lab / "cache/gateway-net.yaml").is_file():
         bad.append("cache/gateway-net.yaml is missing (scripts/proxy-up.sh)")
+    if mixed(exp["arms"]) and not re.fullmatch(r"[1-9]\d*", os.environ.get("HLAB_CTX", "")):
+        bad.append("HLAB_CTX is not set (export local.env first)")
     for arm in exp["arms"]:
+        if arm.get("agent") == "oppi" and not (HERE.parent / "cache/oppi.ts").is_file():
+            bad.append("cache/oppi.ts is missing beside these scripts (scripts/light.sh oppi TAG fetches it)")
+        if "agent" in arm:
+            continue
         path = Path(arm["binary"])
         if not path.is_file():
             bad.append(f"{arm['label']}: no binary at {path}")
@@ -202,8 +421,10 @@ def check(exp, trials, state, lab, adapter):
             if why := env_problem(k, v, adapter, data):
                 bad.append(f"{arm['label']}: {k} unsupported: {why}")
     for task in dict.fromkeys(exp["tasks"]):
-        if not (lab / "cache/terminal-bench-2-1/tasks" / task / "task.toml").is_file():
+        if not (task_folder(exp, lab, task) / "task.toml").is_file():
             bad.append(f"no task {task}")
+    if why := taken(exp, lab):
+        bad.append(why)
     planned = {t["job"]: t for t in trials}
     for job, row in state.items():
         if job not in planned:
@@ -239,21 +460,62 @@ def blank(status="pending", reason=None):
     return dict(status=status, reason=reason, passed=None, failed_tests=[], **dict.fromkeys(COUNTS, 0))
 
 
-def measure(result, logged, effort=None, strict=True):
-    """One finished trial. Its calls are those that started between its agent's start and the trial's end:
+class Spoiled(ValueError):
+    """The model server or the machine ended this trial, or kept it from being judged. It says nothing about the harness."""
+
+
+def server_failed(status):
+    """Whether this status is the server's or the machine's doing. The other 4xx answer a request that was wrong."""
+    return not status or status >= 500 or status in (408, 429)
+
+
+HEAD = re.compile(r'\{"t0": ([\d.]+), "path": "[^"]*", "status": (\d+), "first_s": [^,]+, "end_s": [\d.]+, "cut": (true|false), "error": (null|"\w+")(?:, "by": (null|"\w+"))?')
+
+
+def relayed(jobs, job):
+    """(start, status, broken) of every request the relay saw. It also sees those that found no proxy. Broken: the server ended the reply
+    early. Records from before `by` do not say who closed a connection, so there only the kind that is always the server's counts."""
+    path, out = jobs / "bodies" / f"{job}.jsonl", []
+    if path.is_file():
+        with open(path) as f:
+            for text in f:
+                if m := HEAD.match(text):
+                    out.append((float(m[1]), int(m[2]), m[5] == '"server"' if m[5] else m[4] == '"IncompleteRead"'))
+    return out
+
+
+def ended_by_server(calls, faults, start, stopped, timed_out):
+    """Why this trial says nothing about its harness, or None. The task's verdict is not looked at, and neither is the harness's exit
+    code. A failed call that the harness got over does not count, and neither does one that it caused."""
+    seen = sorted(faults + [(c["t0"], c["status"], False) for c in calls if not faults])
+    seen = [x for x in seen if start <= x[0] <= stopped]
+    if not seen:
+        return "the harness sent no request"
+    _, status, broken = seen[-1]
+    if server_failed(status) or broken and not timed_out:
+        return f"the model server failed the last request (status {status}{', reply broken off' if broken else ''}), {sum(server_failed(s) for _, s, _ in seen)} of {len(seen)} in all"
+    return None
+
+
+def measure(result, logged, effort=None, strict=True, retried=False, faults=None):
+    """One finished trial. `retried`: a call that failed is a note, since the harness may have repeated it. Its calls are those that started between its agent's start and the trial's end:
     that includes requests an agent still made after its timeout, and leaves out attempts Harbor retried."""
     out = blank()
     try:
-        data = json.loads(result.read_text())
+        try:
+            data = json.loads(result.read_text())
+        except ValueError:
+            raise Spoiled("unreadable result.json") from None
         exc = (data.get("exception_info") or {}).get("exception_type")
         reward = ((data.get("verifier_result") or {}).get("rewards") or {}).get("reward")
         out.update(trial_task=data["task_name"].split("/")[-1], exception=exc,
                    version=(data.get("agent_info") or {}).get("version"), failed_tests=failed_tests(result.parent))
         ran = data.get("agent_execution") or {}
         if not ran.get("started_at"):
-            raise ValueError(f"the agent never started ({exc or 'no exception'})")
+            raise Spoiled(f"the agent never started ({exc or 'no exception'})")
         start, end = _ts(ran["started_at"]), _ts(data["finished_at"])
         stopped = _ts(ran["finished_at"]) if ran.get("finished_at") else end
+        out["agent_s"] = round(stopped - start)
         calls = [c for c in logged if start <= c["t0"] <= end]
         bad = [c["status"] for c in calls if c["status"] != 200]
         out.update(calls=len(calls), tokens=sum(c["completion_tokens"] or 0 for c in calls),
@@ -263,23 +525,27 @@ def measure(result, logged, effort=None, strict=True):
                    failed_calls=len(bad), late_calls=sum(c["t0"] > stopped for c in calls),
                    estimated_calls=sum(bool(c.get("completion_estimated") or c.get("prompt_estimated")
                                             or c["cached_tokens"] is None) for c in calls))
-        if len(bad) == len(calls):
+        if faults is not None:  # one rule for every harness, whatever its exit code: did the model server end the run?
+            if why := ended_by_server(calls, faults, start, stopped, exc == "AgentTimeoutError"):
+                raise Spoiled(why)
+        elif len(bad) == len(calls):
             raise ValueError(f"no answered proxy call of {len(calls)}")
-        if bad and strict:
+        if bad and strict and not retried:
             raise ValueError(f"proxy status {bad[0]} on {len(bad)} of {len(calls)} calls")
-        if effort and any(c["sent"].get("reasoning_effort") != effort for c in calls):
+        if effort == board_setup.EFFORT and any({"reasoning_effort", "reasoning", "temperature", "top_p", "top_k"} & set(c["sent"]) for c in calls) or \
+                effort not in (None, "", board_setup.EFFORT) and any(c["sent"].get("reasoning_effort") != effort for c in calls):
             raise ValueError("a call went out at another effort")
         if reward is None and exc != "AgentTimeoutError":
-            raise ValueError(f"no verifier result ({exc or 'no exception'})")
+            raise Spoiled(f"no verifier result ({exc or 'no exception'})")
         if reward is not None and reward < 1 and verifier_never_ran(result.parent):
-            raise ValueError("the verifier did not run")
+            raise Spoiled("the verifier did not run")
         if (reward or 0) >= 1 and not (result.parent / "agent/trajectory.json").is_file():
             if strict:
                 raise ValueError("a pass without a trajectory")  # nobody can check it for reads of the tests (PROTOCOL.md)
             out["unchecked"] = 1
         out.update(status="timeout" if exc == "AgentTimeoutError" else "scored", passed=int((reward or 0) >= 1))
     except (ValueError, KeyError, TypeError, OSError) as e:
-        out.update(status="infra", reason=str(e) or type(e).__name__)
+        out.update(status="infra", reason=str(e) or type(e).__name__, spoiled=isinstance(e, Spoiled))
     return out
 
 
@@ -291,6 +557,19 @@ def retries(jobs, job):
         return 0
 
 
+def of_job(jobs, job):
+    """How many trials the whole Harbor job is to have, 0 when it does not say."""
+    try:
+        return int(json.loads((jobs / job / "result.json").read_text()).get("n_total_trials") or 0)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return 0
+
+
+def fair(t):
+    """Whether this runner alone decides about a second try (comparisons with rules), and Harbor never does."""
+    return "setup" in t or "rules_sha256" in t
+
+
 def refresh(row, jobs):
     """The row with its outcome from its one-trial job. Disk is the source; the stored outcome only
     serves a job folder that has been removed."""
@@ -300,13 +579,18 @@ def refresh(row, jobs):
     if len(results) > 1:
         return dict(row, **blank("infra", "more than one trial in the job"))
     if not results:
-        return dict(row, **(blank("infra", "Harbor ended without a trial result") if row.get("closed") else blank()))
+        return dict(row, **(dict(blank("infra", "Harbor ended without a trial result"), spoiled=True) if row.get("closed") else blank()))
     try:
         logged = proxy_log(jobs, row["job"])
     except ValueError:
-        return dict(row, **blank("infra", "unreadable proxy log"))
-    new = dict(row, **measure(results[0], logged, row.get("effort")))
+        return dict(row, **blank("infra", "unreadable proxy log"), spoiled=True)
+    new = dict(row, **measure(results[0], logged, row.get("effort"), retried=fair(row) or row.get("mixed", False),
+                             faults=relayed(jobs, row["job"]) if fair(row) else None))
     new.update(unattributed_calls=len(logged) - new["calls"], retries=retries(jobs, row["job"]))
+    if row.get("relay_lost"):  # what failed after that is in no record
+        new.update(status="infra", reason="the relay was gone when the trial ended", passed=None, spoiled=True)
+    if "disk_full" in row and not new["passed"]:
+        new.update(status="infra", reason=f"the disk was full during the trial ({row['disk_full']} GB free)", passed=None, spoiled=True)
     if new.get("trial_task", row["task"]) != row["task"]:
         new.update(status="infra", reason=f"the job ran {new['trial_task']}")
     return new
@@ -359,12 +643,24 @@ def launch(t, lab, repo, lock):
     url = os.environ["HLAB_PROXY"] + "/run/" + t["job"]
     env = {k: v for k, v in os.environ.items() if not k.startswith("AWL_")}
     env.update({"AWL_MAX_TOKENS": "0", **t["env"]})
-    env.update(AWL_BIN=t["binary"], PYTHONPATH=str(repo), AWL_TB_URL=url, AWL_TB_MODEL=t["model"],
+    env.update(AWL_BIN=t.get("binary", ""), PYTHONPATH=str(repo), AWL_TB_URL=url, AWL_TB_MODEL=t["model"],
                AWL_REASONING=t["effort"], OPENAI_BASE_URL=url + "/v1", OPENAI_API_BASE=url + "/v1")
+    agent = ["-a", "arena.harbor.awl_agent:Awl"]
+    place = ["--cpus", "ignore", "--extra-docker-compose", str(lab / "cache/gateway-net.yaml")]
+    if "setup" in t:  # `off` sends no effort
+        place = board_setup.harbor_args(lab, t["task"], os.environ["HLAB_PROXY_IP"])
+        env.update({"AWL_MAX_TOKENS": str(board_setup.REPLY), **t["env"]}, AWL_REASONING="off", PYTHONPATH=f"{HERE}:{repo}")
+        agent = ["-a", "awl_board:Awl"]
+    if "agent" in t:
+        env = {k: v for k, v in env.items() if not k.startswith("AWL_")}
+        env["PYTHONPATH"] = str(HERE)
+        window = t["env"].get("WINDOW") or os.environ["HLAB_CTX"]
+        agent = ["-m", "openai/" + t["model"], *(x.replace("WINDOW", window) for x in AGENTS[t["agent"]][1])]
+    if "setup" in t:
+        env["HLAB_HISTORY"] = board_setup.history(t["task"])
     cmd = ["harbor", "run", "--yes", "--job-name", t["job"], "--jobs-dir", str(lab / "jobs"),
-           "-p", str(lab / "cache/terminal-bench-2-1/tasks"), "-n", "1", "-k", "1", "-r", "2", "-e", "docker",
-           "--cpus", "ignore", "--extra-docker-compose", str(lab / "cache/gateway-net.yaml"),
-           "-a", "arena.harbor.awl_agent:Awl", "-i", t["task"]]
+           "-p", str(task_folder(t, lab, t["task"]).parent), "-n", "1", "-k", "1", "-r", "0" if fair(t) else "2", "-e", "docker",
+           *place, *agent, "-i", t["task"]]
     # Harbor inherits the lock, so the slot stays taken if only this script dies.
     done = threading.Event()
     keeper = threading.Thread(target=keep_attempts, args=(lab / "jobs", t["job"], done), daemon=True)
@@ -377,7 +673,7 @@ def launch(t, lab, repo, lock):
 
 
 def read_state(path):
-    return {r["job"]: r for r in json.loads(path.read_text())} if path.exists() else {}
+    return {r.get("planned", r["job"]): r for r in json.loads(path.read_text())} if path.exists() else {}
 
 
 def save(path, state):
@@ -387,8 +683,106 @@ def save(path, state):
     os.replace(tmp, path)
 
 
-def run(exp, trials, state_path, lab, repo):
-    jobs, gaps = lab / "jobs", 0
+class Machine:
+    """The machine's load and its free disk space while a trial runs, looked at every second."""
+
+    def __init__(self, lab):
+        self.lab = lab
+
+    def __enter__(self):
+        self.loads, self.free, self.room, self.done = [], [], [], threading.Event()
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+        self.look()
+        self.thread.start()
+        return self
+
+    def look(self):
+        self.loads.append(os.getloadavg()[0])
+        self.free.append(int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) / 1e6)
+        self.room.append(free(self.lab))
+
+    def watch(self):
+        while not self.done.wait(1):
+            self.look()
+
+    def __exit__(self, *_):
+        self.done.set()
+        self.thread.join()
+        self.look()
+
+    def told(self):
+        return dict(start=round(self.loads[0], 1), end=round(self.loads[-1], 1), mean=round(mean(self.loads), 1), peak=round(max(self.loads), 1), least_free_gb=round(min(self.free), 1))
+
+
+def full(room):
+    """What a trial's row says of the disk: nothing, unless it ran full."""
+    return dict(disk_full=round(room, 1)) if room < FULL else {}
+
+
+def busy(load):
+    return max(load["start"], load["end"], load["mean"]) > BUSY_LOAD or load["least_free_gb"] < BUSY_MEMORY
+
+
+def thrown_away(row, jobs):
+    """What a discarded attempt was and what it used. Its folder and logs stay where they are."""
+    try:
+        calls = proxy_log(jobs, row["job"])
+    except ValueError:
+        calls = []
+    total = lambda k: sum(c[k] or 0 for c in calls)
+    return dict(job=row["job"], reason=STOPPED if row.get("stopped") else row["reason"], **(dict(stopped=True) if row.get("stopped") else {}), calls=len(calls), prompt=total("prompt_tokens"), cached=total("cached_tokens"), tokens=total("completion_tokens"), load=row.get("load"))
+
+
+def clear_leftovers(trials, jobs):
+    """Remove the containers of this experiment's own trials that a hard kill left running: they would go on asking the model."""
+    ids = subprocess.run(["docker", "ps", "-q"], capture_output=True, text=True).stdout.split()
+    if not ids:
+        return
+    said = subprocess.run(["docker", "inspect", *ids, "--format", '{{.Id}} {{index .Config.Labels "com.docker.compose.project"}} {{range .Mounts}}{{.Source}} {{end}}'], capture_output=True, text=True).stdout
+    ours = {str(p) for t in trials for p in [jobs / t["job"], *jobs.glob(t["job"] + "-again*")]}
+    lines = [x.split(" ") for x in said.splitlines()]
+    projects = {x[1] for x in lines if x[1] and any(str(Path(*Path(m).parts[:len(jobs.parts) + 1])) in ours for m in x[2:] if m)}
+    for one, project, *_ in lines:
+        if project in projects:
+            print(f"left by a trial that was killed, removed: container {one[:12]} of {project}", flush=True)
+            subprocess.run(["docker", "rm", "-f", one], capture_output=True)
+
+
+def attempts(row):
+    """The attempts at this trial that were thrown away, in order."""
+    return [row["first"], *row.get("more", [])] if "first" in row else []
+
+
+def again(t, row):
+    """A trial that the model server or the machine spoiled is run once more, for every harness alike, and the last one counts.
+    A gap that the harness made itself (its own effort in a request, a pass that left no trajectory) stays one."""
+    return fair(t) and row["status"] == "infra" and row.get("spoiled", False) and sum(not x.get("stopped") for x in [*attempts(row), row]) < TRIES
+
+
+def is_open(row):
+    """Whether this trial has still to run or to end."""
+    return row["status"] == "pending" or again(row, row)
+
+
+def cut_short(row, jobs):
+    """Whether an attempt that this script did not see the end of came to none: it left no result, or one that says it was cancelled."""
+    return fair(row) and row["status"] == "infra" and row.get("spoiled", False) and (
+        row.get("exception") in ("CancelledError", "KeyboardInterrupt") or not any((jobs / row["job"]).glob("*__*/result.json")))
+
+
+def next_attempt(t, row, jobs):
+    """What to launch now, given the row of the attempt before, if any."""
+    if row is None:
+        return dict(t)
+    if not row.get("closed"):  # written down, and nothing of it ever started
+        return dict(t, **{k: row[k] for k in ("job", "planned", "first", "more") if k in row})
+    first, *more = [*attempts(row), thrown_away(row, jobs)]
+    return dict(t, job=t["job"] + "-again" + (f"-{len(more) + 1}" if more else ""), planned=t["job"], first=first, **(dict(more=more) if more else {}))
+
+
+def run(exp, trials, state_path, lab, repo, only=None):
+    """`only`: the pairs to run now, by default all."""
+    jobs, gaps, before = lab / "jobs", 0, None
     adapter = repo / "arena/harbor/awl_agent.py"
     with open(jobs / "wide10.lock", "a") as lock:
         try:
@@ -396,27 +790,55 @@ def run(exp, trials, state_path, lab, repo):
         except BlockingIOError:
             raise Refused("another batch owns the model slot (jobs/wide10.lock)") from None
         state = read_state(state_path)  # under the lock, so no other run is writing it
+        claim(exp, lab)
+        if not other_harbor():
+            clear_leftovers(trials, jobs)
         for t in trials:
             job = t["job"]
+            if only is not None and t["pair"] not in only:
+                if t["pair"] < only[0] and not state.get(job, {}).get("closed"):
+                    raise Refused(f"{job} of an earlier round has not run")
+                continue
+            if t["pair"] != before and (jobs / f"stop-{exp['name']}").exists():
+                raise Refused(f"stopped between two tasks because of jobs/stop-{exp['name']}; remove that file and run again to go on")
+            before = t["pair"]
             if other_harbor():
                 raise Refused("another harbor run is using the model slot")
-            traces = (jobs / job).exists() or (jobs / "proxy" / (job + ".jsonl")).exists()
-            if job in state and (state[job].get("closed") or traces):
-                state[job] = refresh(dict(state[job], closed=True), jobs)
+            row = state.get(job)
+            if row and (row.get("closed") or (jobs / row["job"]).exists() or (jobs / "proxy" / (row["job"] + ".jsonl")).exists()):
+                seen = row.get("closed")
+                row = refresh(dict(row, closed=True, **({} if seen else full(free(lab)))), jobs)
+                if not seen and cut_short(row, jobs):
+                    row.update(stopped=True, reason=STOPPED)
+                state[job] = row
                 save(state_path, state)
-                print("have", job, state[job]["status"], flush=True)
-                continue
+                print("have", row["job"], row["status"], flush=True)
+                if not again(t, state[job]):
+                    continue
             if bad := check(exp, trials, state, lab, adapter.read_text()):
                 raise Refused("\n".join(bad))
-            if sha256(adapter) != t["adapter_sha256"]:
-                raise Refused("the awl adapter changed during the run")
-            state[job] = dict(t)
-            save(state_path, state)
-            print("start", job, t["task"], flush=True)
-            code = launch(t, lab, repo, lock)
-            row = state[job] = refresh(dict(t, closed=True, harbor_exit=code), jobs)
-            save(state_path, state)
-            print(json.dumps(row), flush=True)
+            if adapter_of(t, repo) != t["adapter_sha256"]:
+                raise Refused(f"the {t.get('agent', 'awl')} adapter changed during the run")
+            row = state.get(job)
+            while row is None or not row.get("closed") or again(t, row):
+                one = next_attempt(t, row, jobs)
+                if one["job"] != job and (problem := reach(exp["model"]) or no_room(lab)):
+                    raise Refused(f"{problem}; run again to give {job} its next try")
+                if fair(t):
+                    wait_for_engine(exp["model"], one["job"])
+                state[job] = one
+                kept = jobs / ".room"  # given up after the try, so that a full disk still takes the line that says so
+                kept.write_bytes(os.urandom(1_000_000))
+                save(state_path, state)
+                print("start", one["job"], t["task"], flush=True)
+                with Machine(lab) as machine:
+                    code = launch(one, lab, repo, lock)
+                kept.unlink(missing_ok=True)
+                if "rules_sha256" in one and not recording():
+                    one["relay_lost"] = True
+                row = state[job] = refresh(dict(one, closed=True, harbor_exit=code, load=machine.told(), **full(min(machine.room))), jobs)
+                save(state_path, state)
+                print(json.dumps(dict(row, failed_tests=len(row["failed_tests"]))), flush=True)  # their names stay in the state file
             gaps = gaps + 1 if row["status"] == "infra" else 0
             if gaps == MAX_GAPS:
                 raise Refused(f"{MAX_GAPS} infrastructure gaps in a row; fix the setup, then run again to go on")
@@ -443,6 +865,9 @@ def measured(path, lab):
     state = read_state(lab / "scorecard/filled" / f"ab-{exp['name']}.json")
     if not state:
         raise Refused("no trials yet")
+    want = rules_hash(exp) if "rules" in exp else None  # a file that lost its rules is another file too
+    if other := sorted(r["job"] for r in state.values() if r.get("rules_sha256") != want):
+        raise Refused(f"{Path(path).name} is not the file that {len(other)} trials ran under ({other[0]} first): its rules, tasks, arms or settings have changed since")
     return exp, [refresh(r, lab / "jobs") for r in state.values()]
 
 
@@ -463,7 +888,7 @@ def job_rows(specs, jobs):
         if any(a[1] > b[0] for a, b in zip(windows, windows[1:])):
             raise Refused(f"{job}: trials overlap, so calls cannot be told apart by time")
         if mine:
-            mine[0].update(unattributed_calls=len(logged) - sum(r["calls"] for r in mine), retries=retries(jobs, job))
+            mine[0].update(job_trials=of_job(jobs, job), unattributed_calls=len(logged) - sum(r["calls"] for r in mine), retries=retries(jobs, job))
         for r in sorted(mine, key=lambda r: r.get("window", [math.inf])):
             r["pair"] = f"{r['task']}#{sum(x['arm'] == r['arm'] and x['task'] == r['task'] for x in rows)}"
             rows.append(r)
@@ -496,8 +921,9 @@ def overall(score, cost, best, cheapest, weights=(0, 50, 70, 100)):
     return {w: (w * points + (100 - w) * 100 * cheapest / cost) / 100 for w in weights}
 
 
-def board(rows, tasks, price):
-    """Score and cost per arm: means over attempts, then over tasks. Overall(w) mixes them at w% score."""
+def board(rows, tasks, price, planned=None):
+    """Score and cost per arm: means over attempts, then over tasks. Overall(w) mixes them at w% score. `planned`: trials per arm, if known, as one number or by arm.
+    `finished` is false while a trial has still to run or a task has no verdict, and then a rate would be one over the lucky part."""
     arms = {}
     for r in rows:
         arms.setdefault(r["arm"], {})
@@ -507,31 +933,41 @@ def board(rows, tasks, price):
     for arm, by in arms.items():
         parts = [mean([mean([cost(r, price)[i] for r in rs]) for rs in by.values()]) if by else 0 for i in range(3)]
         got = [r for rs in by.values() for r in rs]
-        table[arm] = dict(tasks=len(by), complete=set(by) >= set(tasks), trials=len(got), parts=parts, cost=sum(parts),
+        mine = [r for r in rows if r["arm"] == arm]
+        total = max((planned.get(arm) if isinstance(planned, dict) else planned) or len(tasks), len(mine))
+        table[arm] = dict(tasks=len(by), complete=set(by) >= set(tasks), trials=len(got), planned=total,
+                          finished=set(by) >= set(tasks) and len(mine) >= total and not any(map(is_open, mine)), parts=parts, cost=sum(parts),
                           score=mean([mean([r["passed"] for r in rs]) for rs in by.values()]) if by else 0,
                           total=sum(sum(cost(r, price)) for r in got), solves=sum(r["passed"] for r in got),
-                          retries=sum(r.get("retries", 0) for r in rows if r["arm"] == arm),
-                          peak=[r["peak_prompt"] for r in got], overall=None)
-    full = [a for a in table.values() if a["complete"]]
+                          retries=sum(r.get("retries", 0) + len(attempts(r)) for r in rows if r["arm"] == arm),
+                          peak=[r["peak_prompt"] for r in got], overall=None,
+                          seconds=[sum(r.get(k) or 0 for r in got) for k in ("seconds", "agent_s")])
+    full = [a for a in table.values() if a["finished"]]
     best, cheapest = max((a["score"] for a in full), default=0), min((a["cost"] for a in full), default=0)
     for a in full:
         a["overall"] = overall(a["score"], a["cost"], best, cheapest)
     return table
 
 
-def board_text(rows, tasks, price):
-    out = [f"## Score and cost, {len(tasks)} tasks", "",
+def board_text(rows, tasks, price, scored=True, planned=None):
+    """`scored`: False for a run that is no score. It then shows what was solved and used, and no rate or overall figure."""
+    out = [f"## {'Score' if scored else 'Solves'} and cost, {len(tasks)} tasks", "",
            "Relative cost units, not dollars: 1 is 1,000 uncached input tokens, at in:cached:out = "
-           + ":".join(num(p) for p in price) + ". Score and cost per trial are means over a task's attempts, then over tasks. "
-           "Overall N = N% score, the rest cost, against the best arm here. Retries are attempts that Harbor threw away and ran again; their calls are not in the cost.", "",
-           "| Arm | Tasks | Trials | Retries | Solves | Score % | Cost/trial | Uncached in | Cached in | Output | Total cost "
-           "| Peak prompt, mean | max | Overall 0 | 50 | 70 | 100 |", "|---|" + "---:|" * 16]
-    for arm, a in board(rows, tasks, price).items():
-        overall = [f"{x:.1f}" for x in a["overall"].values()] if a["overall"] else ["incomplete"] * 4
+           + ":".join(num(p) for p in price) + ". " + ("Score and cost per trial are means over a task's attempts, then over tasks. Overall N = N% score, the rest cost, against the best arm here. " if scored
+              else "Cost per trial is the mean over a task's attempts, then over tasks. ") + "Retries are attempts that were thrown away and run again; their calls are not in the cost. Model s and Agent s are totals: time in model calls, and from the agent's start to its end.", "",
+           "| Arm | Tasks | Trials | Retries | Solves | Score % | Cost/trial | Uncached in | Cached in | Output | Total cost | Model s | Agent s "
+           "| Peak prompt, mean | max | Overall 0 | 50 | 70 | 100 |", "|---|" + "---:|" * 18]
+    drop = () if scored else (6, 16, 17, 18, 19)  # Score % and the overall columns
+    partial = []
+    for arm, a in board(rows, tasks, price, planned).items():
+        overall = [f"{x:.1f}" for x in a["overall"].values()] if a["overall"] else ["unfinished"] * 4
+        if not a["finished"]:
+            partial.append(f"- {arm}: solved {a['solves']} of {a['trials']} finished of {a['planned']} planned")
         peak = [str(round(mean(a["peak"]))), str(max(a["peak"]))] if a["peak"] else ["-", "-"]
-        out.append(f"| {arm} | {a['tasks']} | {a['trials']} | {a['retries']} | {a['solves']} | {100 * a['score']:.1f} | "
-                   + " | ".join([f"{x:.1f}" for x in (a["cost"], *a["parts"])] + [f"{a['total']:.0f}"] + peak + overall) + " |")
-    return "\n".join(out)
+        out.append(f"| {arm} | {a['tasks']} | {a['trials']} | {a['retries']} | {a['solves']} | {format(100 * a['score'], '.1f') if a['finished'] else 'unfinished'} | "
+                   + " | ".join([f"{x:.1f}" for x in (a["cost"], *a["parts"])] + [f"{x:.0f}" for x in (a["total"], *a["seconds"])] + peak + overall) + " |")
+    text = "\n".join(out[:4] + ["|".join(x for i, x in enumerate(line.split("|")) if i not in drop) for line in out[4:]])
+    return text + ("\n\nUnfinished, so without a rate. Finished means that the trial has a verdict:\n\n" + "\n".join(partial) if partial else "")
 
 
 def sign_test(wins, losses):
@@ -650,19 +1086,139 @@ def paired_text(rows, a, b, price, planned=None):
     return "\n".join(out)
 
 
-def notes(rows):
+def standing(rows, a, b, price, rounds=10000, decides=True):
+    """How far the leaderboard's overall score of b against a depends on the tasks that happen to be in the list."""
+    by_task = {}
+    for p in pair_up(rows)[1]:
+        by_task.setdefault(p[a]["task"], []).append(p)
+    out = [f"## {b} against {a}, overall", ""]
+    if len(by_task) < MIN_TASKS:
+        return "\n".join(out + [f"No interval from {len(by_task)} tasks, too few."])
+    per = [[(mean([p[x]["passed"] for p in ps]), mean([sum(cost(p[x], price)) for p in ps])) for x in (a, b)] for _, ps in sorted(by_task.items())]
+
+    def ahead(sample):
+        (sa, ca), (sb, cb) = ([mean([t[x][k] for t in sample]) for k in (0, 1)] for x in (0, 1))
+        one, two = (overall(s, c, max(sa, sb), min(ca, cb)) for s, c in ((sa, ca), (sb, cb)))
+        return {"Score": 100 * (sb - sa), **{f"Overall {w}": two[w] - one[w] for w in (70, 50)}}
+    now, rng = ahead(per), random.Random(0)
+    drawn = [ahead([rng.choice(per) for _ in per]) for _ in range(rounds)]
+    for name, x in now.items():
+        xs = sorted(d[name] for d in drawn)
+        lo, hi = xs[int(0.025 * rounds)], xs[int(0.975 * rounds) - 1]
+        out.append(f"- {name}: {b} minus {a} {x:+.1f} points, 95% interval over tasks [{lo:+.1f}, {hi:+.1f}]"
+                   + (". This decides nothing (see the rules)." if not decides else ", so neither is shown to be ahead." if lo <= 0 <= hi else f", so {b if x > 0 else a} is ahead on tasks like these."))
+    if all(len(ps) == 1 for ps in by_task.values()):
+        out.append("- Each task was tried once per arm. A second run of the same harness flips some tasks by itself, so one task proves nothing, "
+                   "and the interval is about this one run of each.")
+    return "\n".join(out)
+
+
+def ratio(per, rounds=10000):
+    """The second cost over the first, from (first, second) per task, with a 95% interval from drawing whole tasks and the share of
+    random swaps of the two harnesses, task by task, that give a ratio as far from 1. The interval alone leaves out 1 too often
+    (7 to 12% of the time for equal harnesses on 20 to 88 tasks). The swaps do so in 5%."""
+    if len(per) < MIN_TASKS:
+        return None
+    rng, at = random.Random(0), lambda s: sum(y for _, y in s) / sum(x for x, _ in s)
+    xs = sorted(at([rng.choice(per) for _ in per]) for _ in range(rounds))
+    far, swaps = abs(math.log(at(per))) - 1e-12, 0
+    for _ in range(rounds):
+        swaps += abs(math.log(at([(x, y) if rng.random() < 0.5 else (y, x) for x, y in per]))) >= far
+    return at(per), xs[int(0.025 * rounds)], xs[int(0.975 * rounds) - 1], (swaps + 1) / (rounds + 1)
+
+
+def verdict(rows, exp, a, b, price):
+    """Harness b against a by the rules fixed before the first trial. The words follow from the numbers alone."""
+    n, size = exp["rules"]["rounds"], len(exp["tasks"]) // exp["rules"]["rounds"]
+    done, planned, unit = pair_up(rows)[1], len(exp["tasks"]), lambda r: sum(cost(r, price))
+    out = [f"## {b} against {a}, by the rules fixed before the first trial", "",
+           f"| Round | Pairs | Solves {a} | Solves {b} | Cost {a} | Cost {b} |", "|---|" + "---:|" * 5]
+    for i in range(n):
+        got = [p for p in done if p[a]["pair"] // size == i]
+        out.append(f"| {i + 1} | {len(got)} of {size} | " + " | ".join([str(sum(p[x]["passed"] for p in got)) for x in (a, b)]
+                                                                     + [f"{sum(unit(p[x]) for p in got):.0f}" for x in (a, b)]) + " |")
+    tasks = {}
+    for p in done:
+        tasks.setdefault(p[a]["task"], []).append(p)
+    won, lost = (sum(p[x]["passed"] > p[y]["passed"] for p in done) for x, y in ((b, a), (a, b)))
+    ended = len(rows) == 2 * planned and not any(map(is_open, rows))
+    out.append("")
+    if not ended:
+        return "\n".join(out + [f"- **No verdict yet.** The rule is applied once, after the last round. {len(done)} of {planned} pairs are finished; {b} alone solved {won} of them, {a} alone {lost}."])
+    if len(tasks) < MIN_TASKS:
+        return "\n".join(out + [f"No verdict: only {len(tasks)} tasks have a complete pair."])
+    gap, p = bootstrap([mean([x[b]["passed"] - x[a]["passed"] for x in ps]) for _, ps in sorted(tasks.items())]), sign_test(won, lost)
+    facts = (f"{b} minus {a} {100 * gap['diff']:+.1f} points, 95% interval over whole tasks [{100 * gap['lo']:+.1f}, {100 * gap['hi']:+.1f}]; "
+             f"pairs only {b} solved {won}, only {a} {lost}, sign test p = {p:.3f}")
+    if len(done) < COVERED * planned:
+        word = f"**No verdict:** {planned - len(done)} of {planned} pairs are missing, more than the rules allow"
+    elif p < 0.05 and gap["lo"] > 0 or p < 0.05 and gap["hi"] < 0:
+        word = f"**{b if gap['diff'] > 0 else a} wins on solves**"
+    else:
+        word = "**Too close to call on solves**"
+    out.append(f"- {word}: {facts}.")
+    both = {t: got for t, ps in tasks.items() if (got := [x for x in ps if x[a]["passed"] and x[b]["passed"]])}
+    for name, group in ((f"all {len(tasks)} tasks", tasks), (f"the {sum(map(len, both.values()))} pairs both solved, on {len(both)} tasks", both)):
+        got = ratio([tuple(mean([unit(x[y]) for x in ps]) for y in (a, b)) for _, ps in sorted(group.items())])
+        if got is None:
+            out.append(f"- Cost over {name}: too few tasks for an interval.")
+            continue
+        now, lo, hi, p = got
+        say = ", too close to call" if lo <= 1 <= hi or p >= 0.05 else f", {b if now < 1 else a} is cheaper"
+        out.append(f"- Cost over {name}: {b} costs {now:.2f} times what {a} costs, 95% interval over whole tasks [{lo:.2f}, {hi:.2f}], swap test p = {p:.3f}{say}.")
+    return "\n".join(out)
+
+
+def history(exp):
+    """How often awl has been run on each of these tasks before."""
+    if "earlier" not in exp:
+        return "awl's earlier trials on these tasks were not counted."
+    n = {t: exp["earlier"].get(t, 0) for t in dict.fromkeys(exp["tasks"])}
+    used = [f"{t} {k}" for t, k in sorted(n.items(), key=lambda x: -x[1]) if k]
+    return (f"awl's earlier trials on these tasks, counted in this lab's saved jobs when the experiment was written: {sum(n.values())} on {len(used)} of {len(n)} tasks. "
+            + (", ".join(used) + ". " if used else "") + f"No saved trial on the other {len(n) - len(used)}.")
+
+
+def unseen(exp):
+    """The tasks awl had no saved trial on, and was not developed with, when the experiment was written."""
+    return [t for t in dict.fromkeys(exp["tasks"]) if not exp["earlier"].get(t) and t not in board_setup.worked_on()]
+
+
+def unseen_text(rows, exp, price):
+    """A full run's solves on the tasks that awl never saw, for every harness on the same tasks."""
+    tasks = unseen(exp)
+    if not tasks:
+        return "awl had been run on every one of these tasks before, so there is no result on tasks it never saw."
+    return f"Only the {len(tasks)} tasks awl had never been run on:\n\n" + board_text([r for r in rows if r["task"] in tasks], tasks, price, planned=sum(t in tasks for t in exp["tasks"]))
+
+
+def notes(rows, price=(0.15, 0.03, 0.5)):
     out = ["## Trials to read", ""]
     lost = [r for r in rows if r["status"] == "infra"]
     out.append(f"Infrastructure gaps, left out above: {len(lost)}")
-    out += [f"- {r['job']} {r['task']}: {r['reason']}" for r in lost]
+    out += [f"- {r['job']} {r['task']}: {r['reason']}" + (f" ({r['calls']} calls, cost {sum(cost(r, price)):.0f})" if fair(r) else "") for r in lost]
+    if owed := [r for r in rows if again(r, r)]:
+        out.append("To be run again when the run goes on: " + ", ".join(f"{r['job']} {r['task']}" for r in owed))
     waiting = [r for r in rows if r["status"] == "pending"]
     if waiting:
         out.append("No result yet: " + ", ".join(f"{r['job']} {r['task']}" for r in waiting))
-    out += ["", "Failing verifier tests:"]
+    out += ["", "Not solved, with the number of failing verifier tests. Their names stay out of every page:"]
     misses = [r for r in rows if r["status"] in SCORED and not r["passed"]]
     out += [f"- {r['arm']} {r['task']} {r['job']}{' (timeout)' if r['status'] == 'timeout' else ''}: "
-            + (", ".join(r["failed_tests"]) or "no test names recorded") for r in misses] or ["- none"]
+            + (str(len(r["failed_tests"])) if r["failed_tests"] else "not recorded") for r in misses] or ["- none"]
     out.append("")
+    if first := [dict(x, arm=r["arm"], task=r["task"]) for r in rows for x in attempts(r)]:
+        out.append("Attempts that the model server or the machine spoiled, or that were stopped with the script, thrown away and run again. Their calls are in no figure above:")
+        for arm in dict.fromkeys(x["arm"] for x in first):
+            mine = [x for x in first if x["arm"] == arm]
+            out.append(f"- {arm}: {len(mine)} attempts, {sum(x['calls'] for x in mine)} calls, cost {sum(sum(cost(x, price)) for x in mine):.0f}. " + "; ".join(f"{x['job']} {x['task']}: {x['reason']}" for x in mine))
+    if watched := [r for r in rows if fair(r) and r["status"] != "pending"]:
+        out.append(f"Busy means {BUSY}.")
+        hit = [r for r in watched if r.get("load") and busy(r["load"])]
+        out += [f"- busy: {r['arm']} {r['task']} {r['job']}, load {r['load']['start']} at the start, {r['load']['end']} at the end, {r['load']['mean']} on average, "
+                f"{r['load']['least_free_gb']} GB of memory available at the lowest" for r in hit] or ["- no trial ran on a busy machine"]
+        if unknown := [r["job"] for r in watched if not r.get("load")]:
+            out.append("- load not recorded: " + ", ".join(unknown))
     if any(r["status"] == "timeout" for r in rows):
         out.append("A timed-out trial's cost stops near the deadline, so it understates what a finish would have cost.")
     for key, text in (("failed_calls", "calls with a status other than 200"),
@@ -677,7 +1233,7 @@ def notes(rows):
     return "\n".join(out)
 
 
-def report(rows, ref=None, tasks=None, planned=None, price=(0.15, 0.03, 0.5)):
+def report(rows, ref=None, tasks=None, planned=None, price=(0.15, 0.03, 0.5), exp=None):
     """Markdown for measured rows: score and cost of every arm, then each arm paired against `ref`."""
     arms = {}
     for r in rows:
@@ -691,10 +1247,28 @@ def report(rows, ref=None, tasks=None, planned=None, price=(0.15, 0.03, 0.5)):
         ref = next(iter(arms), None)
     if ref not in arms:
         raise Refused(f"no arm {ref} in {list(arms)}")
-    out = ["Arms: " + "; ".join(f"**{a}** `{s}` env {e}" for a, v in arms.items() for s, e in v),
-           board_text(rows, tasks or sorted({r["task"] for r in rows}), price)]
-    out += [paired_text([r for r in rows if r["arm"] in (ref, x)], ref, x, price, planned) for x in arms if x != ref]
-    return "\n\n".join(out + [notes(rows)])
+    tasks = tasks or sorted({r["task"] for r in rows})
+    scored = not (exp and "purpose" in exp)
+    out = ["Arms: " + "; ".join(f"**{a}** `{s}` env {e}" for a, v in arms.items() for s, e in v)]
+    each = planned or {a: max(len(tasks), sum(r.get("job_trials", 0) for r in rows if r["arm"] == a)) for a in arms}
+    out.append(board_text(rows, tasks, price, scored, each))
+    ended = not any(map(is_open, rows)) and len(rows) >= (planned * len(exp["arms"] if exp else arms) if planned else sum(r.get("job_trials", 0) for r in rows))
+    pair = lambda x: [r for r in rows if r["arm"] in (ref, x)]
+    if exp and "rules" in exp:
+        out[1:1] = ["Rules, fixed before the first trial (" + rules_hash(exp)[:12] + "):\n\n" + "\n".join("- " + x for x in exp["rules"]["text"]),
+                    *([] if "purpose" in exp else [verdict(pair(x), exp, ref, x, price) for x in arms if x != ref])]
+        out[:0] = [f"**{PURPOSES[exp['purpose']]}**"] if "purpose" in exp else []
+        out.append(history(exp))
+        if scored and "setup" in exp and "earlier" in exp:
+            out.append(unseen_text(rows, exp, price))
+    if any(r.get("mixed") for r in rows):
+        shared = [t for t in tasks if {r["arm"] for r in rows if r["task"] == t and r["status"] in SCORED} == set(arms)]
+        if ended and shared and len(shared) < len(tasks):  # one gap must not cost the whole comparison
+            out += ["Not every arm has a verdict on every task. The same over the tasks that do:",
+                    board_text([r for r in rows if r["task"] in shared], shared, price, scored, sum(t in shared for t in exp["tasks"]) if exp else None)]
+        out += [standing(pair(x), ref, x, price, decides=not (exp and "rules" in exp)) for x in arms if x != ref and scored and ended]
+    out += [paired_text(pair(x), ref, x, price, planned) for x in arms if x != ref]
+    return "\n\n".join(out + [notes(rows, price)])
 
 
 def main(argv=None):
@@ -707,6 +1281,7 @@ def main(argv=None):
     ap.add_argument("--tasks", type=Path, help="report --jobs: task list for coverage (default: every task seen)")
     ap.add_argument("--ref", help="report: the reference arm's label (default: the first arm)")
     ap.add_argument("--price", type=prices, default=prices("0.15:0.03:0.5"), help="report: IN:CACHED:OUT, default 0.15:0.03:0.5")
+    ap.add_argument("--round", type=int, help="run: only this round of an experiment with rules")
     o = ap.parse_intermixed_args(argv)
     if sum(map(bool, (o.experiment, o.rows, o.jobs))) != 1 or (o.command != "report" and not o.experiment):
         ap.error("give an experiment file, or --rows or --jobs with report")
@@ -719,19 +1294,25 @@ def main(argv=None):
             return 0
         if o.command == "report":
             exp, rows = measured(o.experiment, lab)
-            print(report(rows, o.ref or exp["arms"][0]["label"], list(dict.fromkeys(exp["tasks"])), len(exp["tasks"]), o.price))
+            print(report(rows, o.ref or exp["arms"][0]["label"], list(dict.fromkeys(exp["tasks"])), len(exp["tasks"]), o.price, exp))
             return 0
         exp = load(o.experiment, lab)
+        only = None
+        if o.round is not None:
+            size = len(exp["tasks"]) // exp.get("rules", {"rounds": 1})["rounds"]
+            only = range(size * (o.round - 1), size * o.round)
+            if o.round < 1 or only[-1] >= len(exp["tasks"]):
+                raise Refused(f"there is no round {o.round}")
         state_path = lab / "scorecard/filled" / f"ab-{exp['name']}.json"
         state = read_state(state_path)
         repo = Path(os.environ.get("AWL_REPO") or Path.home() / "Dev/awl").resolve()
         adapter = repo / "arena/harbor/awl_agent.py"
-        trials = plan(exp, sha256(adapter))
+        trials = plan(exp, adapter_of({k: exp[k] for k in ("setup",) if k in exp}, repo))
         if bad := check(exp, trials, state, lab, adapter.read_text()):
             raise Refused("\n".join(bad))
         print(f"ok: {len(trials)} trials, {trials[0]['job']} to {trials[-1]['job']}, {len(state)} already started")
         if o.command == "run":
-            run(exp, trials, state_path, lab, repo)
+            run(exp, trials, state_path, lab, repo, only)
         elif other_harbor():
             print("note: a harbor run is using the model slot now")
         return 0

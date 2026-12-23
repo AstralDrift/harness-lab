@@ -1,0 +1,8 @@
+# Tasks that the public local model board treats apart (scripts/board_setup.py). Read from its runner on 2026-12-23.
+# Do not copy these names into prompts, briefs or changes to awl: some are withheld (PROTOCOL.md).
+#
+# left out of its 88 Terminal-Bench 2.1 tasks
+install-windows-3.11 left-out
+# run on its largest CPU machine
+torch-pipeline-parallelism cpus=16
+torch-tensor-parallelism cpus=16
