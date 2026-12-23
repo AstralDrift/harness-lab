@@ -1,8 +1,8 @@
-"""Pinned Oppi extension on Harbor's Pi adapter."""
+"""Pinned Oppi extension on the lab's Pi adapter."""
 from hashlib import sha256
 from pathlib import Path
 
-from harbor.agents.installed.pi import Pi
+from pi_agent import Pi
 
 
 class Oppi(Pi):

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 from unittest import TestCase, mock
 
@@ -24,6 +25,8 @@ class Awl:
         await environment.upload_file(file, "/instruction")
         await self.exec_as_agent(environment, command='p=$(cat /instruction) && awl -p "$p"')
 '''
+# Stands in for Docker, which holds no container. The machine's own is never asked: it may be busy, stuck or not there.
+DOCKER = '#!/bin/sh\necho "$@" >>"${0%/*}/../docker.log"\n'
 # Stands in for Harbor. The trial's outcome comes from outcomes.json, keyed by job number.
 HARBOR = '''#!/usr/bin/env python3
 import json, os, pathlib, sys
@@ -71,7 +74,9 @@ class Lab(TestCase):
         (self.lab / "cache/gateway-net.yaml").touch()
         (self.lab / "awl/arena/harbor/awl_agent.py").write_text(ADAPTER)
         (self.lab / "bin/harbor").write_text(HARBOR)
-        (self.lab / "bin/harbor").chmod(0o755)
+        (self.lab / "bin/docker").write_text(DOCKER)
+        for name in ("harbor", "docker"):
+            (self.lab / "bin" / name).chmod(0o755)
         self.outcomes()
         for name in ("old", "new"):
             (self.lab / name).write_bytes(name.encode() + b"\0AWL_THINK_MAX\0AWL_PROFILE\0AWL_SYSTEM\0AWL_REASONING\0")
@@ -81,10 +86,15 @@ class Lab(TestCase):
         self.exp["arms"][1]["env"] = {"AWL_THINK_MAX": "64"}
         env = dict(HLAB_PROXY="http://secret-address", HLAB_MODEL="m", HLAB_EFFORT="xhigh", AWL_REPO=str(self.lab / "awl"),
                    AWL_THINK_MAX="host", TESTS=str(Path(__file__).parent), PATH=f"{self.lab}/bin:{os.environ['PATH']}")
-        for p in (mock.patch.dict(os.environ, env), mock.patch.object(ab, "reach", return_value=None), mock.patch.object(ab, "DATASET", pin),
-                  mock.patch.object(ab, "other_harbor", return_value=False)):
+        for p in (mock.patch.dict(os.environ, env), mock.patch.object(ab, "reach", return_value=None), mock.patch.object(ab, "answers", return_value=None), mock.patch.object(ab, "DATASET", pin),
+                  mock.patch.object(ab, "other_harbor", return_value=False), mock.patch.object(ab.shutil, "disk_usage", self.disk)):
             p.start()
             self.addCleanup(p.stop)
+
+    def disk(self, path):
+        """The machine's own disk is never looked at. A test may write how many GB are free."""
+        file = self.lab / "free"
+        return types.SimpleNamespace(free=1e9 * float(file.read_text() if file.exists() else 100))
 
     def patch(self, name):
         return self.lab / (hashlib.sha256((self.lab / name).read_bytes()).hexdigest() + ".patch")
@@ -200,6 +210,63 @@ class Check(Lab):
         self.assertIsNotNone(ab.env_problem("AWL_THINK_MAX", "64", "env = {}", binary))
 
 
+class Numbers(Lab):
+    """Two experiments whose files lie in different places take the same job numbers."""
+
+    def other(self, **change):
+        folder = self.lab / "elsewhere"
+        folder.mkdir(exist_ok=True)
+        (folder / "exp.json").write_text(json.dumps({**self.exp, "name": "other", **change}))
+        return str(folder / "exp.json")
+
+    def claims(self):
+        return sorted(int(p.name) for p in (self.lab / "jobs/claims").iterdir())
+
+    def test_the_first_keeps_its_numbers_and_the_second_is_refused_before_anything_runs(self):
+        ab.claim(self.exp, self.lab)  # as versus.py does when it writes the file
+        other = self.other(first_job=505)
+        for command in ("check", "run"):
+            code, _, err = self.ab(command, other)
+            self.assertEqual(code, 1)
+            self.assertIn("job number 505 belongs to the experiment t. Take other numbers", err)
+        self.assertEqual((self.ran(), self.claims()), ([], list(range(500, 506))))
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual(len(self.ran()), 6)
+        self.assertEqual(self.ab("run", self.other(first_job=506))[0], 0)
+
+    def test_a_check_claims_nothing_and_a_run_does(self):
+        self.ab("check")
+        self.assertFalse((self.lab / "jobs/claims").exists())
+        self.ab("run")
+        self.assertEqual(self.claims(), list(range(500, 506)))
+
+    def test_a_race_is_lost_whole(self):
+        """The other takes 503 after we looked."""
+        real, looks = ab.claimed, []
+        blind = lambda exp, lab: {} if not looks.append(1) and len(looks) == 1 else real(exp, lab)
+        ab.claim({**self.exp, "name": "other", "first_job": 503, "tasks": ["x"]}, self.lab)
+        with mock.patch.object(ab, "claimed", blind), self.assertRaisesRegex(ab.Refused, "503 to 504 belong to the experiment other"):
+            ab.claim(self.exp, self.lab)
+        self.assertGreater(len(looks), 1)
+        self.assertEqual(self.claims(), [503, 504])
+
+    def test_the_same_name_with_other_rules_is_another_experiment(self):
+        self.exp.update(tasks=["x", "y"], rules=dict(rounds=1, text=["one"]))
+        ab.claim(self.exp, self.lab)
+        ab.claim(self.exp, self.lab)
+        with self.assertRaisesRegex(ab.Refused, "another file of the same name"):
+            ab.claim({**self.exp, "rules": dict(rounds=1, text=["two"])}, self.lab)
+
+    def test_an_experiment_from_before_the_claims_has_its_numbers_too(self):
+        self.ab("run")
+        shutil.rmtree(self.lab / "jobs/claims")
+        (self.lab / "scorecard/filled/t.json").write_text(json.dumps(self.exp))
+        rows = self.state()[:2]
+        (self.lab / "scorecard/filled/ab-t.json").write_text(json.dumps(rows))
+        self.assertIn("job numbers 504 to 505 belong to the experiment t", self.ab("check", self.other(first_job=504))[2])
+        self.assertEqual(self.ab("report")[0], 0)
+
+
 class Run(Lab):
     def test_batch(self):
         self.outcomes(_501="500", _502="crash", _503="timeout", _505="fail")
@@ -226,7 +293,7 @@ class Run(Lab):
         code, out, _ = self.ab("report")
         self.assertIn("1 complete pairs of 3", out)
         self.assertIn("| x | 1 | 0 / 1 | 0 / 0 | 2 / 2 | 90 / 90 |", out)
-        self.assertIn("- old y awl-verify-503-old (timeout): test_b", out)
+        self.assertIn("- old y awl-verify-503-old (timeout): 1", out)
         self.assertIn("- x: new solved, old did not (awl-verify-505-old, awl-verify-504-new)", out)
         # A miss whose grader could not download its tools is a gap, not a miss.
         failed = next((self.lab / "jobs/awl-verify-505-old").glob("*__*"))
@@ -234,6 +301,12 @@ class Run(Lab):
         (failed / "verifier/test-stdout.txt").write_text("curl: (28) timed out")
         got = ab.refresh(rows[5], self.lab / "jobs")
         self.assertEqual((got["status"], got["passed"], got["reason"]), ("infra", None, "the verifier did not run"))
+
+    def test_the_names_of_failing_tests_stay_in_the_state_file(self):
+        self.outcomes(_500="fail")
+        self.assertNotIn("test_b", self.ab("run")[1])
+        self.assertEqual(self.state()[0]["failed_tests"], ["test_b"])
+        self.assertNotIn("test_b", self.ab("report")[1])
 
     def test_a_pass_that_nobody_can_check_is_a_gap(self):
         self.outcomes(_500="no-trajectory", _502="fail")
@@ -243,6 +316,11 @@ class Run(Lab):
         self.assertIn("- awl-verify-500-old x: a pass without a trajectory", self.ab("report")[1])
         next((self.lab / "jobs/awl-verify-502-new").glob("*__*/agent/trajectory.json")).unlink()
         self.assertEqual(ab.refresh(self.state()[2], self.lab / "jobs")["status"], "scored")  # a miss needs no such check
+
+    def test_leftovers_are_looked_for_once_and_not_in_the_machines_docker(self):
+        self.ab("run")
+        self.assertEqual((self.lab / "docker.log").read_text().splitlines().count("ps -q"), 1)
+        self.assertEqual({x.split()[0] for x in (self.lab / "docker.log").read_text().splitlines()} - {"info"}, {"ps"})
 
     def test_resume_recovers_finished_trial(self):
         self.outcomes(_501="crash", _502="crash", _503="crash")

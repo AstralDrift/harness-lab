@@ -143,6 +143,8 @@ def main(argv=None):
             exp, rows = ab.measured(o.experiment, o.lab.resolve())
             name, ref, planned = exp["name"], o.ref or exp["arms"][0]["label"], 2 * len(exp["tasks"])
             model, effort = exp["model"], exp["effort"]
+            if ab.mixed(exp["arms"]):
+                raise ab.Refused("the ledger is for changes to awl, not for comparisons with another harness")
         line = entry(name, o.hypothesis, rows, ref, planned, model, effort, o.price, read_list(ROOT / "tasks/confirm.txt"),
                      first_trial(read(o.file), o.confirms) if o.confirms else None)
         line.update(lab=lab_commit(), versions={r["arm"]: r["version"] for r in rows if r.get("version")},

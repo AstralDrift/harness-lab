@@ -816,6 +816,7 @@ def experiment(c, path, tasks, arms):
     """Write the experiment file. Its job range is chosen again as long as nothing of it has run."""
     if not (c.lab / "scorecard/filled" / f"ab-{path.stem}.json").exists():
         used = [int(m[1]) for d in ("jobs", "jobs/proxy") for p in (c.lab / d).glob("awl-verify-*") if (m := re.match(r"awl-verify-(\d+)-", p.name))]
+        used += [int(p.name) for p in (c.lab / "jobs/claims").glob("*") if p.name.isdigit()]
         for other in {*CLIMBS.glob("*/candidates/*/climb-*.json"), *CLIMBS.glob("*/confirm/climb-*.json")} - {path}:  # numbers another trial will still use
             exp = json.loads(other.read_text())
             used.append(exp["first_job"] + 2 * len(exp["tasks"]) - 1)

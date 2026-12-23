@@ -17,4 +17,6 @@ Follow `prompts/run.md`. Add:
 
 Do not pass `max_turns`.
 
-After the smoke trial, open the `models.json` Harbor wrote in the trial and record `contextWindow` if it is present. The loaded server slot is 524288. If Pi's file shows another window, write that number on the scorecard and keep the trial.
+This leaves Pi without the window and the reply limit. Harbor writes neither into `models.json`, and Pi 1.2.0 then assumes 128000 and 16384 tokens. It summarises near 111600 tokens and caps each reply, although the server holds 524288. Write that on the scorecard.
+
+`scripts/pi_agent.py` tells Pi both, as someone who sets up Pi with care would. `scripts/versus.py` uses it for every comparison with awl. Pi then summarises near 507900 tokens, and a reply may fill the room that is left. Its summary setting itself stays as shipped. The adapter also hands Pi the task text through a file.
