@@ -68,19 +68,21 @@ def cells(x):
     return f"{x[0]:.1f} | {x[1]:.1f} to {x[2]:.1f}"
 
 
-def score_text(rows, wanted, arm="awl", known=None):
-    """rows: measured trials of one harness. wanted: {kind: tasks of the board}."""
+def score_text(rows, wanted, arm="awl", known=None, planned=None):
+    """rows: measured trials of one harness. wanted: {kind: tasks of the board}. planned: {task: attempts}, by default one each.
+    An attempt that is still to be run again after the server or the machine spoiled it is not a miss, and there is no score before it."""
     out, mine = [f"| | {arm}, here | 95% interval | Pi, published | 95% interval |", "|---|---:|---|---:|---|"], {}
     lines, runs = [], 1
     for kind, tasks in wanted.items():
-        by = {t: [r for r in rows if r["task"] == t and r["status"] != "pending"] for t in tasks}
+        by = {t: [r for r in rows if r["task"] == t and not ab.is_open(r)] for t in tasks}
         ran = sum(map(bool, by.values()))
         if not ran:
             continue
         graded = sum(any(r["status"] in ab.SCORED for r in rs) for rs in by.values())
-        if ran < len(tasks):
-            done = [r for rs in by.values() for r in rs]
-            lines.append(f"- {TITLE[kind]}: {ran} of {len(tasks)} tasks run, {sum(r['passed'] or 0 for r in done)} of {len(done)} attempts solved. No score before all have run.")
+        plan = {t: max(1, (planned or {}).get(t, 1)) for t in tasks}
+        if any(len(by[t]) < plan[t] for t in tasks):
+            done = [r for rs in by.values() for r in rs if r["status"] in ab.SCORED]
+            lines.append(f"- {TITLE[kind]}: solved {sum(r['passed'] for r in done)} of {len(done)} finished of {sum(plan.values())} planned attempts, on {len(tasks)} tasks. No score before all have run.")
             continue
         runs = min(len(rs) for rs in by.values())
         got = mine[kind] = interval(kind, [sum(r["passed"] or 0 for r in rs) / len(rs) for rs in by.values()])
@@ -148,7 +150,7 @@ def main(argv=None):
     p.add_argument("experiments", nargs="+", type=Path)
     p.add_argument("--lab", type=Path, default=Path(__file__).resolve().parents[1])
     o = p.parse_args(argv)
-    lab, rows, builds, purpose, known, histories = o.lab.resolve(), [], {}, None, {}, []
+    lab, rows, builds, purpose, known, planned, histories = o.lab.resolve(), [], {}, None, {}, {}, []
     try:
         for file in o.experiments:
             exp, got = ab.measured(file, lab)
@@ -157,6 +159,10 @@ def main(argv=None):
             purpose = purpose or exp.get("purpose")
             for t in exp["tasks"]:  # the first of several experiments saw the least; what was not counted may have been seen
                 known[t] = min(known.get(t, math.inf), exp["earlier"].get(t, 0) if "earlier" in exp else math.inf)
+            for a in exp["arms"]:
+                for t in exp["tasks"]:
+                    planned.setdefault(a["label"], {}).setdefault(t, 0)
+                    planned[a["label"]][t] += 1
             histories.append(ab.history(exp))
             for r in got:
                 builds.setdefault(r["arm"], set()).add((r["sha256"], str(sorted(r["env"].items()))))
@@ -179,7 +185,7 @@ def main(argv=None):
                       + (", ".join(r["task"] for r in mine if r["passed"]) or "none") + ". Not solved: " + (", ".join(r["task"] for r in mine if r["passed"] == 0) or "none")
                       + ". No verdict: " + (", ".join(r["task"] for r in mine if r["passed"] is None) or "none") + ".\n")
             else:
-                print(score_text(mine, {k: board_setup.tasks(lab, k) for k, rs in kinds.items() if rs}, arm, known) + "\n")
+                print(score_text(mine, {k: board_setup.tasks(lab, k) for k, rs in kinds.items() if rs}, arm, known, planned.get(arm)) + "\n")
             for kind, rs in kinds.items():
                 if rs and (text := effort_text(rs, kind, arm)):
                     print(text + "\n")

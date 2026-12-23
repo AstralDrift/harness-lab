@@ -13,7 +13,8 @@ README.md, "Paired experiments", has the file format. State: scorecard/filled/ab
 Trial status: scored (a verdict), timeout (Harbor's agent timeout; a pass only if the verifier still
 passed, as in score.py), infra (no verdict, a non-200 or missing proxy call, wrong effort, a pass without a trajectory; left out),
 pending (no trial result yet). An infra trial keeps its job number and is never rerun, except in an experiment with rules, where a
-trial that the model server or the machine spoiled is run once more as JOB-again (ended_by_server(), again()). With --jobs a
+trial that the model server or the machine spoiled is run once more as JOB-again (ended_by_server(), again()). An attempt during which
+this script was stopped uses up no try: the next is JOB-again, then JOB-again-2 and so on, and all of them are reported. With --jobs a
 non-200 call is a note, not a gap, as in score.py: those harnesses may have retried it. The same holds for every arm,
 awl's too, of an experiment with another harness in it.
 """
@@ -31,6 +32,8 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -57,6 +60,9 @@ AGENTS = {"pi": ("Pi 1.2.0", ["-a", "pi_agent:Pi", *PI], ["pi_agent.py"]),
                                      "--ak", f"max_tokens={board_setup.REPLY}"], ["pi_agent.py", "board_setup.py"])}  # for board_setup.NAME alone
 HERE = Path(__file__).resolve().parent
 LOOK = 0.5  # seconds between two looks at the running trial's folder
+TRIES = 2  # for every harness, when the model server or the machine spoils an attempt
+ENGINE_WAIT, ENGINE_ASK = 600, 10  # seconds to wait for a model server that does not answer, and between two questions
+STOPPED = "this script was stopped during the attempt, which uses up no try"
 MAX_GAPS = 3  # consecutive infrastructure gaps before `run` stops instead of using up the schedule
 
 
@@ -201,6 +207,32 @@ def reach(model):
         return None if served[:1] == [model] else f"endpoint serves {served}, not {model}"
     except Exception as e:  # the message could hold the address, so only the kind
         return f"model endpoint not reachable ({type(e).__name__})"
+
+
+def answers(model):
+    """None when the model server itself answers, else the problem. The proxy knows the answer to /v1/models without it, so this asks
+    for one token. Only for a run that holds the model slot."""
+    body = json.dumps(dict(model=model, messages=[dict(role="user", content="ok")], max_tokens=1)).encode()
+    try:
+        ask = urllib.request.Request(os.environ["HLAB_PROXY"] + "/run/ab-check/v1/chat/completions", body, {"Content-Type": "application/json", "Authorization": "Bearer local"})
+        with urllib.request.urlopen(ask, timeout=60) as r:
+            return None if json.load(r).get("choices") else "the model server's answer holds no reply"
+    except urllib.error.HTTPError as e:
+        return f"the model server does not answer (status {e.code})"
+    except Exception as e:  # as in reach()
+        return f"the model server does not answer ({type(e).__name__})"
+
+
+def wait_for_engine(model, job):
+    """No attempt is started, and so none is lost, while the model server is away."""
+    end, told = time.monotonic() + ENGINE_WAIT, False
+    while problem := answers(model):
+        if time.monotonic() >= end:
+            raise Refused(f"{problem}, and did not for {ENGINE_WAIT / 60:.0f} minutes. {job} was not started and has lost no try; run again to go on")
+        if not told:
+            print(f"waiting for the model server before {job}: {problem}", flush=True)
+        told = True
+        time.sleep(ENGINE_ASK)
 
 
 def task_folder(row, lab, task):
@@ -430,6 +462,14 @@ def retries(jobs, job):
         return 0
 
 
+def of_job(jobs, job):
+    """How many trials the whole Harbor job is to have, 0 when it does not say."""
+    try:
+        return int(json.loads((jobs / job / "result.json").read_text()).get("n_total_trials") or 0)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return 0
+
+
 def fair(t):
     """Whether this runner alone decides about a second try (comparisons with rules), and Harbor never does."""
     return "setup" in t or "rules_sha256" in t
@@ -584,7 +624,7 @@ def thrown_away(row, jobs):
     except ValueError:
         calls = []
     total = lambda k: sum(c[k] or 0 for c in calls)
-    return dict(job=row["job"], reason=row["reason"], calls=len(calls), prompt=total("prompt_tokens"), cached=total("cached_tokens"), tokens=total("completion_tokens"), load=row.get("load"))
+    return dict(job=row["job"], reason=STOPPED if row.get("stopped") else row["reason"], **(dict(stopped=True) if row.get("stopped") else {}), calls=len(calls), prompt=total("prompt_tokens"), cached=total("cached_tokens"), tokens=total("completion_tokens"), load=row.get("load"))
 
 
 def clear_leftovers(trials, jobs):
@@ -593,7 +633,7 @@ def clear_leftovers(trials, jobs):
     if not ids:
         return
     said = subprocess.run(["docker", "inspect", *ids, "--format", '{{.Id}} {{index .Config.Labels "com.docker.compose.project"}} {{range .Mounts}}{{.Source}} {{end}}'], capture_output=True, text=True).stdout
-    ours = {str(jobs / (t["job"] + end)) for t in trials for end in ("", "-again")}
+    ours = {str(p) for t in trials for p in [jobs / t["job"], *jobs.glob(t["job"] + "-again*")]}
     lines = [x.split(" ") for x in said.splitlines()]
     projects = {x[1] for x in lines if x[1] and any(str(Path(*Path(m).parts[:len(jobs.parts) + 1])) in ours for m in x[2:] if m)}
     for one, project, *_ in lines:
@@ -602,10 +642,36 @@ def clear_leftovers(trials, jobs):
             subprocess.run(["docker", "rm", "-f", one], capture_output=True)
 
 
+def attempts(row):
+    """The attempts at this trial that were thrown away, in order."""
+    return [row["first"], *row.get("more", [])] if "first" in row else []
+
+
 def again(t, row):
     """A trial that the model server or the machine spoiled is run once more, for every harness alike, and the last one counts.
     A gap that the harness made itself (its own effort in a request, a pass that left no trajectory) stays one."""
-    return fair(t) and row["status"] == "infra" and row.get("spoiled", False) and "planned" not in row
+    return fair(t) and row["status"] == "infra" and row.get("spoiled", False) and sum(not x.get("stopped") for x in [*attempts(row), row]) < TRIES
+
+
+def is_open(row):
+    """Whether this trial has still to run or to end."""
+    return row["status"] == "pending" or again(row, row)
+
+
+def cut_short(row, jobs):
+    """Whether an attempt that this script did not see the end of came to none: it left no result, or one that says it was cancelled."""
+    return fair(row) and row["status"] == "infra" and row.get("spoiled", False) and (
+        row.get("exception") in ("CancelledError", "KeyboardInterrupt") or not any((jobs / row["job"]).glob("*__*/result.json")))
+
+
+def next_attempt(t, row, jobs):
+    """What to launch now, given the row of the attempt before, if any."""
+    if row is None:
+        return dict(t)
+    if not row.get("closed"):  # written down, and nothing of it ever started
+        return dict(t, **{k: row[k] for k in ("job", "planned", "first", "more") if k in row})
+    first, *more = [*attempts(row), thrown_away(row, jobs)]
+    return dict(t, job=t["job"] + "-again" + (f"-{len(more) + 1}" if more else ""), planned=t["job"], first=first, **(dict(more=more) if more else {}))
 
 
 def run(exp, trials, state_path, lab, repo, only=None):
@@ -631,11 +697,15 @@ def run(exp, trials, state_path, lab, repo, only=None):
             before = t["pair"]
             if other_harbor():
                 raise Refused("another harbor run is using the model slot")
-            traces = (jobs / job).exists() or (jobs / "proxy" / (job + ".jsonl")).exists()
-            if job in state and (state[job].get("closed") or traces):
-                state[job] = refresh(dict(state[job], closed=True), jobs)
+            row = state.get(job)
+            if row and (row.get("closed") or (jobs / row["job"]).exists() or (jobs / "proxy" / (row["job"] + ".jsonl")).exists()):
+                seen = row.get("closed")
+                row = refresh(dict(row, closed=True), jobs)
+                if not seen and cut_short(row, jobs):
+                    row.update(stopped=True, reason=STOPPED)
+                state[job] = row
                 save(state_path, state)
-                print("have", job, state[job]["status"], flush=True)
+                print("have", row["job"], row["status"], flush=True)
                 if not again(t, state[job]):
                     continue
             if bad := check(exp, trials, state, lab, adapter.read_text()):
@@ -644,9 +714,11 @@ def run(exp, trials, state_path, lab, repo, only=None):
                 raise Refused(f"the {t.get('agent', 'awl')} adapter changed during the run")
             row = state.get(job)
             while row is None or not row.get("closed") or again(t, row):
-                one = dict(t) if row is None or not row.get("closed") else dict(t, job=job + "-again", planned=job, first=thrown_away(row, jobs))
+                one = next_attempt(t, row, jobs)
                 if one["job"] != job and (problem := reach(exp["model"])):
-                    raise Refused(f"{problem}; run again to give {job} its second try")
+                    raise Refused(f"{problem}; run again to give {job} its next try")
+                if fair(t):
+                    wait_for_engine(exp["model"], one["job"])
                 state[job] = one
                 save(state_path, state)
                 print("start", one["job"], t["task"], flush=True)
@@ -706,7 +778,7 @@ def job_rows(specs, jobs):
         if any(a[1] > b[0] for a, b in zip(windows, windows[1:])):
             raise Refused(f"{job}: trials overlap, so calls cannot be told apart by time")
         if mine:
-            mine[0].update(unattributed_calls=len(logged) - sum(r["calls"] for r in mine), retries=retries(jobs, job))
+            mine[0].update(job_trials=of_job(jobs, job), unattributed_calls=len(logged) - sum(r["calls"] for r in mine), retries=retries(jobs, job))
         for r in sorted(mine, key=lambda r: r.get("window", [math.inf])):
             r["pair"] = f"{r['task']}#{sum(x['arm'] == r['arm'] and x['task'] == r['task'] for x in rows)}"
             rows.append(r)
@@ -739,8 +811,9 @@ def overall(score, cost, best, cheapest, weights=(0, 50, 70, 100)):
     return {w: (w * points + (100 - w) * 100 * cheapest / cost) / 100 for w in weights}
 
 
-def board(rows, tasks, price):
-    """Score and cost per arm: means over attempts, then over tasks. Overall(w) mixes them at w% score."""
+def board(rows, tasks, price, planned=None):
+    """Score and cost per arm: means over attempts, then over tasks. Overall(w) mixes them at w% score. `planned`: trials per arm, if known, as one number or by arm.
+    `finished` is false while a trial has still to run or a task has no verdict, and then a rate would be one over the lucky part."""
     arms = {}
     for r in rows:
         arms.setdefault(r["arm"], {})
@@ -750,20 +823,23 @@ def board(rows, tasks, price):
     for arm, by in arms.items():
         parts = [mean([mean([cost(r, price)[i] for r in rs]) for rs in by.values()]) if by else 0 for i in range(3)]
         got = [r for rs in by.values() for r in rs]
-        table[arm] = dict(tasks=len(by), complete=set(by) >= set(tasks), trials=len(got), parts=parts, cost=sum(parts),
+        mine = [r for r in rows if r["arm"] == arm]
+        total = max((planned.get(arm) if isinstance(planned, dict) else planned) or len(tasks), len(mine))
+        table[arm] = dict(tasks=len(by), complete=set(by) >= set(tasks), trials=len(got), planned=total,
+                          finished=set(by) >= set(tasks) and len(mine) >= total and not any(map(is_open, mine)), parts=parts, cost=sum(parts),
                           score=mean([mean([r["passed"] for r in rs]) for rs in by.values()]) if by else 0,
                           total=sum(sum(cost(r, price)) for r in got), solves=sum(r["passed"] for r in got),
-                          retries=sum(r.get("retries", 0) + ("first" in r) for r in rows if r["arm"] == arm),
+                          retries=sum(r.get("retries", 0) + len(attempts(r)) for r in rows if r["arm"] == arm),
                           peak=[r["peak_prompt"] for r in got], overall=None,
                           seconds=[sum(r.get(k) or 0 for r in got) for k in ("seconds", "agent_s")])
-    full = [a for a in table.values() if a["complete"]]
+    full = [a for a in table.values() if a["finished"]]
     best, cheapest = max((a["score"] for a in full), default=0), min((a["cost"] for a in full), default=0)
     for a in full:
         a["overall"] = overall(a["score"], a["cost"], best, cheapest)
     return table
 
 
-def board_text(rows, tasks, price, scored=True):
+def board_text(rows, tasks, price, scored=True, planned=None):
     """`scored`: False for a run that is no score. It then shows what was solved and used, and no rate or overall figure."""
     out = [f"## {'Score' if scored else 'Solves'} and cost, {len(tasks)} tasks", "",
            "Relative cost units, not dollars: 1 is 1,000 uncached input tokens, at in:cached:out = "
@@ -772,12 +848,16 @@ def board_text(rows, tasks, price, scored=True):
            "| Arm | Tasks | Trials | Retries | Solves | Score % | Cost/trial | Uncached in | Cached in | Output | Total cost | Model s | Agent s "
            "| Peak prompt, mean | max | Overall 0 | 50 | 70 | 100 |", "|---|" + "---:|" * 18]
     drop = () if scored else (6, 16, 17, 18, 19)  # Score % and the overall columns
-    for arm, a in board(rows, tasks, price).items():
-        overall = [f"{x:.1f}" for x in a["overall"].values()] if a["overall"] else ["incomplete"] * 4
+    partial = []
+    for arm, a in board(rows, tasks, price, planned).items():
+        overall = [f"{x:.1f}" for x in a["overall"].values()] if a["overall"] else ["unfinished"] * 4
+        if not a["finished"]:
+            partial.append(f"- {arm}: solved {a['solves']} of {a['trials']} finished of {a['planned']} planned")
         peak = [str(round(mean(a["peak"]))), str(max(a["peak"]))] if a["peak"] else ["-", "-"]
-        out.append(f"| {arm} | {a['tasks']} | {a['trials']} | {a['retries']} | {a['solves']} | {100 * a['score']:.1f} | "
+        out.append(f"| {arm} | {a['tasks']} | {a['trials']} | {a['retries']} | {a['solves']} | {format(100 * a['score'], '.1f') if a['finished'] else 'unfinished'} | "
                    + " | ".join([f"{x:.1f}" for x in (a["cost"], *a["parts"])] + [f"{x:.0f}" for x in (a["total"], *a["seconds"])] + peak + overall) + " |")
-    return "\n".join(out[:4] + ["|".join(x for i, x in enumerate(line.split("|")) if i not in drop) for line in out[4:]])
+    text = "\n".join(out[:4] + ["|".join(x for i, x in enumerate(line.split("|")) if i not in drop) for line in out[4:]])
+    return text + ("\n\nUnfinished, so without a rate. Finished means that the trial has a verdict:\n\n" + "\n".join(partial) if partial else "")
 
 
 def sign_test(wins, losses):
@@ -951,16 +1031,16 @@ def verdict(rows, exp, a, b, price):
     for p in done:
         tasks.setdefault(p[a]["task"], []).append(p)
     won, lost = (sum(p[x]["passed"] > p[y]["passed"] for p in done) for x, y in ((b, a), (a, b)))
-    ended = len(rows) == 2 * planned and all(r["status"] != "pending" for r in rows)
+    ended = len(rows) == 2 * planned and not any(map(is_open, rows))
     out.append("")
+    if not ended:
+        return "\n".join(out + [f"- **No verdict yet.** The rule is applied once, after the last round. {len(done)} of {planned} pairs are finished; {b} alone solved {won} of them, {a} alone {lost}."])
     if len(tasks) < MIN_TASKS:
         return "\n".join(out + [f"No verdict: only {len(tasks)} tasks have a complete pair."])
     gap, p = bootstrap([mean([x[b]["passed"] - x[a]["passed"] for x in ps]) for _, ps in sorted(tasks.items())]), sign_test(won, lost)
     facts = (f"{b} minus {a} {100 * gap['diff']:+.1f} points, 95% interval over whole tasks [{100 * gap['lo']:+.1f}, {100 * gap['hi']:+.1f}]; "
              f"pairs only {b} solved {won}, only {a} {lost}, sign test p = {p:.3f}")
-    if not ended:
-        word = "**No verdict yet.** The rule is applied once, after the last round. What follows is an interim reading"
-    elif len(done) < COVERED * planned:
+    if len(done) < COVERED * planned:
         word = f"**No verdict:** {planned - len(done)} of {planned} pairs are missing, more than the rules allow"
     elif p < 0.05 and gap["lo"] > 0 or p < 0.05 and gap["hi"] < 0:
         word = f"**{b if gap['diff'] > 0 else a} wins on solves**"
@@ -974,7 +1054,7 @@ def verdict(rows, exp, a, b, price):
             out.append(f"- Cost over {name}: too few tasks for an interval.")
             continue
         now, lo, hi, p = got
-        say = "" if not ended else ", too close to call" if lo <= 1 <= hi or p >= 0.05 else f", {b if now < 1 else a} is cheaper"
+        say = ", too close to call" if lo <= 1 <= hi or p >= 0.05 else f", {b if now < 1 else a} is cheaper"
         out.append(f"- Cost over {name}: {b} costs {now:.2f} times what {a} costs, 95% interval over whole tasks [{lo:.2f}, {hi:.2f}], swap test p = {p:.3f}{say}.")
     return "\n".join(out)
 
@@ -999,7 +1079,7 @@ def unseen_text(rows, exp, price):
     tasks = unseen(exp)
     if not tasks:
         return "awl had been run on every one of these tasks before, so there is no result on tasks it never saw."
-    return f"Only the {len(tasks)} tasks awl had never been run on:\n\n" + board_text([r for r in rows if r["task"] in tasks], tasks, price)
+    return f"Only the {len(tasks)} tasks awl had never been run on:\n\n" + board_text([r for r in rows if r["task"] in tasks], tasks, price, planned=sum(t in tasks for t in exp["tasks"]))
 
 
 def notes(rows, price=(0.15, 0.03, 0.5)):
@@ -1007,6 +1087,8 @@ def notes(rows, price=(0.15, 0.03, 0.5)):
     lost = [r for r in rows if r["status"] == "infra"]
     out.append(f"Infrastructure gaps, left out above: {len(lost)}")
     out += [f"- {r['job']} {r['task']}: {r['reason']}" + (f" ({r['calls']} calls, cost {sum(cost(r, price)):.0f})" if fair(r) else "") for r in lost]
+    if owed := [r for r in rows if again(r, r)]:
+        out.append("To be run again when the run goes on: " + ", ".join(f"{r['job']} {r['task']}" for r in owed))
     waiting = [r for r in rows if r["status"] == "pending"]
     if waiting:
         out.append("No result yet: " + ", ".join(f"{r['job']} {r['task']}" for r in waiting))
@@ -1015,8 +1097,8 @@ def notes(rows, price=(0.15, 0.03, 0.5)):
     out += [f"- {r['arm']} {r['task']} {r['job']}{' (timeout)' if r['status'] == 'timeout' else ''}: "
             + (", ".join(r["failed_tests"]) or "no test names recorded") for r in misses] or ["- none"]
     out.append("")
-    if first := [dict(r["first"], arm=r["arm"], task=r["task"]) for r in rows if "first" in r]:
-        out.append("Attempts that the model server or the machine spoiled, thrown away and run once more. Their calls are in no figure above:")
+    if first := [dict(x, arm=r["arm"], task=r["task"]) for r in rows for x in attempts(r)]:
+        out.append("Attempts that the model server or the machine spoiled, or that were stopped with the script, thrown away and run again. Their calls are in no figure above:")
         for arm in dict.fromkeys(x["arm"] for x in first):
             mine = [x for x in first if x["arm"] == arm]
             out.append(f"- {arm}: {len(mine)} attempts, {sum(x['calls'] for x in mine)} calls, cost {sum(sum(cost(x, price)) for x in mine):.0f}. " + "; ".join(f"{x['job']} {x['task']}: {x['reason']}" for x in mine))
@@ -1057,7 +1139,10 @@ def report(rows, ref=None, tasks=None, planned=None, price=(0.15, 0.03, 0.5), ex
         raise Refused(f"no arm {ref} in {list(arms)}")
     tasks = tasks or sorted({r["task"] for r in rows})
     scored = not (exp and "purpose" in exp)
-    out = ["Arms: " + "; ".join(f"**{a}** `{s}` env {e}" for a, v in arms.items() for s, e in v), board_text(rows, tasks, price, scored)]
+    out = ["Arms: " + "; ".join(f"**{a}** `{s}` env {e}" for a, v in arms.items() for s, e in v)]
+    each = planned or {a: max(len(tasks), sum(r.get("job_trials", 0) for r in rows if r["arm"] == a)) for a in arms}
+    out.append(board_text(rows, tasks, price, scored, each))
+    ended = not any(map(is_open, rows)) and len(rows) >= (planned * len(exp["arms"] if exp else arms) if planned else sum(r.get("job_trials", 0) for r in rows))
     pair = lambda x: [r for r in rows if r["arm"] in (ref, x)]
     if exp and "rules" in exp:
         out[1:1] = ["Rules, fixed before the first trial (" + rules_hash(exp)[:12] + "):\n\n" + "\n".join("- " + x for x in exp["rules"]["text"]),
@@ -1068,10 +1153,10 @@ def report(rows, ref=None, tasks=None, planned=None, price=(0.15, 0.03, 0.5), ex
             out.append(unseen_text(rows, exp, price))
     if any(r.get("mixed") for r in rows):
         shared = [t for t in tasks if {r["arm"] for r in rows if r["task"] == t and r["status"] in SCORED} == set(arms)]
-        if shared and len(shared) < len(tasks):  # one gap must not cost the whole comparison
+        if ended and shared and len(shared) < len(tasks):  # one gap must not cost the whole comparison
             out += ["Not every arm has a verdict on every task. The same over the tasks that do:",
-                    board_text([r for r in rows if r["task"] in shared], shared, price, scored)]
-        out += [standing(pair(x), ref, x, price, decides=not (exp and "rules" in exp)) for x in arms if x != ref and scored]
+                    board_text([r for r in rows if r["task"] in shared], shared, price, scored, sum(t in shared for t in exp["tasks"]) if exp else None)]
+        out += [standing(pair(x), ref, x, price, decides=not (exp and "rules" in exp)) for x in arms if x != ref and scored and ended]
     out += [paired_text(pair(x), ref, x, price, planned) for x in arms if x != ref]
     return "\n\n".join(out + [notes(rows, price)])
 

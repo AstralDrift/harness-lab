@@ -6,7 +6,9 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import types
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import TestCase, mock
 
@@ -20,10 +22,11 @@ import test_versus
 import versus
 from test_ab import Lab
 
+REACH, ANSWERS = getattr(ab, "reach"), getattr(ab, "answers", None)  # the real ones: the lab's setUp puts stand-ins there
 TOML = '[environment]\ncpus = {}\nmemory_mb = {}\n'
 
 
-class Setup(Lab):
+class Prepared(Lab):
     def setUp(self):
         super().setUp()
         (self.lab / "bin/harbor").write_text((self.lab / "bin/harbor").read_text().replace(
@@ -39,6 +42,8 @@ class Setup(Lab):
             p.start()
             self.addCleanup(p.stop)
 
+
+class Setup(Prepared):
     def test_both_get_the_setup(self):
         code, _, err = self.ab("run")
         self.assertEqual(code, 0, err)
@@ -104,7 +109,7 @@ class Setup(Lab):
             self.assertEqual(ab.refresh(row, self.lab / "jobs")["status"], status)
 
 
-class History(Setup):
+class History(Prepared):
     def installed(self, how):
         """The commands that the adapter's install sends as root."""
         sent = []
@@ -217,6 +222,176 @@ if first:
         self.assertEqual(ab.HEAD.match(head(1, None))[2], "200")
         ran, _ = self.spoil([200, 200], bodies=head(10.5, None) + head(11.5, "IncompleteRead"))
         self.assertEqual(ran[:4], ["500-awl", "500-awl-again", "501-pi", "501-pi-again"])
+
+
+class DeadEngine(Prepared):
+    """The proxy answers /v1/models by itself while the engine behind it is dead."""
+
+    def setUp(self):
+        super().setUp()
+        lab = self.lab
+        (lab / "engine").touch()
+
+        class Proxy(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def answer(self, status, body):
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.answer(200, b'{"data": [{"id": "m"}]}')
+
+            def do_POST(self):
+                asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                with open(lab / "asked", "a") as f:
+                    f.write(json.dumps([self.path, asked]) + "\n")
+                up = (lab / "engine").exists()
+                self.answer(200 if up else 502, b'{"choices": [{}]}' if up else b"{}")
+        s = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+        threading.Thread(target=s.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(s.server_close)
+        self.addCleanup(s.shutdown)
+        for p in (mock.patch.object(ab, "reach", REACH), mock.patch.object(ab, "answers", ANSWERS, create=True), mock.patch.object(ab, "ENGINE_WAIT", 0.3, create=True),
+                  mock.patch.object(ab, "ENGINE_ASK", 0.05, create=True), mock.patch.dict(os.environ, HLAB_PROXY=f"http://127.0.0.1:{s.server_port}", no_proxy="127.0.0.1")):
+            p.start()
+            self.addCleanup(p.stop)
+        # The engine dies in the first attempt at x, and whatever runs without it fails.
+        text = (lab / "bin/harbor").read_text()
+        (lab / "bin/harbor").write_text(text.replace("fake_trials.trial(pathlib.Path(\"jobs\"), job, task, kind)", """
+if job == "awl-verify-500-awl":
+    pathlib.Path("engine").unlink()
+up = pathlib.Path("engine").exists()
+fake_trials.trial(pathlib.Path("jobs"), job, task, "pass" if up else "fail", calls=[dict(fake_trials.call(11), status=200 if up else 502)])
+"""))
+
+    def test_the_second_try_waits_for_the_engine_and_is_not_wasted(self):
+        code, out, err = self.ab("run")
+        self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl"])  # and no JOB-again against a dead engine
+        self.assertEqual(code, 1)
+        self.assertIn("awl-verify-500-awl-again was not started and has lost no try; run again to go on", err)
+        self.assertIn("waiting for the model server before awl-verify-500-awl-again", out)
+        self.assertNotIn("127.0.0.1", out + err)
+        self.assertIn("To be run again when the run goes on: awl-verify-500-awl x", self.ab("report")[1])
+        self.assertEqual(self.ab("run")[0], 1)  # still away: nothing is lost by asking again
+        self.assertEqual(len(self.ran()), 1)
+        (self.lab / "engine").touch()
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl", "500-awl-again", "501-pi", "502-pi", "503-awl"])
+        self.assertEqual([r["passed"] for r in self.state()], [1, 1, 1, 1])
+        path, asked = json.loads((self.lab / "asked").read_text().splitlines()[0])
+        self.assertEqual((path, asked["max_tokens"], set(asked)), ("/run/ab-check/v1/chat/completions", 1, {"model", "messages", "max_tokens"}))
+
+    def test_a_check_sends_no_completion(self):
+        self.assertEqual(self.ab("check")[0], 0)
+        self.assertFalse((self.lab / "asked").exists())
+
+
+class Stopped(Prepared):
+    """The runner is killed while a trial runs."""
+
+    def killed(self, job, name=None):
+        """As the runner's own kill leaves it: the attempt is written down and has begun, and there is no result."""
+        (self.lab / "bin/harbor").write_text(self.harbor.replace("fake_trials.trial(", f"""
+if job == {job!r}:
+    pathlib.Path("jobs", job).mkdir()
+    os._exit(9)
+fake_trials.trial(""", 1))
+        launch = ab.launch
+
+        def dies(t, *args):
+            code = launch(t, *args)
+            if t["job"] == job:
+                raise KeyboardInterrupt
+            return code
+        with mock.patch.object(ab, "launch", dies), self.assertRaises(KeyboardInterrupt):
+            self.ab("run")
+
+    def setUp(self):
+        super().setUp()
+        self.harbor = (self.lab / "bin/harbor").read_text()
+
+    def test_a_kill_uses_up_no_try_and_hides_no_attempt(self):
+        (self.lab / "outcomes.json").write_text(json.dumps({"500-awl": "noverdict", "500-awl-again-2": "pass"}))
+        self.killed("awl-verify-500-awl-again")
+        self.assertIn("No result yet: awl-verify-500-awl-again x", self.ab("report")[1])
+        self.assertIn("- awl: 1 attempts, 2 calls", self.ab("report")[1])
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl", "500-awl-again", "500-awl-again-2", "501-pi", "502-pi", "503-awl"])
+        row = self.state()[0]
+        self.assertEqual((row["job"], row["planned"], row["status"], row["passed"]), ("awl-verify-500-awl-again-2", "awl-verify-500-awl", "scored", 1))
+        self.assertEqual([x["job"] for x in ab.attempts(row)], ["awl-verify-500-awl", "awl-verify-500-awl-again"])
+        text = self.ab("report")[1]
+        self.assertIn("- awl: 2 attempts", text)
+        self.assertIn(f"awl-verify-500-awl-again x: {ab.STOPPED}", text)
+        with contextlib.redirect_stdout(io.StringIO()):
+            records.main(["check", str(self.lab / "exp.json"), "--lab", str(self.lab)])
+        noted = " ".join(json.loads((self.lab / f"jobs/pages/{self.exp['name']}/records.json").read_text())["sha256"])
+        self.assertIn("jobs/awl-verify-500-awl/", noted)
+
+    def test_the_server_still_gets_only_two_tries(self):
+        (self.lab / "outcomes.json").write_text(json.dumps({"500-awl": "noverdict", "500-awl-again-2": "noverdict", "500-awl-again-3": "pass"}))
+        self.killed("awl-verify-500-awl-again")
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertNotIn("awl-verify-500-awl-again-3", [r[0] for r in self.ran()])
+        self.assertEqual((self.state()[0]["status"], self.state()[0]["passed"]), ("infra", None))
+
+    def test_a_killed_first_attempt_leaves_both_tries(self):
+        (self.lab / "outcomes.json").write_text(json.dumps({"501-pi-again": "noverdict"}))
+        self.killed("awl-verify-501-pi")
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl", "501-pi", "501-pi-again", "501-pi-again-2", "502-pi", "503-awl"])
+        self.assertEqual(self.state()[1]["status"], "scored")
+
+    def test_a_second_try_from_before_this_rule_stays_as_it_was_recorded(self):
+        (self.lab / "outcomes.json").write_text(json.dumps({"500-awl": "noverdict", "500-awl-again": "noverdict"}))
+        self.assertEqual(self.ab("run")[0], 0)
+        ran, row = len(self.ran()), self.state()[0]
+        self.assertEqual((set(row) & {"more", "stopped"}, ab.again(row, row)), (set(), False))
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual(len(self.ran()), ran)
+
+
+class Unfinished(Prepared):
+    """A run that is still going gives no rate, only solved of finished of planned."""
+
+    def setUp(self):
+        super().setUp()
+        self.exp["rules"] = dict(rounds=1, text=["the rule"])
+        p = mock.patch.object(ab, "recording", return_value=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_one_of_two_tasks_is_no_score(self):
+        self.assertEqual(self.ab("run")[0], 0)
+        file = self.lab / "scorecard/filled/ab-t.json"
+        whole = file.read_text()
+        file.write_text(json.dumps(json.loads(whole)[:2]))
+        text = self.ab("report")[1]
+        self.assertNotIn("100.0", text)
+        self.assertNotRegex(text, r"[+-]\d+\.\d points")
+        for arm in ("awl", "pi"):
+            self.assertIn(f"- {arm}: solved 1 of 1 finished of 2 planned", text)
+        self.assertIn("**No verdict yet.**", text)
+        file.write_text(whole)
+        self.assertIn("| awl | 2 | 2 | 0 | 2 | 100.0 |", self.ab("report")[1])
+
+    def test_a_task_that_waits_for_its_second_try_is_not_a_zero(self):
+        tasks = {t: 1 for t in ("a", "b")}
+        good = dict(task="a", status="scored", passed=1, setup="local-llm", job="j")
+        spoiled = dict(good, task="b", status="infra", passed=None, spoiled=True)
+        text = index.score_text([good, spoiled], {"tb": list(tasks)})
+        self.assertIn("solved 1 of 1 finished of 2 planned attempts", text)
+        self.assertNotIn("|", text)
+
+    def test_one_round_of_two_is_no_score(self):
+        rows = [dict(task=t, status="scored", passed=1, job=t) for t in ("a", "b")]
+        text = index.score_text(rows, {"tb": ["a", "b"]}, planned={"a": 2, "b": 2})
+        self.assertIn("solved 2 of 2 finished of 4 planned attempts", text)
+        self.assertNotIn("|", text)
 
 
 class Watched(Setup):

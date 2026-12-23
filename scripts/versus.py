@@ -32,6 +32,8 @@ SECOND = ("Second try: Harbor repeats nothing. An attempt is spoiled when the la
           "broken off), when the relay that keeps the records was gone at the end, when no request was sent, when the container or the agent did not start, or when the grader gave no verdict. The proxy's and the relay's records decide this, for every harness "
           "by the same rule, before anybody looks at the verdict or the exit code. A spoiled attempt is run once more, and the last one counts. Its records are kept, and its calls and cost are reported apart. "
           "A failed call that the harness got over spoils nothing, and neither does a request that was refused as wrong. "
+          "Before every attempt the model server itself is asked for one token. While it does not answer, no attempt starts, and after 10 minutes the run stops, to go on later. "
+          "An attempt during which the runner itself was stopped uses up no try of either harness: it is run again, kept, and named in the report. "
           "Two kinds of gap are the harness's own and get no second try: a request that named an effort other than the experiment's, and a pass that left no trajectory to check.")
 LOAD = f"Load: the machine's load and free memory are recorded for every trial. Busy means {ab.BUSY}. Trials on a busy machine are named in the report and stay in it."
 PI_SETTINGS = ("Pi 1.10.0: contextWindow 262144 and maxTokens 32768 in models.json, reasoning true but no effort sent, text input only, no developer role and no store; --print, --mode json; "

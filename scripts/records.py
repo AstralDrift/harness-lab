@@ -257,7 +257,7 @@ def main(argv=None):
         out.mkdir(parents=True, exist_ok=True)
         if o.command == "check":
             lacks = {r["job"]: got for r in rows if (got := missing(r, lab))}
-            ran = [*rows, *(r["first"] for r in rows if "first" in r)]  # the attempts that were run once more are records too
+            ran = [*rows, *(x for r in rows for x in ab.attempts(r))]  # the attempts that were run once more are records too
             files = [f for r in ran for d in (lab / "jobs" / r["job"], lab / "jobs/attempts" / r["job"]) for f in d.rglob("*") if f.is_file() and not f.is_symlink()]
             files += [f for r in ran for f in logs(r, lab) if f.is_file()]
             sums = {}

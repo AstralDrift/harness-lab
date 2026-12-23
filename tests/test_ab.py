@@ -85,7 +85,7 @@ class Lab(TestCase):
         self.exp["arms"][1]["env"] = {"AWL_THINK_MAX": "64"}
         env = dict(HLAB_PROXY="http://secret-address", HLAB_MODEL="m", HLAB_EFFORT="xhigh", AWL_REPO=str(self.lab / "awl"),
                    AWL_THINK_MAX="host", TESTS=str(Path(__file__).parent), PATH=f"{self.lab}/bin:{os.environ['PATH']}")
-        for p in (mock.patch.dict(os.environ, env), mock.patch.object(ab, "reach", return_value=None), mock.patch.object(ab, "DATASET", pin),
+        for p in (mock.patch.dict(os.environ, env), mock.patch.object(ab, "reach", return_value=None), mock.patch.object(ab, "answers", return_value=None), mock.patch.object(ab, "DATASET", pin),
                   mock.patch.object(ab, "other_harbor", return_value=False)):
             p.start()
             self.addCleanup(p.stop)

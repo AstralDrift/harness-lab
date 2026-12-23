@@ -19,7 +19,7 @@ import sys
 sys.path.insert(0, {scripts!r})
 import ab
 ab.other_harbor = lambda: False
-ab.reach = lambda model: None
+ab.reach = ab.answers = lambda model: None
 ab.unpinned = lambda lab: []
 sys.exit(ab.main())
 '''
