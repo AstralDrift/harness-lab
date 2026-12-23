@@ -269,7 +269,7 @@ class Numbers(Lab):
 
 class Run(Lab):
     def test_batch(self):
-        self.outcomes(_501="500", _502="crash", _503="timeout", _505="fail")
+        self.outcomes(_501="500-last", _502="crash", _503="timeout", _504="500", _505="fail")
         code, _, err = self.ab("run")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual([r[:2] for r in self.ran()], [
@@ -282,7 +282,7 @@ class Run(Lab):
                          (str(self.lab / "new"), "xhigh", "0", "http://secret-address/run/awl-verify-501-new"))
         rows = self.state()
         self.assertEqual([(r["status"], r["passed"], r["reason"]) for r in rows], [
-            ("scored", 1, None), ("infra", None, "proxy status 500 on 1 of 2 calls"),
+            ("scored", 1, None), ("infra", None, "the model server failed the last request (status 500), 1 of 2 in all"),
             ("infra", None, "Harbor ended without a trial result"), ("timeout", 0, None), ("scored", 1, None), ("scored", 0, None)])
         self.assertEqual({k: rows[0][k] for k in ab.COUNTS}, dict(calls=2, tokens=90, seconds=3.0, prompt=3000, cached=1400))
         self.assertEqual((rows[0]["arm"], rows[0]["sha256"]), ("old", self.exp["arms"][0]["sha256"]))
