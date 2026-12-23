@@ -116,6 +116,16 @@ class Ledger(TestCase):
         with self.assertRaisesRegex(ab.Refused, "2 of 2 trials started, 1 without"):
             ledger.entry("x", "h", got, "old", 2, "m", "e", PRICE)
 
+    def test_trials_that_do_not_belong_together_are_refused(self):
+        six = [(t, 1, 1, 10, 6) for t in "abcdef"]
+        for text, change in (("needs two arms", lambda got: got[3].update(arm="third")), ("more than one binary or setting", lambda got: got[3].update(sha256="other")),
+                             ("does not pair with its neighbour", lambda got: got[3].update(task="z")), ("does not pair with its neighbour", lambda got: got[3].update(pair=0)),
+                             ("no trial has a result", lambda got: [r.pop("window") for r in got])):
+            got = rows(*six)
+            change(got)
+            with self.assertRaisesRegex(ab.Refused, text):
+                ledger.entry("x", "h", got, "old", 12, "m", "e", PRICE)
+
     def test_append_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "x.jsonl"
