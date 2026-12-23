@@ -88,6 +88,8 @@ def board_rules(tasks, rounds, harnesses, purpose=None, known=None, settings=())
     """The same under the public board's setup, where a task mostly comes once. scripts/index.py gives the scores."""
     out = [f"Setup: the public local model board's ({board_setup.NAME}, scripts/board_setup.py): {board_setup.WINDOW} tokens of context, replies of up to {board_setup.REPLY}, "
            "no effort or sampling named in any request, 2.5 times each task's time limits.",
+           "Git history: on a DeepSWE task every commit later than the task's base commit is removed from /app/.git before the agent starts, for every harness, as the board's runner does it. "
+           "A Terminal-Bench task keeps its /app/.git as it ships, for every harness, since the board's runner removes nothing there.",
            f"Order: shuffled once with the seed {board_setup.SEED}, the tasks awl was developed with dealt evenly over {board_setup.PARTS} equal stretches.",
            "Settings: both are told the same window and the same longest reply. Each otherwise keeps its shipped defaults, but for what is named here.", *settings]
     known, used = known or {}, [t for t in tasks if (known or {}).get(t)]

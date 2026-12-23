@@ -104,6 +104,38 @@ class Setup(Lab):
             self.assertEqual(ab.refresh(row, self.lab / "jobs")["status"], status)
 
 
+class History(Setup):
+    def installed(self, how):
+        """The commands that the adapter's install sends as root."""
+        sent = []
+
+        class Agent:
+            async def install(self, environment):
+                sent.append("own install")
+
+            async def exec_as_root(self, environment, command):
+                sent.append(command)
+
+        class Board(board_setup.NoHistory, Agent):
+            pass
+        with mock.patch.dict(os.environ, HLAB_HISTORY=how):
+            asyncio.run(Board().install(None))
+        return sent
+
+    def test_only_deepswe_loses_its_history_as_on_the_board(self):
+        self.assertEqual(self.installed("keep"), ["own install"])
+        self.assertEqual(self.installed("strip"), ["own install", board_setup.STRIP])
+        (self.lab / "bin/harbor").write_text((self.lab / "bin/harbor").read_text().replace(
+            'with open("ran.jsonl"', 'open("history", "a").write(os.environ["HLAB_HISTORY"] + " ")\nwith open("ran.jsonl"'))
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual((self.lab / "history").read_text(), "keep " * 4)  # Terminal-Bench, awl and Pi alike
+        with mock.patch.object(board_setup, "SWE", self.lab / "swe"):
+            (self.lab / "swe/tasks/made-up").mkdir(parents=True)
+            self.assertEqual([board_setup.history(t) for t in ("made-up", "x")], ["strip", "keep"])
+        rules = " ".join(versus.board_rules(["x"], 1, ["awl"])["text"])
+        self.assertIn("A Terminal-Bench task keeps its /app/.git as it ships", rules)
+
+
 class SecondTry(Setup):
     """The same failures of the model server for awl and for Pi. The two end differently: awl exits 1 and Pi exits 0."""
 

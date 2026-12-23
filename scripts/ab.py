@@ -519,6 +519,8 @@ def launch(t, lab, repo, lock):
         env["PYTHONPATH"] = str(HERE)
         window = t["env"].get("WINDOW") or os.environ["HLAB_CTX"]
         agent = ["-m", "openai/" + t["model"], *(x.replace("WINDOW", window) for x in AGENTS[t["agent"]][1])]
+    if "setup" in t:
+        env["HLAB_HISTORY"] = board_setup.history(t["task"])
     cmd = ["harbor", "run", "--yes", "--job-name", t["job"], "--jobs-dir", str(lab / "jobs"),
            "-p", str(task_folder(t, lab, t["task"]).parent), "-n", "1", "-k", "1", "-r", "0" if fair(t) else "2", "-e", "docker",
            *place, *agent, "-i", t["task"]]

@@ -39,7 +39,9 @@ SNAPSHOT = ('sed -i "s/FakeListChatModel(responses=/FakeListChatModel(output_ver
             "/app/libs/core/tests/unit_tests/runnables/__snapshots__/test_runnable.ambr || exit 8\n")
 FIXES = {"narwhals-rolling-window-suite": POLARS, "skrub-duration-encoding": POLARS, "langchain-request-coalescing": SNAPSHOT}
 AFTER = 'log "test.patch applied"\n'
-# Before the agent starts: no history later than the task's base commit, so the upstream solution cannot be read from it.
+# Before the agent starts on a DeepSWE task: no history later than the task's base commit, so the upstream solution cannot be read
+# from it. The board's runner does this in its DeepSWE profile alone (HF_JOBS_START_EXEC in harbor_hf/benchmarks/deep_swe.yaml, read at
+# d6dac67). Its profile for Terminal-Bench 2.1 leaves /app/.git as the task ships it, and so does this lab.
 STRIP = ("[ -d /app/.git ] || exit 0; cd /app && git config --global --add safe.directory /app && "
          "for r in $(git remote); do git remote remove \"$r\"; done && "
          "git for-each-ref --format='%(refname)' --no-merged HEAD | xargs -r -n1 git update-ref -d && "
@@ -48,11 +50,12 @@ STRIP = ("[ -d /app/.git ] || exit 0; cd /app && git config --global --add safe.
 
 
 class NoHistory:
-    """For an agent's adapter: runs STRIP after its install."""
+    """For an agent's adapter: runs STRIP after its install, if the task is one of DeepSWE's. ab.py says which it is, in HLAB_HISTORY."""
 
     async def install(self, environment):
         await super().install(environment)
-        await self.exec_as_root(environment, command=STRIP)
+        if os.environ["HLAB_HISTORY"] == "strip":
+            await self.exec_as_root(environment, command=STRIP)
 
 
 def git(*args, folder=SWE, **env):
@@ -122,6 +125,11 @@ def ordered(names):
 
 def is_swe(task):
     return (SWE / "tasks" / task).is_dir()
+
+
+def history(task):
+    """What becomes of the git history in the task's container: `strip` or `keep`, the same for every harness."""
+    return "strip" if is_swe(task) else "keep"
 
 
 def folder(lab, task):
