@@ -24,6 +24,8 @@ class Awl:
         await environment.upload_file(file, "/instruction")
         await self.exec_as_agent(environment, command='p=$(cat /instruction) && awl -p "$p"')
 '''
+# Stands in for Docker, which holds no container. The machine's own is never asked: it may be busy, stuck or not there.
+DOCKER = '#!/bin/sh\necho "$@" >>"${0%/*}/../docker.log"\n'
 # Stands in for Harbor. The trial's outcome comes from outcomes.json, keyed by job number.
 HARBOR = '''#!/usr/bin/env python3
 import json, os, pathlib, sys
@@ -71,7 +73,9 @@ class Lab(TestCase):
         (self.lab / "cache/gateway-net.yaml").touch()
         (self.lab / "awl/arena/harbor/awl_agent.py").write_text(ADAPTER)
         (self.lab / "bin/harbor").write_text(HARBOR)
-        (self.lab / "bin/harbor").chmod(0o755)
+        (self.lab / "bin/docker").write_text(DOCKER)
+        for name in ("harbor", "docker"):
+            (self.lab / "bin" / name).chmod(0o755)
         self.outcomes()
         for name in ("old", "new"):
             (self.lab / name).write_bytes(name.encode() + b"\0AWL_THINK_MAX\0AWL_PROFILE\0AWL_SYSTEM\0AWL_REASONING\0")
@@ -243,6 +247,10 @@ class Run(Lab):
         self.assertIn("- awl-verify-500-old x: a pass without a trajectory", self.ab("report")[1])
         next((self.lab / "jobs/awl-verify-502-new").glob("*__*/agent/trajectory.json")).unlink()
         self.assertEqual(ab.refresh(self.state()[2], self.lab / "jobs")["status"], "scored")  # a miss needs no such check
+
+    def test_leftovers_are_looked_for_once_and_not_in_the_machines_docker(self):
+        self.ab("run")
+        self.assertEqual((self.lab / "docker.log").read_text(), "ps -q\n")
 
     def test_resume_recovers_finished_trial(self):
         self.outcomes(_501="crash", _502="crash", _503="crash")

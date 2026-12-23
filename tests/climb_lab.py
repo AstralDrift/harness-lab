@@ -215,6 +215,7 @@ class ClimbCase(TestCase):
         write(cls.here / "bin/zig", ZIG, 0o755)
         write(cls.here / "bin/mise", "#!/bin/sh\nexit 1\n", 0o755)
         write(cls.here / "bin/harbor", HARBOR, 0o755)
+        write(cls.here / "bin/docker", "#!/bin/sh\n", 0o755)  # no container; the machine's own Docker is never asked
         write(cls.here / "bin/boss", BOSS, 0o755)
         write(cls.here / "outcomes.json", json.dumps({"ref": ["pass", 9000], "control": ["pass", 9000], "else": ["pass", 5000]}))
         write(cls.here / "replies.json", "[]")
