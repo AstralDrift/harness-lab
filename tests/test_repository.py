@@ -1,0 +1,112 @@
+"""Promises about the repository's own files that were only written down before."""
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from unittest import TestCase
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import diffgate
+from score import read_list
+
+LEDGER = "scorecard/experiments.jsonl"
+BEFORE_THE_RULE = {"simple041"}  # accepted when one trial was enough
+PRIVATE = re.compile(r"/home/(?!climb\b)\w+|/Users/\w+|[\w.+-]+@[\w-]+\.[a-z]{2,}\b|\b192\.168\.\d+\.\d+|-----BEGIN [A-Z ]*PRIVATE KEY"
+                     r"|\b(?:gh[pousr]_|github_pat_|hf_|sk-)\w{20,}")
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, check=True).stdout
+
+
+def lost_lines(old, new):
+    """What went wrong between an earlier ledger and a later one. Lines may only be added, also by a merge of two branches."""
+    rest = iter(new)
+    return [x[:60] for x in old if x not in rest]
+
+
+def ledger_problems(lines):
+    """Lines that ledger.py could not have written."""
+    out, before = [], {}
+    for x in lines:
+        name, first = x["name"], before.get(x.get("confirms"))
+        if name in before:
+            out.append(f"{name} appears twice")
+        if x["verdict"] not in ("accepted", "confirm", "rejected", "repeat"):
+            out.append(f"{name}: no such verdict")
+        if x["verdict"] == "accepted" and "rule_verdict" in x:
+            out.append(f"{name}: accepted by hand")
+        if x["verdict"] == "accepted" and "confirms" not in x and name not in BEFORE_THE_RULE:
+            out.append(f"{name}: accepted after one trial")
+        if "confirms" in x:
+            if not first or first["verdict"] not in ("accepted", "confirm"):
+                out.append(f"{name}: confirms no first success")
+            elif set(first["tasks"]) & set(x["tasks"]) or any(first[k][f] != x[k][f] for k in ("reference", "candidate") for f in ("sha256", "env")):
+                out.append(f"{name}: not the same change on other tasks")
+        before[name] = x
+    return out
+
+
+class Repository(TestCase):
+    def versions(self, path):
+        """The file in every commit that changed it, oldest first."""
+        try:
+            if git("rev-parse", "--is-shallow-repository").strip() != "false":
+                raise OSError
+            return [git("show", f"{c}:{path}") for c in git("log", "--reverse", "--format=%H", "--", path).split()]
+        except (OSError, subprocess.CalledProcessError):
+            if os.environ.get("CI"):
+                self.fail("no git history to compare with")
+            self.skipTest("no git history to compare with")
+
+    def test_the_ledger_only_grows(self):
+        now = (ROOT / LEDGER).read_text().splitlines()
+        for old in self.versions(LEDGER):
+            self.assertEqual(lost_lines(old.splitlines(), now), [])
+        self.assertEqual(lost_lines(["a", "b"], ["a", "c", "b"]), [])
+        self.assertEqual((lost_lines(["a", "b"], ["a", "B"]), lost_lines(["a", "b"], ["b"])), (["b"], ["a", "b"]))
+
+    def test_no_line_is_written_by_hand(self):
+        lines = [json.loads(x) for x in (ROOT / LEDGER).read_text().splitlines()]
+        self.assertEqual(ledger_problems(lines), [])
+        new = dict(lines[-1], name="new")
+        for change, problem in ((dict(verdict="accepted"), "accepted after one trial"), (dict(verdict="accepted", confirms="simple041"), "not the same change"),
+                                (dict(verdict="accepted", confirms="gone"), "confirms no first success"), (dict(verdict="accepted", rule_verdict="rejected"), "by hand"),
+                                (dict(name="simple041"), "appears twice"), (dict(verdict="good"), "no such verdict")):
+            self.assertIn(problem, " ".join(ledger_problems([*lines, {**new, **change}])))
+
+    def test_frozen_lists_take_no_new_task(self):
+        """A task may leave a frozen list, when it has informed a change. None may enter one."""
+        for name in ("confirm", "heldout"):
+            now = set(read_list(ROOT / f"tasks/{name}.txt"))
+            for old in self.versions(f"tasks/{name}.txt"):
+                self.assertEqual(now - set(old.splitlines()), set())
+
+    def test_no_withheld_name_where_a_model_reads(self):
+        pattern = diffgate.task_pattern(read_list(ROOT / "tasks/confirm.txt") + read_list(ROOT / "tasks/heldout.txt"))
+        files = [p for d in ("prompts", "skills", "scripts") for p in (ROOT / d).rglob("*") if p.is_file() and p.suffix != ".pyc"]
+        for p in [*files, *ROOT.glob("*.md"), *(ROOT / "scorecard").glob("*.md")]:
+            self.assertEqual(set(pattern.findall(p.read_text())), set(), p.name)
+
+    def test_nothing_private(self):
+        for name in git("ls-files", "-z").split("\0"):
+            if name and (ROOT / name).is_file():
+                self.assertEqual(PRIVATE.findall((ROOT / name).read_text()), [], name)
+
+    def test_what_the_documents_point_to_exists(self):
+        for p in ROOT.rglob("*.md"):
+            if {"cache", "jobs", "climbs", "filled"} & set(p.relative_to(ROOT).parts):
+                continue
+            text = p.read_text()
+            for link in re.findall(r"\]\((?!https?:|#)([^)#\s]+)", text):
+                self.assertTrue((p.parent / link).exists(), f"{p.name}: {link}")
+            for name in re.findall(r"(?<![\w/.-])(?:scripts|tasks|prompts|compose)/[\w./-]+\.(?:py|sh|txt|md|json)\b", text):
+                self.assertTrue((ROOT / name).exists() or (p.parent / name).exists(), f"{p.name}: {name}")
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()
