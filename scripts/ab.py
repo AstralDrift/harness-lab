@@ -13,7 +13,7 @@ README.md, "Paired experiments", has the file format. State: scorecard/filled/ab
 Trial status: scored (a verdict), timeout (Harbor's agent timeout; a pass only if the verifier still
 passed, as in score.py), infra (no verdict, a non-200 or missing proxy call, wrong effort, a pass without a trajectory; left out),
 pending (no trial result yet). An infra trial keeps its job number and is never rerun, except in an experiment with rules, where a
-trial that the model server or the machine spoiled is run once more as JOB-again (ended_by_server(), again()). An attempt during which
+trial that the model server or the machine (a full disk too) spoiled is run once more as JOB-again (ended_by_server(), again()). An attempt during which
 this script was stopped uses up no try: the next is JOB-again, then JOB-again-2 and so on, and all of them are reported. With --jobs a
 non-200 call is a note, not a gap, as in score.py: those harnesses may have retried it. The same holds for every arm,
 awl's too, of an experiment with another harness in it.
@@ -35,6 +35,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from functools import lru_cache
 from pathlib import Path
 
 import board_setup
@@ -63,6 +64,7 @@ LOOK = 0.5  # seconds between two looks at the running trial's folder
 TRIES = 2  # for every harness, when the model server or the machine spoils an attempt
 ENGINE_WAIT, ENGINE_ASK = 600, 10  # seconds to wait for a model server that does not answer, and between two questions
 STOPPED = "this script was stopped during the attempt, which uses up no try"
+ROOM, FULL = 10, 2  # GB free on the disks of jobs/ and of Docker: a try starts with at least ROOM, and a failure with less than FULL is the disk's
 MAX_GAPS = 3  # consecutive infrastructure gaps before `run` stops instead of using up the schedule
 
 
@@ -235,6 +237,31 @@ def wait_for_engine(model, job):
         time.sleep(ENGINE_ASK)
 
 
+@lru_cache(maxsize=1)
+def disks(lab):
+    """The folders whose disks a trial fills: jobs/, and where Docker keeps images and containers."""
+    try:
+        root = subprocess.run(["docker", "info", "--format", "{{.DockerRootDir}}"], capture_output=True, text=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        root = ""
+    return [lab / "jobs", *([Path(root)] if root else [])]
+
+
+def free(lab):
+    """GB free on the fuller of these disks. One that cannot be looked at, as when Docker runs in a machine of its own, is not counted."""
+    out = []
+    for folder in disks(lab):
+        with contextlib.suppress(OSError):
+            out.append(shutil.disk_usage(folder).free / 1e9)
+    return min(out, default=math.inf)
+
+
+def no_room(lab):
+    """Why no try may start now, or None."""
+    left = free(lab)
+    return f"only {left:.0f} GB free on the disk of jobs/ or of Docker, and a try needs {ROOM}" if left < ROOM else None
+
+
 def task_folder(row, lab, task):
     return board_setup.folder(lab, task) if "setup" in row else lab / "cache/terminal-bench-2-1/tasks" / task
 
@@ -360,6 +387,8 @@ def check(exp, trials, state, lab, adapter):
     elif "rules" in exp and os.environ.get("HLAB_PROXY") and not recording():
         bad.append("requests and replies would not be kept: take HLAB_PROXY from scripts/record-up.sh")
     bad += unpinned(lab)
+    if problem := no_room(lab):
+        bad.append(problem)
     if "setup" in exp:
         bad += board_setup.unpinned(exp["tasks"])
         if os.environ.get("HLAB_CTX") != str(board_setup.WINDOW):
@@ -560,6 +589,8 @@ def refresh(row, jobs):
     new.update(unattributed_calls=len(logged) - new["calls"], retries=retries(jobs, row["job"]))
     if row.get("relay_lost"):  # what failed after that is in no record
         new.update(status="infra", reason="the relay was gone when the trial ended", passed=None, spoiled=True)
+    if "disk_full" in row and not new["passed"]:
+        new.update(status="infra", reason=f"the disk was full during the trial ({row['disk_full']} GB free)", passed=None, spoiled=True)
     if new.get("trial_task", row["task"]) != row["task"]:
         new.update(status="infra", reason=f"the job ran {new['trial_task']}")
     return new
@@ -653,10 +684,13 @@ def save(path, state):
 
 
 class Machine:
-    """The machine's load while a trial runs, looked at every few seconds."""
+    """The machine's load and its free disk space while a trial runs, looked at every second."""
+
+    def __init__(self, lab):
+        self.lab = lab
 
     def __enter__(self):
-        self.loads, self.free, self.done = [], [], threading.Event()
+        self.loads, self.free, self.room, self.done = [], [], [], threading.Event()
         self.thread = threading.Thread(target=self.watch, daemon=True)
         self.look()
         self.thread.start()
@@ -665,9 +699,10 @@ class Machine:
     def look(self):
         self.loads.append(os.getloadavg()[0])
         self.free.append(int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) / 1e6)
+        self.room.append(free(self.lab))
 
     def watch(self):
-        while not self.done.wait(5):
+        while not self.done.wait(1):
             self.look()
 
     def __exit__(self, *_):
@@ -677,6 +712,11 @@ class Machine:
 
     def told(self):
         return dict(start=round(self.loads[0], 1), end=round(self.loads[-1], 1), mean=round(mean(self.loads), 1), peak=round(max(self.loads), 1), least_free_gb=round(min(self.free), 1))
+
+
+def full(room):
+    """What a trial's row says of the disk: nothing, unless it ran full."""
+    return dict(disk_full=round(room, 1)) if room < FULL else {}
 
 
 def busy(load):
@@ -767,7 +807,7 @@ def run(exp, trials, state_path, lab, repo, only=None):
             row = state.get(job)
             if row and (row.get("closed") or (jobs / row["job"]).exists() or (jobs / "proxy" / (row["job"] + ".jsonl")).exists()):
                 seen = row.get("closed")
-                row = refresh(dict(row, closed=True), jobs)
+                row = refresh(dict(row, closed=True, **({} if seen else full(free(lab)))), jobs)
                 if not seen and cut_short(row, jobs):
                     row.update(stopped=True, reason=STOPPED)
                 state[job] = row
@@ -782,18 +822,21 @@ def run(exp, trials, state_path, lab, repo, only=None):
             row = state.get(job)
             while row is None or not row.get("closed") or again(t, row):
                 one = next_attempt(t, row, jobs)
-                if one["job"] != job and (problem := reach(exp["model"])):
+                if one["job"] != job and (problem := reach(exp["model"]) or no_room(lab)):
                     raise Refused(f"{problem}; run again to give {job} its next try")
                 if fair(t):
                     wait_for_engine(exp["model"], one["job"])
                 state[job] = one
+                kept = jobs / ".room"  # given up after the try, so that a full disk still takes the line that says so
+                kept.write_bytes(os.urandom(1_000_000))
                 save(state_path, state)
                 print("start", one["job"], t["task"], flush=True)
-                with Machine() as machine:
+                with Machine(lab) as machine:
                     code = launch(one, lab, repo, lock)
+                kept.unlink(missing_ok=True)
                 if "rules_sha256" in one and not recording():
                     one["relay_lost"] = True
-                row = state[job] = refresh(dict(one, closed=True, harbor_exit=code, load=machine.told()), jobs)
+                row = state[job] = refresh(dict(one, closed=True, harbor_exit=code, load=machine.told(), **full(min(machine.room))), jobs)
                 save(state_path, state)
                 print(json.dumps(dict(row, failed_tests=len(row["failed_tests"]))), flush=True)  # their names stay in the state file
             gaps = gaps + 1 if row["status"] == "infra" else 0

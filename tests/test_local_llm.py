@@ -290,6 +290,90 @@ fake_trials.trial(pathlib.Path("jobs"), job, task, "pass" if up else "fail", cal
         self.assertFalse((self.lab / "asked").exists())
 
 
+class FullDisk(Prepared):
+    """The disk fills up while a trial runs. That is no harness's doing, so it counts against none."""
+
+    def fills(self, when, kind="fail", back=None):
+        """The trials for which `when` (Python, on job) holds end like this with 0.1 GB free. `back`: the GB free again before they end."""
+        file = self.lab / "bin/harbor"
+        file.write_text(file.read_text().replace('fake_trials.trial(pathlib.Path("jobs"), job, task, kind)', f"""
+if {when}:
+    import time
+    kind = {kind!r}
+    pathlib.Path("free").write_text("0.1")
+    if {back!r}:
+        time.sleep(1.5)
+        pathlib.Path("free").write_text({str(back)!r})
+fake_trials.trial(pathlib.Path("jobs"), job, task, kind)"""))
+
+    def names(self):
+        return [r[0].split("-", 2)[2] for r in self.ran()]
+
+    def test_no_try_starts_without_room(self):
+        (self.lab / "free").write_text("4")
+        self.assertIn("4 GB free", self.ab("check")[2])
+        code, _, err = self.ab("run")
+        self.assertEqual((code, self.names()), (1, []))
+        self.assertIn("4 GB free", err)
+        (self.lab / "free").write_text("40")
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual(self.names(), ["500-awl", "501-pi", "502-pi", "503-awl"])
+
+    def test_a_failure_on_a_full_disk_is_run_again_for_both(self):
+        self.fills('job in ("awl-verify-500-awl", "awl-verify-501-pi")', back=50)
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual(self.names(), ["500-awl", "500-awl-again", "501-pi", "501-pi-again", "502-pi", "503-awl"])
+        self.assertEqual([(r["status"], r["passed"]) for r in self.state()], [("scored", 1)] * 4)
+        text = self.ab("report")[1]
+        for arm, job in (("awl", "500-awl"), ("pi", "501-pi")):
+            self.assertRegex(text, rf"- {arm}: 1 attempts, 2 calls, .* awl-verify-{job} x: the disk was full")
+
+    def test_a_disk_that_stays_full_stops_the_run_and_costs_no_try(self):
+        for kind, reason in (("fail", "the disk was full"), ("timeout", "the disk was full"), ("crash", "Harbor ended without")):
+            with self.subTest(kind):
+                self.doCleanups()
+                self.setUp()
+                self.fills('job == "awl-verify-500-awl"', kind) if kind != "crash" else (self.lab / "bin/harbor").write_text((self.lab / "bin/harbor").read_text().replace(
+                    'if kind == "crash":', 'if job == "awl-verify-500-awl":\n    pathlib.Path("free").write_text("0.1")\n    sys.exit(1)\nif kind == "crash":'))
+                code, _, err = self.ab("run")
+                self.assertEqual((code, self.names()), (1, ["500-awl"]))
+                self.assertIn("run again to give awl-verify-500-awl its next try", err)
+                self.assertEqual((self.state()[0]["status"], self.state()[0]["passed"]), ("infra", None))
+                self.assertIn(reason, self.state()[0]["reason"])
+                (self.lab / "free").write_text("50")
+                self.assertEqual(self.ab("run")[0], 0)
+                self.assertEqual(self.names(), ["500-awl", "500-awl-again", "501-pi", "502-pi", "503-awl"])
+                self.assertEqual([r["passed"] for r in self.state()], [1, 1, 1, 1])
+
+    def test_a_task_solved_on_a_full_disk_stays_solved_and_a_failure_with_room_a_failure(self):
+        self.fills('job == "awl-verify-500-awl"', "pass", back=50)
+        (self.lab / "outcomes.json").write_text(json.dumps({"501-pi": "fail"}))
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual(self.names(), ["500-awl", "501-pi", "502-pi", "503-awl"])
+        self.assertEqual([(r["status"], r["passed"]) for r in self.state()[:2]], [("scored", 1), ("scored", 0)])
+
+    def test_there_is_room_to_write_the_outcome_down(self):
+        """The rest of a full disk is not enough for the state file, and without it the failure would count when the run goes on."""
+        self.fills('job == "awl-verify-500-awl"')
+        save, held = ab.save, []
+
+        def full(path, state):
+            held.append((next(iter(state.values()), {}).get("closed", False), sum(f.stat().st_size for f in (self.lab / "jobs").glob(".room"))))
+            save(path, state)
+        with mock.patch.object(ab, "save", full):
+            self.ab("run")
+        self.assertEqual(held, [(False, 1_000_000), (True, 0)])
+
+
+class FullDiskOfAwls(Lab):
+    def test_awl_against_awl_leaves_it_out_with_its_pair(self):
+        FullDisk.fills(self, 'job == "awl-verify-501-new"', back=50)
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual([r["status"] for r in self.state()], ["scored", "infra", *["scored"] * 4])
+        self.assertIn("2 complete pairs of 3", self.ab("report")[1])
+        self.assertIn("- awl-verify-501-new x: the disk was full", self.ab("report")[1])
+
+
 class Stopped(Prepared):
     """The runner is killed while a trial runs."""
 
@@ -490,6 +574,8 @@ class Rules(TestCase):
         self.assertNotIn("wins on solves", text(6, ["awl", "pi"], "causes"))
         self.assertIn("wins on solves", text(88, ["awl", "pi"], None))
         self.assertIn("run once more", text(88, ["awl", "pi"], None))
+        for who in (["awl", "pi"], ["awl"], ["pi"]):
+            self.assertIn("A task not solved while less than 2 GB were free there is spoiled too, for every harness", text(88, who, None))
         self.assertNotIn("not run again", text(88, ["awl", "pi"], None))
         self.assertNotIn("60 pairs", text(88, ["awl", "pi"], None))
 

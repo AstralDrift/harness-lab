@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 from unittest import TestCase, mock
 
@@ -86,9 +87,14 @@ class Lab(TestCase):
         env = dict(HLAB_PROXY="http://secret-address", HLAB_MODEL="m", HLAB_EFFORT="xhigh", AWL_REPO=str(self.lab / "awl"),
                    AWL_THINK_MAX="host", TESTS=str(Path(__file__).parent), PATH=f"{self.lab}/bin:{os.environ['PATH']}")
         for p in (mock.patch.dict(os.environ, env), mock.patch.object(ab, "reach", return_value=None), mock.patch.object(ab, "answers", return_value=None), mock.patch.object(ab, "DATASET", pin),
-                  mock.patch.object(ab, "other_harbor", return_value=False)):
+                  mock.patch.object(ab, "other_harbor", return_value=False), mock.patch.object(ab.shutil, "disk_usage", self.disk)):
             p.start()
             self.addCleanup(p.stop)
+
+    def disk(self, path):
+        """The machine's own disk is never looked at. A test may write how many GB are free."""
+        file = self.lab / "free"
+        return types.SimpleNamespace(free=1e9 * float(file.read_text() if file.exists() else 100))
 
     def patch(self, name):
         return self.lab / (hashlib.sha256((self.lab / name).read_bytes()).hexdigest() + ".patch")
@@ -313,7 +319,8 @@ class Run(Lab):
 
     def test_leftovers_are_looked_for_once_and_not_in_the_machines_docker(self):
         self.ab("run")
-        self.assertEqual((self.lab / "docker.log").read_text(), "ps -q\n")
+        self.assertEqual((self.lab / "docker.log").read_text().splitlines().count("ps -q"), 1)
+        self.assertEqual({x.split()[0] for x in (self.lab / "docker.log").read_text().splitlines()} - {"info"}, {"ps"})
 
     def test_resume_recovers_finished_trial(self):
         self.outcomes(_501="crash", _502="crash", _503="crash")

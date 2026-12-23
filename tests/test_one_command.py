@@ -15,12 +15,13 @@ import record
 from test_ab import ADAPTER, Lab
 
 AB = '''"""The real ab.py, apart from the checks that look at this machine and its model server."""
-import sys
+import sys, types
 sys.path.insert(0, {scripts!r})
 import ab
 ab.other_harbor = lambda: False
 ab.reach = ab.answers = lambda model: None
 ab.unpinned = lambda lab: []
+ab.shutil.disk_usage = lambda path: types.SimpleNamespace(free=1e11)
 sys.exit(ab.main())
 '''
 DOCKER = '''#!/bin/sh

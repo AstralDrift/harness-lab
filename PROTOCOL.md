@@ -45,7 +45,7 @@ These are part of the result. Write them on every scorecard.
 
 An experiment that `scripts/versus.py` writes carries its own rules, and they replace two of the rules above. README.md, "Against the public local model board", has the details.
 
-- Harbor's retries are off (`-r 0`). `ab.py` repeats a trial once when the model server or the machine spoiled it, by the proxy's and the relay's records and never by the harness's exit code. It starts no attempt while the model server does not answer. An attempt during which `ab.py` was stopped uses up no try. Every attempt is kept and reported. The rule is the same for every harness.
+- Harbor's retries are off (`-r 0`). `ab.py` repeats a trial once when the model server or the machine spoiled it, by the proxy's and the relay's records and never by the harness's exit code. It starts no attempt while the model server does not answer or less than 10 GB of disk are free. A task that was not solved on a full disk (less than 2 GB free at any time) is a spoiled attempt, and in an experiment without rules a gap. An attempt during which `ab.py` was stopped uses up no try. Every attempt is kept and reported. The rule is the same for every harness.
 - Under the setup `local-llm` the time limits are 2.5 times the task's, the window is 262,144 tokens, a reply holds up to 32,768, no request names an effort, and CPUs and memory are limited per task. Results under it are never mixed with those of a Glimmer cell at `xhigh`.
 
 - No page, report or score holds content or names from a task's tests or solution. A text that may hold some is left out whole (`scripts/hidden.py`).
