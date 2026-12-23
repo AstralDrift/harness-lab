@@ -21,7 +21,6 @@ Nothing here commits, pushes, opens a pull request or touches the model server. 
 import argparse
 import contextlib
 import fcntl
-import hashlib
 import io
 import json
 import os

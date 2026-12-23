@@ -1,0 +1,5 @@
+# Lint tools for tests/lint.sh, the same here and in CI. The scripts and tests need none of them.
+[tools]
+ruff = "0.17.1"
+shellcheck = "0.11.0"
+actionlint = "1.7.12"
