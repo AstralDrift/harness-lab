@@ -129,10 +129,11 @@ T0 and the integrity check must also pass. Know what the guardrail misses. In a 
 
 ### Gotchas, each met in this lab
 
-- **A grader that never ran looks like a miss.** Its own download can fail, and the reward stays 0. It happened in 2 of 560 trials. `score.py` lists these as gaps, but `ab.py` counts them as misses. `climb.py` turns such an experiment into a repeat. By hand, check every new miss for a missing `verifier/ctrf.json`.
+- **A grader that never ran looks like a miss.** Its own download can fail, and the reward stays 0. It happened in 2 of 560 trials. `score.py` and `ab.py` list these as gaps, not misses.
 - **Mixed CPU policies are not comparable.** Older jobs ran under the task's CPU limit, newer ones on the whole host. `HLAB_CPU` sets it. Never pair one with the other.
 - **A server can end with the harness.** Some tasks need a process that still runs when the grader starts. If awl stops its background commands at exit, a correct solution fails. Look for this before blaming the model.
-- **Cached context is the main cost.** Over 259 saved awl trials it was 75% of the cost, output 17% and uncached input 8%. Each request sends the whole conversation again, so fewer turns and shorter tool output save more than shorter answers.
+- **Cached context is the main cost.** Over 259 saved awl trials it was 75% of the cost, output 17% and uncached input 8%. Each request sends the whole conversation again, so what matters is the number of turns and how long the conversation gets. Keeping 12 KB of a long output, not 20 KB, saved nothing measurable (outcap041).
+- **A change nobody used measures noise.** In todo041 no trial called the tool that had changed, and the cost still moved by 25% over 12 pairs. Count uses of the feature in saved trials before choosing tasks, and again before reading the result.
 
 ## 4. Self-improvement
 

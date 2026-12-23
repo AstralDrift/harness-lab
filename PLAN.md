@@ -13,6 +13,26 @@ What is not built yet, and why. What is built is in the code, `tests/`, and the 
 
 Every step that sends a completion waits for a free model slot.
 
+## STATUS, 2026-12-23: plateau, six rejected changes since the last accepted one
+
+**Standing.** One accepted change: simple041, 27% less cost at equal solves over 24 pairs. Its interval only just excludes 0, and todo041, a near A/A run, moved by 25% over 12 pairs with nothing to cause it. simpleconfirm043 repeats simple041 on the confirm list. On wide20, one attempt per task, awl 0.3.0 solved 14 at 815 units per trial and Pi 16 at 517. No current awl build has been run against another harness.
+
+**What limits further gains**, over 180 awl trials (jobs 170 to 353, mixed builds and tasks, long tasks over-represented):
+
+- 77% of the cost is cached context sent again, 16% output, 7% new input. Requests with a prompt over 128K tokens are 44% of the cost.
+- Two long tasks, make-mips-interpreter and schemelike-metacircular-eval, are 71% of the cost in 12 of the 180 trials.
+- The rejected levers went for small parts: missing commands, less of a long output, servers kept at exit, a checking rule, a literal-values rule. A window cap alone (ctx128-041) cut cost by 46% and lost 2 of 3 pairs.
+- One task's cost varies about threefold between its cheapest and dearest run. Twelve pairs show only a large effect.
+
+**Remaining levers, cheapest first**
+
+1. A 128K cap with a summary written by the model: no code, handover043 is queued. If it loses solves, a larger cap (225K, as goose uses).
+2. Checklist updates sent with the next action: built, todo043 is queued on tasks that use the checklist.
+3. Old tool output dropped or shortened inside a long conversation. Not built. It breaks the prompt cache at the point of the change, so it has to be rare and large.
+4. One line for unattended runs: nobody will answer, check the work against the request. One line of prompt, weak evidence.
+
+Rule for the next lever: name the share of cost it goes for before building it, and choose tasks whose saved trials use the feature.
+
 ## Not built
 
 - A pull request from an accepted change. `scripts/climb.py` proposes, gates, measures and records, and stops there. The owner takes `climbs/NAME/candidates/NNN/candidate.patch` from it.
