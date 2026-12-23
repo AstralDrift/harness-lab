@@ -26,7 +26,7 @@ sys.exit(ab.main())
 DOCKER = '''#!/bin/sh
 case "$*" in
   "ps --format {{.Names}}") echo local-engine;;
-  *"join .Args"*) echo "--temp 1.0 --top-p 0.95 --top-k 64 -m /models/UD-Q4_K_XL.gguf";;
+  *"join .Args"*) echo "--temp 1.0 --top-p 0.95 --top-k 64 -ctk q8_0 --api-key sk-very-secret -m /models/UD-Q4_K_XL.gguf";;
   *IPAddress*) echo 127.0.0.1;;
   *Networks*) echo net;;
 esac
@@ -105,7 +105,16 @@ class OneCommand(Lab):
         self.assertTrue((pages / "report.md").read_text().startswith("**A shakedown, not a score."))
         self.assertIn("**A shakedown, not a score.", (pages / "scores.md").read_text())
         self.assertIn(f"Not solved: {exp['tasks'][0]}. No verdict: none.", (pages / "scores.md").read_text())
+        engine = "model file UD-Q4_K_XL.gguf; speculative draft model none named; key-value cache types: keys q8_0, values not named, so the engine's default"
+        self.assertIn(engine, " ".join(exp["rules"]["text"]))
+        self.assertIn(f"- Here (shake): {engine}", (pages / "scores.md").read_text())
+        for file in (pages / "server.txt", pages / "scores.md", pages / "report.md"):
+            self.assertNotIn("very-secret", file.read_text())
         self.assertIn("goes on", self.one("shakedown", "shake", *self.build))
+        docker = (self.lab / "bin/docker").read_text()
+        (self.lab / "bin/docker").write_text(docker.replace("-ctk q8_0", "-ctk f16"))
+        self.assertIn("other settings than the rules of this experiment name", self.one("shakedown", "shake", *self.build, code=2))
+        (self.lab / "bin/docker").write_text(docker)
         self.assertEqual(len(self.ran()), 20)
 
         picked = exp["tasks"][:2]

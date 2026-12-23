@@ -148,13 +148,15 @@ git -C "$TREE" add -N .   # new files belong to the diff too
 { echo "commit $(git -C "$TREE" rev-parse HEAD)"; git -C "$TREE" diff HEAD; } > "$(dirname "$BINARY")/$(sha256sum < "$BINARY" | cut -c1-64).patch"
 ```
 
-Repeat a task in the list for more pairs. Each trial uses the next job number, from `first_job`. Pick a range no queued script will reach, because `check` only sees jobs already on disk. Run again after an interruption: finished trials are read from disk, and no job is run twice. Infrastructure gaps are left out with their pair. `env` takes only settings that reach awl and that the binary knows. Files such as `AWL_SYSTEM` are refused, because the adapter uploads only the binary. `check` also refuses another Harbor or dataset than the pinned ones, and an awl adapter that puts the task text on a command line ([why](PROTOCOL.md)). Harbor deletes a failed attempt before it retries; its logs are kept in `jobs/attempts/JOB/`.
+Repeat a task in the list for more pairs. Each trial uses the next job number, from `first_job`. Run again after an interruption: finished trials are read from disk, and no job is run twice. The numbers belong to the first experiment that claims them: `versus.py` when it writes the file, `ab.py run` before its first trial. A claim is one file per number in `jobs/claims/`, and a second experiment is refused with the owner's name, wherever its file is kept. To free the numbers of an experiment that will never run, delete the files there that hold its name. Infrastructure gaps are left out with their pair. `env` takes only settings that reach awl and that the binary knows. Files such as `AWL_SYSTEM` are refused, because the adapter uploads only the binary. `check` also refuses another Harbor or dataset than the pinned ones, and an awl adapter that puts the task text on a command line ([why](PROTOCOL.md)). Harbor deletes a failed attempt before it retries; its logs are kept in `jobs/attempts/JOB/`.
 
 The same report works on whole jobs of any harness:
 
 ```bash
 python3 scripts/ab.py report --jobs awl=wide20-glimmer-awl-rc-fbc08cb pi=wide20-glimmer-pi-rc-fbc08cb --ref pi --tasks tasks/wide20.txt
 ```
+
+A report gives no percentage and no overall figure for an arm until every planned trial has ended and every task has a verdict. Until then it says how many were solved, of how many finished, of how many planned.
 
 Cost is in relative units, not dollars: 1,000 uncached input tokens cost 1, at in:cached:out = 0.15:0.03:0.5 (`--price` changes it). Overall N weights score by N% and cost by the rest, each against the best arm with full coverage.
 
@@ -186,11 +188,11 @@ Everything lies in `jobs/`, which git ignores, and nothing is deleted:
 | attempts that Harbor threw away | `jobs/attempts/JOB/` |
 | the table, the pages, and the SHA-256 of every file above | `jobs/pages/NAME/` |
 
-The pages are for learning how a harness works. Rule 7 of [PROTOCOL.md](PROTOCOL.md) holds: nothing from a task's tests or solution goes into awl or a prompt.
+The pages are for learning how a harness works. Rule 7 of [PROTOCOL.md](PROTOCOL.md) holds: nothing from a task's tests or solution goes into awl or a prompt. Nor does any of it go on a page: `scripts/hidden.py` compares every thought, command and output with the task's own files in `cache/` and with the grader's log, also when it is encoded, cut up or renamed. It leaves out a text whole when the two share something or when they cannot be compared, and says so there. That also hides harmless texts. One ordinary word of a test, alone in a text, is not recognised. Without the task's files in `cache/` no text is shown at all. Reports count failing tests and do not name them. Pages made before this rule may hold hidden tests: make them again before anyone reads them.
 
 ### A public reference for Pi on Glimmer
 
-The [local model board](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), read on December 23, has Pi on Glimmer UD-Q4_K_XL at 73.9% of Terminal-Bench 2.1 (95% interval 64.5 to 83.2), NVFP4 at 75.0% and Q8_0 at 80.7%. Each is one attempt at each of 88 tasks. It gives no results per task, so this is a reference for the whole benchmark and not for wide20. Its setup differs from the one above: Pi 1.10.0, 2.5 times the time limits, a 262,144-token window, default effort and four trials at once. The next section runs that setup here.
+The [local model board](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), read on December 23, has Pi on Glimmer UD-Q4_K_XL at 73.9% of Terminal-Bench 2.1 (95% interval 64.5 to 83.2), NVFP4 at 75.0% and Q8_0 at 80.7%. Each is one attempt at each of 88 tasks. It gives no results per task, so this is a reference for the whole benchmark and not for wide20. Its server's settings are only partly known ([below](#against-the-public-local-model-board), "The model server"). Its setup differs from the one above: Pi 1.10.0, 2.5 times the time limits, a 262,144-token window, default effort and four trials at once. The next section runs that setup here.
 
 ## Against the public local model board
 
@@ -229,13 +231,19 @@ scripts/local-llm.sh full NAME BINARY COMMIT --harness awl pi
 | machine | 2 CPUs for a task that asks for up to 2, else 8, and 16 for two tasks. At least 8 GB of memory |
 | trials at once | one |
 
+**The model server.** Pi's published 73.9% came from another server than ours, so a gap to it need not come from the harness. What ours runs is read from the engine's own arguments when a run starts: the model file, the speculative draft model, the key-value cache types, the context and the sampling. It is in the experiment's rules and at the end of `scores.md`, and `python3 scripts/server.py show jobs/pages/NAME/server.txt` prints it. It is not repeated here, because it can change between runs. `scripts/local-llm.sh` starts only with UD-Q4_K_XL, temperature 1.0, top_p 0.95 and top_k 64, and does not go on with an experiment on a server with other settings.
+
+The board publishes its runner ([harbor-hf-jobs](https://github.com/NielsRogge/harbor-hf-jobs), read at d6dac67). For this row it starts llama.cpp b13119 with the UD-Q4_K_XL file of unsloth/Muse-Glimmer-1.5-30B-GGUF, 262,144 tokens for each of four slots, temperature 1.0 and top_p 0.95. It names no top_k, no draft model and no key-value cache type. What its server really ran with for these three is not known to us. A draft model changes the speed, and with it what fits into a time limit. A smaller cache type or another top_k can change the replies.
+
+**Git history.** On a DeepSWE task, commits later than the task's base commit are removed from `/app/.git` before the agent starts, for every harness, as the board's runner does. On a Terminal-Bench task the repository stays as the task ships it, because the board's runner removes nothing there.
+
 Otherwise each keeps its shipped defaults, and `ab.py` refuses an experiment that sets anything else for either. The rules in the experiment file list the settings of each: awl's from `docs/settings.md` at COMMIT, Pi's from `scripts/versus.py`. One thing is on one side only. When Pi's run ends on an empty reply, it is told to go on, up to three times, because the public board does that. awl gets no such help from this lab.
 
-**One rule for failures.** Harbor's own retries are off. An attempt is spoiled when the model server or the machine ended it: the last request got a 5xx, 408, 429, a broken reply or no answer, no request was sent, the container or the agent did not start, or the grader gave no verdict. The records of the proxy and the relay decide this, not the harness's exit code: awl ends with an error when the server fails, and Pi does not. Either harness gets one second try, as `JOB-again`. The first attempt's records stay, and the report gives its calls and cost apart.
+**One rule for failures.** Harbor's own retries are off. An attempt is spoiled when the model server or the machine ended it: the last request got a 5xx, 408, 429, a broken reply or no answer, no request was sent, the container or the agent did not start, or the grader gave no verdict. The records of the proxy and the relay decide this, not the harness's exit code: awl ends with an error when the server fails, and Pi does not. A reply counts as broken when the server closed or reset the connection or ended the stream without its last event, and not when the harness hung up. Either harness gets one second try, as `JOB-again`. Before every attempt `ab.py` asks the model server itself for one token, since the proxy answers `/v1/models` without it. It waits up to 10 minutes and then stops, and no try is lost. An attempt during which `ab.py` itself was stopped uses up no try either: the next one is `JOB-again`, or `JOB-again-2` after that. The records of every attempt stay, and the report names each and gives its calls and cost apart.
 
 **What awl has seen.** The rules and the report give the number of earlier awl trials on each task, counted from the results in `jobs/`. Trials that were deleted, or ran elsewhere, are not in it. A full run also shows the tasks without an earlier awl trial by themselves, for every harness that ran.
 
-**The rules cannot change afterwards.** Each trial's record holds a hash of the experiment file. The report, the scores and the pages refuse a file that is not the one the trials ran under.
+**The rules cannot change afterwards.** Each trial's record holds a hash of the experiment file. The report, the scores and the pages refuse a file that is not the one the trials ran under. A newer version of these scripts reads what an older one ran, but does not add trials to it when an adapter has changed.
 
 **A busy machine.** Load and free memory are recorded during every trial. A trial is flagged when the 1-minute load is above 16 at the start, at the end or on average, or when less than 2 GB of memory was available at any time. The machine has 32 CPUs. The trial's own work counts too, so a flag is a reason to look and not proof of a disturbance. Flagged trials stay in the result.
 
@@ -270,7 +278,7 @@ python3 scripts/ab.py report scorecard/filled/proof.json       # no gaps, and no
 python3 scripts/side.py scorecard/filled/proof.json
 ```
 
-Then prove the second try. Write `proof2` in the same way, start it, and run `docker stop hlab-proxy-public` in another terminal during awl's first trial. `ab.py run` stops because the proxy does not answer. Start proxy and relay again as above and repeat `ab.py run`: awl's trial must run again as `JOB-again`. Do the same during a trial of Pi. Both must appear in the report under the attempts that were thrown away.
+Then prove the second try. Write `proof2` in the same way, start it, and run `docker stop hlab-proxy-public` in another terminal during awl's first trial. `ab.py run` stops because the proxy does not answer. Then do it once more with the engine's container stopped and the proxy left running: `ab.py run` must wait, and stop after 10 minutes without starting `JOB-again`. Start proxy and relay again as above and repeat `ab.py run`: awl's trial must run again as `JOB-again`. Do the same during a trial of Pi. Both must appear in the report under the attempts that were thrown away.
 
 ## Targets from the public board, no inference
 

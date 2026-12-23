@@ -23,6 +23,7 @@ from pathlib import Path
 
 import ab
 import board_setup
+import server
 from score import read_list
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -86,10 +87,12 @@ def rules(tasks, rounds, others):
         "10 points 3 in 10, 15 points 2 in 3, 20 points 9 in 10. So too close to call does not mean equal."])
 
 
-def board_rules(tasks, rounds, harnesses, purpose=None, known=None, settings=()):
-    """The same under the public board's setup, where a task mostly comes once. scripts/index.py gives the scores."""
+def board_rules(tasks, rounds, harnesses, purpose=None, known=None, settings=(), engine=None):
+    """The same under the public board's setup, where a task mostly comes once. scripts/index.py gives the scores.
+    `engine`: the file with the model server's arguments."""
     out = [f"Setup: the public local model board's ({board_setup.NAME}, scripts/board_setup.py): {board_setup.WINDOW} tokens of context, replies of up to {board_setup.REPLY}, "
            "no effort or sampling named in any request, 2.5 times each task's time limits.",
+           server.rule(engine),
            "Git history: on a DeepSWE task every commit later than the task's base commit is removed from /app/.git before the agent starts, for every harness, as the board's runner does it. "
            "A Terminal-Bench task keeps its /app/.git as it ships, for every harness, since the board's runner removes nothing there.",
            f"Order: shuffled once with the seed {board_setup.SEED}, the tasks awl was developed with dealt evenly over {board_setup.PARTS} equal stretches.",
@@ -165,6 +168,7 @@ def main(argv=None):
     p.add_argument("--setup", choices=[board_setup.NAME])
     p.add_argument("--set", choices=("tb", "swe", "full", "sample", "wide20"), help="the tasks, with --setup")
     p.add_argument("--window", nargs="+", default=[], help="HARNESS=TOKENS: the window it is told, by default the served one")
+    p.add_argument("--server", type=Path, help="with --setup: the file with the engine's arguments, for the rules (scripts/local-llm.sh gives it)")
     p.add_argument("--rounds", type=int, help="default: 3, or 1 with --setup")
     p.add_argument("--awl-repo", type=Path, default=Path(os.environ.get("AWL_REPO") or Path.home() / "Dev/awl"), help="repository that holds COMMIT (default: AWL_REPO, else ~/Dev/awl)")
     p.add_argument("--tasks", type=Path, help="default: tasks/wide20.txt")
@@ -207,7 +211,7 @@ def main(argv=None):
         if o.setup:
             purpose = "causes" if o.tasks else "shakedown" if o.set in board_setup.LISTS else None
             told = [awl_settings(o.awl_repo.expanduser(), commit)] if awl else []
-            how = dict(setup=o.setup, rules=board_rules(tasks, o.rounds, who, purpose, known, [*told, *([PI_SETTINGS] if o.against else [])]), **(dict(purpose=purpose) if purpose else {}))
+            how = dict(setup=o.setup, rules=board_rules(tasks, o.rounds, who, purpose, known, [*told, *([PI_SETTINGS] if o.against else [])], o.server), **(dict(purpose=purpose) if purpose else {}))
         exp = dict(name=o.name, model="muse-glimmer-1.5", effort=board_setup.EFFORT if o.setup else "xhigh", first_job=next_job(lab) if o.first_job is None else o.first_job,
                    earlier={t: known[t] for t in tasks if t in known}, **how, tasks=tasks * o.rounds,
                    arms=[*awl, *(dict(label=a, agent="pi-board" if o.setup else a, env={"WINDOW": windows[a]} if a in windows else {}) for a in o.against)])

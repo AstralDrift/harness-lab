@@ -16,6 +16,7 @@ from pathlib import Path
 import ab
 import board_setup
 import records
+import server
 
 FLOOR = {"tb": 85, "swe": 110}  # tasks with a verdict that the board asks for
 TITLE = {"tb": "Terminal-Bench 2.1", "swe": "DeepSWE v1.0"}
@@ -150,7 +151,7 @@ def main(argv=None):
     p.add_argument("experiments", nargs="+", type=Path)
     p.add_argument("--lab", type=Path, default=Path(__file__).resolve().parents[1])
     o = p.parse_args(argv)
-    lab, rows, builds, purpose, known, planned, histories = o.lab.resolve(), [], {}, None, {}, {}, []
+    lab, rows, builds, purpose, known, planned, histories, engines = o.lab.resolve(), [], {}, None, {}, {}, [], {}
     try:
         for file in o.experiments:
             exp, got = ab.measured(file, lab)
@@ -169,12 +170,13 @@ def main(argv=None):
             rows += got
             pages = lab / "jobs/pages" / exp["name"]
             pages.mkdir(parents=True, exist_ok=True)
+            engines[exp["name"]] = pages / "server.txt"
             file = pages / "failures.md"
             file.write_text(failures_text(got, lab, file.read_text() if file.is_file() else ""))
             for r in got:
                 if r["status"] in ab.SCORED and not r["passed"] and records.logs(r, lab)[0].is_file():
                     (pages / f"{r['task']}-{r['job']}.md").write_text("\n".join([f"# {r['task']}, not solved", "", *records.story(r, records.trace(r, lab), records.guard(r, lab))]) + "\n")
-            print(f"Not solved, with causes to fill in: {file}\n")
+            print(f"Not solved, with causes to fill in: {file.relative_to(lab)}\n")
         if any(len(b) != 1 for b in builds.values()):
             raise ab.Refused("the experiments ran different builds or settings, so they make no common score")
         for arm in builds:
@@ -189,6 +191,7 @@ def main(argv=None):
             for kind, rs in kinds.items():
                 if rs and (text := effort_text(rs, kind, arm)):
                     print(text + "\n")
+        print(server.section(engines) + "\n")
         print("\n".join(histories) + "\n\n" + ab.notes(rows))
         return 0
     except (ab.Refused, OSError, ValueError) as e:

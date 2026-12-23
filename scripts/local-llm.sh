@@ -28,6 +28,21 @@ case $mode in
   full) what=(--set tb);;
   *) usage;;
 esac
+# The engine's own arguments, the files it has mounted, and where. No key is written down.
+arguments() {
+  docker inspect "$(docker ps --format '{{.Names}}' | grep -- '-engine$' | head -1)" \
+    --format '{{join .Args " "}} {{range .Mounts}}{{.Source}} {{end}}{{range .Mounts}}{{"\n"}}{{.Source}} -> {{.Destination}}{{end}}' |
+    sed -E 's/(--api-key[= ])[^ ]+/\1(removed)/g'
+}
+lacks() { # FILE: the first thing we want of the engine that its arguments do not have
+  for want in "$WEIGHTS" "--temp 1.0" "--top-p 0.95" "--top-k 64"; do grep -qF -- "$want" "$1" || { echo "$want"; return; }; done
+}
+set -o pipefail
+mkdir -p "$LAB/cache"
+# For the rules. Another engine may still run for the batch before this one, and then the rules say that they do not know.
+if [ -n "$WEIGHTS" ] && arguments >"$LAB/cache/server-$name.txt" 2>/dev/null && [ -z "$(lacks "$LAB/cache/server-$name.txt")" ]; then
+  what+=(--server "$LAB/cache/server-$name.txt")
+fi
 python3 scripts/versus.py "$name" "$@" --lab "$LAB" --setup local-llm --go-on "${what[@]}" || exit 2
 if [ -n "${WRITE_ONLY:-}" ]; then
   python3 -c 'import json, sys; print("\n".join("- " + x for x in json.load(open(sys.argv[1]))["rules"]["text"]))' "$exp"
@@ -39,13 +54,15 @@ until flock -n "$LAB/jobs/wide10.lock" true; do
   [ -n "${told:-}" ] || echo "waiting for the batch that owns the model slot"
   told=1; sleep 10
 done
-mkdir -p "$pages" "$LAB/cache"
+mkdir -p "$pages"
 if [ -n "$WEIGHTS" ]; then
-  engine=$(docker ps --format '{{.Names}}' | grep -- '-engine$' | head -1)
-  docker inspect "$engine" --format '{{join .Args " "}} {{range .Mounts}}{{.Source}} {{end}}' >"$pages/server.txt" || exit 2
-  for want in "$WEIGHTS" "--temp 1.0" "--top-p 0.95" "--top-k 64"; do
-    grep -qF -- "$want" "$pages/server.txt" || { echo "local-llm: the engine's arguments lack \"$want\" ($pages/server.txt)" >&2; exit 2; }
-  done
+  now=$LAB/cache/server-$name.txt before=/dev/null
+  arguments >"$now" || exit 2
+  want=$(lacks "$now")
+  [ -z "$want" ] || { echo "local-llm: the engine's arguments lack \"$want\" ($now)" >&2; exit 2; }
+  [ ! -s "$filled/ab-$name.json" ] || [ ! -s "$pages/server.txt" ] || before=$pages/server.txt
+  python3 scripts/server.py same "$now" "$exp" "$before" || exit 2
+  cp "$now" "$pages/server.txt"
 fi
 if [ -z "${HLAB_ENV:-}" ]; then
   HLAB_ENV=$LAB/cache/public.env
