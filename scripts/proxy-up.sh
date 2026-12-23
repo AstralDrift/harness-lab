@@ -1,7 +1,7 @@
 #!/bin/bash
 # Start the metering proxy that every harness in a cell talks to.
 #
-#   scripts/proxy-up.sh EFFORT        xhigh for Muse Glimmer
+#   scripts/proxy-up.sh EFFORT        xhigh for Muse Glimmer, high for Qwen4
 #   scripts/proxy-up.sh --down        stop it
 #
 # The proxy is awl's arena/proxy.py (AWL_REPO, default ~/Dev/awl), run in a container on the Local AI
@@ -26,11 +26,15 @@ NET=$(docker inspect "$GW" --format '{{range $k, $v := .NetworkSettings.Networks
 GWPORT=$(docker port "$GW" | sed -n 's/^\([0-9]*\)\/tcp.*/\1/p' | head -1)
 MODEL=$(curl -fsS -m5 -H "Authorization: Bearer $(cat "$KEYF")" "http://127.0.0.1:$GWPORT/v1/models" |
   python3 -c 'import sys,json; print(json.load(sys.stdin)["data"][0]["id"])')
-[[ $MODEL == muse-glimmer-1.5 && $EFFORT == xhigh ]] || { echo "Expected muse-glimmer-1.5 xhigh" >&2; exit 2; }
+case "$MODEL $EFFORT" in
+  'muse-glimmer-1.5 xhigh' | 'qwen4-35b-a3b high') ;;
+  *) echo "proxy-up: $MODEL is served, expected muse-glimmer-1.5 at xhigh or qwen4-35b-a3b at high" >&2; exit 2;;
+esac
 # The gateway's max_model_len is the model's trained window (Glimmer: 1048576), not what the engine loaded.
 CTX=$(docker logs "${GW%-gateway}-engine" 2>&1 | sed -n 's/.*n_ctx_slot = \([0-9]*\).*/\1/p' | tail -1)
+[ -n "$CTX" ] || CTX=$(docker inspect "${GW%-gateway}-engine" --format '{{join .Args " "}}' | sed -n 's/.*--max-seq \([0-9]*\).*/\1/p') # qwen4_fast
 CTX=${HLAB_CTX:-$CTX}
-[ -n "$CTX" ] || { echo "proxy-up: no n_ctx_slot in the engine log; set HLAB_CTX"; exit 2; }
+[ -n "$CTX" ] || { echo "proxy-up: no window in the engine log or its arguments; set HLAB_CTX"; exit 2; }
 
 mkdir -p "$ROOT/jobs/proxy" "$ROOT/cache"
 ARGS=(-u /proxy.py --upstream "http://$GW:$GWPORT" --out /out --port "$PORT" --host 0.0.0.0

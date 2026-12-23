@@ -2,16 +2,20 @@
 """Targets from the public leaderboard: what the other harnesses score on our task lists. No model requests.
 
   scripts/board.py [LIST ...] [--jobs LABEL=JOB ...] [--lab DIR] [--detail MODEL ...]
+  scripts/board.py --anchor EXPERIMENT.json [--detail Qwen4-35B-A3B-FP8] [--lab DIR]
 
 LIST: a file in tasks/ without .txt, or `all` for the 87 Terminal-Bench tasks the board scores (the default).
 1. The ladder: every model and effort on the board, ordered by its best complete harness.
 2. Per --detail model (Qwen4 and Inkling 2 Mini by default): token cost and the overall score at 100/0, 70/30 (the board's default), 50/50 and 0/100.
 3. With --jobs: where each local job stands. Repeat a label to give it several jobs.
+--anchor: a local comparison with Pi (scripts/versus.py) on the public column's model. Pi's public score minus its local one is what the
+smaller local model and the local setup cost together. Added to awl's local score it gives a range for awl on the board, not a score.
 """
 import argparse
 import csv
 import gzip
 import hashlib
+import random
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -159,6 +163,36 @@ def local_text(rungs, local, tasks):
     return "\n".join(["Local jobs on this list:", *out]) if out else "Local jobs on this list: none"
 
 
+def anchor_text(cell, column, rows, tasks, ref="pi", own="awl", rounds=10000):
+    """What `own` might score on the board, if it loses as much as `ref` does from the public setup to the local one."""
+    local = {x: {t: [r["passed"] for r in rows if r["arm"] == x and r["task"] == t and r["status"] in ab.SCORED] for t in tasks} for x in (own, ref)}
+    public = {h: {t: [int(x[0]) for x in by.get((TB, t), ())] for t in tasks} for h, by in cell.items()}
+    show = [h for h in ("pi", "oppi", "goose", "mini-swe-agent", "opencode", "codex") if h in public]
+    of = lambda xs: f"{sum(xs)}/{len(xs)}" if xs else "-"
+    out = [f"## {own} against {ref}: here and on the public {column} column", "",
+           "| Task | " + " | ".join([f"{own} here", f"{ref} here", *(f"{h} public" for h in show)]) + " |", "|---|" + "---:|" * (2 + len(show))]
+    for t in tasks:
+        out.append(f"| {t} | " + " | ".join([of(local[own][t]), of(local[ref][t]), *(of(public[h][t]) for h in show)]) + " |")
+    use = [t for t in tasks if local[own][t] and local[ref][t] and public[ref][t]]
+    score = lambda by: mean(mean(by[t]) for t in use)
+    if len(use) < ab.MIN_TASKS:
+        return "\n".join(out + ["", f"No estimate from {len(use)} tasks with results on both sides."])
+    out.append(f"| mean over {len(use)} tasks, % | " + " | ".join(pct(score(by)) if all(by[t] for t in use) else "-" for by in (local[own], local[ref], *(public[h] for h in show))) + " |")
+    now, rng, drawn = score(local[own]) + score(public[ref]) - score(local[ref]), random.Random(0), []
+    for _ in range(rounds):  # whole tasks, and within them the attempts
+        s = 0
+        for t in (rng.choice(use) for _ in use):
+            s += sum(sign * mean(rng.choices(by[t], k=len(by[t]))) for sign, by in ((1, local[own]), (1, public[ref]), (-1, local[ref])))
+        drawn.append(min(1, max(0, s / len(use))))
+    drawn.sort()
+    lo, hi = drawn[int(0.025 * rounds)], drawn[int(0.975 * rounds) - 1]
+    ranks = [1 + sum(score(by) > x + EPS for h, by in public.items() if all(by[t] for t in use)) for x in (hi, lo)]
+    return "\n".join(out + ["", f"{ref} scores {100 * (score(public[ref]) - score(local[ref])):+.1f} points more in public than here: the smaller model and the other setup together.",
+                            f"With the same shift {own} would lie between {pct(lo)}% and {pct(hi)}% on these {len(use)} tasks (95%, middle {pct(min(1, max(0, now)))}%), "
+                            f"which is place {ranks[0]} to {ranks[1]} among the public harnesses.",
+                            f"This is an estimate and not a score of {own}: it takes for granted that both harnesses lose alike, and these tasks were seen while {own} was tuned."])
+
+
 def names(lab_tasks, stage):
     if stage != "all":
         return read_list(lab_tasks / f"{stage}.txt")
@@ -171,10 +205,18 @@ def main(argv=None):
     p.add_argument("lists", nargs="*", metavar="LIST")
     p.add_argument("--jobs", nargs="+", default=[], metavar="LABEL=JOB")
     p.add_argument("--lab", type=Path, default=ROOT, help="harness-lab checkout with jobs/ and cache/")
+    p.add_argument("--anchor", type=Path, metavar="EXPERIMENT")
     p.add_argument("--detail", nargs="*", default=["Qwen4-35B-A3B-FP8", "Inkling-2-Mini"], metavar="MODEL")
     o = p.parse_intermixed_args(argv)
     try:
         cells = snapshot(o.lab)
+        if o.anchor:
+            exp, rows = ab.measured(o.anchor, o.lab.resolve())
+            column = [(k, c) for k, c in cells.items() if k[0].split("/")[-1] == o.detail[0]]
+            if len(column) != 1 or exp["effort"] != column[0][0][1] or not {"awl", "pi"} <= {a["label"] for a in exp["arms"]}:
+                raise ab.Refused(f"--anchor needs one public column {o.detail[0]} at the experiment's effort {exp['effort']}, and the arms awl and pi")
+            print(anchor_text(column[0][1], " ".join(column[0][0]), rows, list(dict.fromkeys(exp["tasks"]))))
+            return 0
         rows = ab.job_rows(o.jobs, o.lab / "jobs") if o.jobs else []
         for arm in {r["arm"] for r in rows}:
             if len(builds := {r["sha256"] for r in rows if r["arm"] == arm and r["sha256"]}) > 1:

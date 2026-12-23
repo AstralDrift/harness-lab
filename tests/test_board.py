@@ -111,3 +111,18 @@ class Split(TestCase):
         self.assertFalse(lists["confirm"] & lists["heldout"])
         for name in split.SEEN:
             self.assertFalse((lists["confirm"] | lists["heldout"]) & lists[name], name)
+
+
+class Anchor(TestCase):
+    def test_a_range_from_what_pi_loses(self):
+        tasks = [f"t{i}" for i in range(8)]
+        rows = [r for t in tasks for r in trials(QWEN, "pi", t, "ppp") + trials(QWEN, "goose", t, "fff")]
+        cell = board.read(rows)[QWEN]
+        here = lambda awl, pi: [dict(arm=a, task=t, status="scored", passed=int(i < n)) for a, n in (("awl", awl), ("pi", pi)) for i, t in enumerate(tasks)]
+        text = board.anchor_text(cell, "Q high", here(4, 4), tasks)
+        self.assertIn("| t0 | 1/1 | 1/1 | 3/3 | 0/3 |", text)
+        self.assertIn("pi scores +50.0 points more in public than here", text)
+        self.assertIn("between 100.0% and 100.0% on these 8 tasks (95%, middle 100.0%), which is place 1 to 1", text)
+        self.assertIn("not a score of awl", text)
+        self.assertRegex(board.anchor_text(cell, "Q high", here(2, 6), tasks), r"between \d+\.\d% and \d+\.\d% on .* middle 50\.0%")
+        self.assertIn("No estimate from 3 tasks", board.anchor_text(cell, "Q high", here(2, 6), tasks[:3]))

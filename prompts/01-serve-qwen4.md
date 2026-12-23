@@ -1,8 +1,8 @@
-> Archived. The active benchmark uses Muse Glimmer only.
+> The active benchmark uses Muse Glimmer. This recipe is for the second set of a harness comparison (README.md, "The same on Qwen4").
 
 # Serve Qwen4
 
-Use this file only for the Qwen4 cell in `MODELS.md`. The Glimmer cell stays on `01-serve.md`. One model is loaded at a time.
+Use this file only for that. The Glimmer cell stays on `01-serve.md`. One model is loaded at a time.
 
 Recipe: `qwen4-35b-a3b-gsq-iq3s.qwen4fast.256k.rtx-4090-24gb`
 

@@ -3,7 +3,7 @@
 harness ("agent": "pi", "oppi" or "goose"), and then there may be more than two.
 
   scripts/ab.py check  EXPERIMENT.json   validate, no inference
-  scripts/ab.py run    EXPERIMENT.json   run what is missing; safe to repeat after an interruption
+  scripts/ab.py run    EXPERIMENT.json [--round N]   run what is missing; safe to repeat after an interruption
   scripts/ab.py report EXPERIMENT.json   paired report, also while the run is going
   scripts/ab.py report --rows ROWS.json [ROWS.json ...] --ref LABEL    old cycle scripts' rows
   scripts/ab.py report --jobs LABEL=JOB [LABEL=JOB ...] --ref LABEL    jobs with many tasks each
@@ -36,16 +36,17 @@ from pathlib import Path
 from score import _ts, paired_bootstrap, read_list, verifier_never_ran
 
 COUNTS = ("calls", "tokens", "seconds", "prompt", "cached")
-IDENTITY = ("arm", "task", "sha256", "env", "model", "effort", "adapter_sha256", "patch_sha256")
+IDENTITY = ("arm", "task", "sha256", "env", "model", "effort", "adapter_sha256", "patch_sha256", "rules_sha256")
 SCORED = ("scored", "timeout")
 MIN_PAIRS, MIN_TASKS = 6, 5  # the least evidence decide() accepts a change on
+COVERED = 0.9  # the share of planned pairs a comparison with rules needs for a verdict
 HARBOR, DATASET = "0.24.0", "d49e28f1e4ddd13d289e85a5f312a66750951932"  # as in PROTOCOL.md and light.sh
 # Other harnesses: the pinned version, Harbor's arguments, and the files that make up the adapter. WINDOW is the arm's
-# setting of that name, by default the served window. Harbor's own pi gets neither window nor reply limit (pi_agent.py).
-PI = ["--effort", "xhigh", "--ak", "version=1.2.0", "--ak", "model_api=openai-completions", "--ak", "context_window=WINDOW", "--ak", "max_tokens=WINDOW"]
+# setting of that name, by default the served window. EFFORT is the experiment's; goose calls xhigh "max". Harbor's own pi gets neither window nor reply limit (pi_agent.py).
+PI = ["--effort", "EFFORT", "--ak", "version=1.2.0", "--ak", "model_api=openai-completions", "--ak", "context_window=WINDOW", "--ak", "max_tokens=WINDOW"]
 AGENTS = {"pi": ("Pi 1.2.0", ["-a", "pi_agent:Pi", *PI], ["pi_agent.py"]),
           "oppi": ("Oppi 69332e8 on Pi 1.2.0", ["-a", "oppi_agent:Oppi", *PI], ["oppi_agent.py", "pi_agent.py"]),
-          "goose": ("goose v1.63.0", ["-a", "goose", "--effort", "max", "--ak", "version=v1.63.0", "--ak", "context_limit=WINDOW"], [])}
+          "goose": ("goose v1.63.0", ["-a", "goose", "--effort", "EFFORT", "--ak", "version=v1.63.0", "--ak", "context_limit=WINDOW"], [])}
 HERE = Path(__file__).resolve().parent
 LOOK = 0.5  # seconds between two looks at the running trial's folder
 MAX_GAPS = 3  # consecutive infrastructure gaps before `run` stops instead of using up the schedule
@@ -70,12 +71,16 @@ def source(arm):
 def load(path, lab):
     exp = json.loads(Path(path).read_text())
     want = {"name": str, "model": str, "effort": str, "first_job": int, "tasks": list, "arms": list}
-    if set(exp) != set(want) or any(type(exp[k]) is not t for k, t in want.items()):
+    if set(exp) - {"rules"} != set(want) or any(type(exp[k]) is not t for k, t in want.items()):
         raise Refused("experiment needs exactly these fields: " + ", ".join(f"{k} ({t.__name__})" for k, t in want.items()))
     if not re.fullmatch(r"[A-Za-z0-9_-]+", exp["name"]):
         raise Refused("name may hold letters, digits, _ and -")
     if not exp["tasks"] or len(exp["arms"]) < 2:
         raise Refused("needs at least one task and two arms")
+    if "rules" in exp:
+        n = exp["rules"].get("rounds") if isinstance(exp["rules"], dict) and set(exp["rules"]) == {"rounds", "text"} else 0
+        if type(n) is not int or n < 1 or len(exp["tasks"]) % n or exp["tasks"] != exp["tasks"][:len(exp["tasks"]) // n] * n or len(set(exp["tasks"])) * n != len(exp["tasks"]):
+            raise Refused("rules are rounds and text, and tasks is one list of different tasks, repeated once per round")
     if len(exp["arms"]) > 2 and not mixed(exp["arms"]):
         raise Refused("awl against awl takes exactly two arms")
     for arm in exp["arms"]:
@@ -102,6 +107,11 @@ def mixed(arms):
     return any("agent" in x for x in arms)
 
 
+def rules_hash(exp):
+    """What was fixed before the first trial: the rules, the tasks with their order, and the arms' labels."""
+    return hashlib.sha256(json.dumps([exp["rules"], exp["tasks"], [a["label"] for a in exp["arms"]]]).encode()).hexdigest()
+
+
 def adapter_of(t, repo):
     """What Harbor runs this trial through, as one hash."""
     if "agent" not in t:
@@ -125,7 +135,8 @@ def plan(exp, adapter_sha):
                                task=task, env=arm["env"], model=exp["model"], effort=exp["effort"], patch_sha256=patches[arm["label"]],
                                **(dict(agent=arm["agent"], sha256=AGENTS[arm["agent"]][0], adapter_sha256=adapter_of(arm, None)) if "agent" in arm
                                   else dict(sha256=arm["sha256"], binary=arm["binary"], adapter_sha256=adapter_sha)),
-                               **(dict(mixed=True) if mixed(exp["arms"]) else {})))
+                               **(dict(mixed=True) if mixed(exp["arms"]) else {}),
+                               **(dict(rules_sha256=rules_hash(exp)) if "rules" in exp else {})))
     return trials
 
 
@@ -168,6 +179,15 @@ def reach(model):
         return None if served[:1] == [model] else f"endpoint serves {served}, not {model}"
     except Exception as e:  # the message could hold the address, so only the kind
         return f"model endpoint not reachable ({type(e).__name__})"
+
+
+def recording():
+    """Whether HLAB_PROXY is the relay that keeps every request and reply (scripts/record.py)."""
+    try:
+        with urllib.request.urlopen(os.environ["HLAB_PROXY"] + "/recording", timeout=10) as r:
+            return json.load(r) == {"recording": True}
+    except (OSError, ValueError):
+        return False
 
 
 def unpinned(lab):
@@ -215,6 +235,8 @@ def check(exp, trials, state, lab, adapter):
             bad.append(f"{k} differs from the experiment's {want}")
     if os.environ.get("HLAB_PROXY") and (problem := reach(exp["model"])):
         bad.append(problem)
+    elif "rules" in exp and os.environ.get("HLAB_PROXY") and not recording():
+        bad.append("requests and replies would not be kept: take HLAB_PROXY from scripts/record-up.sh")
     bad += unpinned(lab)
     if why := adapter_problem(adapter):
         bad.append(why)
@@ -409,7 +431,8 @@ def launch(t, lab, repo, lock):
         env = {k: v for k, v in env.items() if not k.startswith("AWL_")}
         env["PYTHONPATH"] = str(HERE)
         window = t["env"].get("WINDOW") or os.environ["HLAB_CTX"]
-        agent = ["-m", "openai/" + t["model"], *(x.replace("WINDOW", window) for x in AGENTS[t["agent"]][1])]
+        effort = "max" if (t["agent"], t["effort"]) == ("goose", "xhigh") else t["effort"]
+        agent = ["-m", "openai/" + t["model"], *(x.replace("WINDOW", window).replace("EFFORT", effort) for x in AGENTS[t["agent"]][1])]
     cmd = ["harbor", "run", "--yes", "--job-name", t["job"], "--jobs-dir", str(lab / "jobs"),
            "-p", str(lab / "cache/terminal-bench-2-1/tasks"), "-n", "1", "-k", "1", "-r", "2", "-e", "docker",
            "--cpus", "ignore", "--extra-docker-compose", str(lab / "cache/gateway-net.yaml"),
@@ -436,7 +459,8 @@ def save(path, state):
     os.replace(tmp, path)
 
 
-def run(exp, trials, state_path, lab, repo):
+def run(exp, trials, state_path, lab, repo, only=None):
+    """`only`: the pairs to run now, by default all."""
     jobs, gaps = lab / "jobs", 0
     adapter = repo / "arena/harbor/awl_agent.py"
     with open(jobs / "wide10.lock", "a") as lock:
@@ -447,6 +471,10 @@ def run(exp, trials, state_path, lab, repo):
         state = read_state(state_path)  # under the lock, so no other run is writing it
         for t in trials:
             job = t["job"]
+            if only is not None and t["pair"] not in only:
+                if t["pair"] < only[0] and not state.get(job, {}).get("closed"):
+                    raise Refused(f"{job} of an earlier round has not run")
+                continue
             if other_harbor():
                 raise Refused("another harbor run is using the model slot")
             traces = (jobs / job).exists() or (jobs / "proxy" / (job + ".jsonl")).exists()
@@ -700,7 +728,7 @@ def paired_text(rows, a, b, price, planned=None):
     return "\n".join(out)
 
 
-def standing(rows, a, b, price, rounds=10000):
+def standing(rows, a, b, price, rounds=10000, decides=True):
     """How far the leaderboard's overall score of b against a depends on the tasks that happen to be in the list."""
     by_task = {}
     for p in pair_up(rows)[1]:
@@ -720,10 +748,61 @@ def standing(rows, a, b, price, rounds=10000):
         xs = sorted(d[name] for d in drawn)
         lo, hi = xs[int(0.025 * rounds)], xs[int(0.975 * rounds) - 1]
         out.append(f"- {name}: {b} minus {a} {x:+.1f} points, 95% interval over tasks [{lo:+.1f}, {hi:+.1f}]"
-                   + (", so neither is shown to be ahead." if lo <= 0 <= hi else f", so {b if x > 0 else a} is ahead on tasks like these."))
+                   + (". This decides nothing (see the rules)." if not decides else ", so neither is shown to be ahead." if lo <= 0 <= hi else f", so {b if x > 0 else a} is ahead on tasks like these."))
     if all(len(ps) == 1 for ps in by_task.values()):
         out.append("- Each task was tried once per arm. A second run of the same harness flips some tasks by itself, so one task proves nothing, "
                    "and the interval is about this one run of each.")
+    return "\n".join(out)
+
+
+def ratio(per, rounds=10000):
+    """The second cost over the first, from (first, second) per task, with a 95% interval from drawing whole tasks."""
+    if len(per) < MIN_TASKS:
+        return None
+    rng, at = random.Random(0), lambda s: sum(y for _, y in s) / sum(x for x, _ in s)
+    xs = sorted(at([rng.choice(per) for _ in per]) for _ in range(rounds))
+    return at(per), xs[int(0.025 * rounds)], xs[int(0.975 * rounds) - 1]
+
+
+def verdict(rows, exp, a, b, price):
+    """Harness b against a by the rules fixed before the first trial. The words follow from the numbers alone."""
+    n, size = exp["rules"]["rounds"], len(exp["tasks"]) // exp["rules"]["rounds"]
+    done, planned, unit = pair_up(rows)[1], len(exp["tasks"]), lambda r: sum(cost(r, price))
+    out = [f"## {b} against {a}, by the rules fixed before the first trial", "",
+           f"| Round | Pairs | Solves {a} | Solves {b} | Cost {a} | Cost {b} |", "|---|" + "---:|" * 5]
+    for i in range(n):
+        got = [p for p in done if p[a]["pair"] // size == i]
+        out.append(f"| {i + 1} | {len(got)} of {size} | " + " | ".join([str(sum(p[x]["passed"] for p in got)) for x in (a, b)]
+                                                                     + [f"{sum(unit(p[x]) for p in got):.0f}" for x in (a, b)]) + " |")
+    tasks = {}
+    for p in done:
+        tasks.setdefault(p[a]["task"], []).append(p)
+    won, lost = (sum(p[x]["passed"] > p[y]["passed"] for p in done) for x, y in ((b, a), (a, b)))
+    ended = len(rows) == 2 * planned and all(r["status"] != "pending" for r in rows)
+    out.append("")
+    if len(tasks) < MIN_TASKS:
+        return "\n".join(out + [f"No verdict: only {len(tasks)} tasks have a complete pair."])
+    gap, p = bootstrap([mean([x[b]["passed"] - x[a]["passed"] for x in ps]) for _, ps in sorted(tasks.items())]), sign_test(won, lost)
+    facts = (f"{b} minus {a} {100 * gap['diff']:+.1f} points, 95% interval over whole tasks [{100 * gap['lo']:+.1f}, {100 * gap['hi']:+.1f}]; "
+             f"pairs only {b} solved {won}, only {a} {lost}, sign test p = {p:.3f}")
+    if not ended:
+        word = "**No verdict yet.** The rule is applied once, after the last round. What follows is an interim reading"
+    elif len(done) < COVERED * planned:
+        word = f"**No verdict:** {planned - len(done)} of {planned} pairs are missing, more than the rules allow"
+    elif p < 0.05 and gap["lo"] > 0 or p < 0.05 and gap["hi"] < 0:
+        word = f"**{b if gap['diff'] > 0 else a} wins on solves**"
+    else:
+        word = "**Too close to call on solves**"
+    out.append(f"- {word}: {facts}.")
+    both = {t: got for t, ps in tasks.items() if (got := [x for x in ps if x[a]["passed"] and x[b]["passed"]])}
+    for name, group in ((f"all {len(tasks)} tasks", tasks), (f"the {sum(map(len, both.values()))} pairs both solved, on {len(both)} tasks", both)):
+        got = ratio([tuple(mean([unit(x[y]) for x in ps]) for y in (a, b)) for _, ps in sorted(group.items())])
+        if got is None:
+            out.append(f"- Cost over {name}: too few tasks for an interval.")
+            continue
+        now, lo, hi = got
+        say = "" if not ended else ", too close to call" if lo <= 1 <= hi else f", {b if now < 1 else a} is cheaper"
+        out.append(f"- Cost over {name}: {b} costs {now:.2f} times what {a} costs, 95% interval over whole tasks [{lo:.2f}, {hi:.2f}]{say}.")
     return "\n".join(out)
 
 
@@ -754,7 +833,7 @@ def notes(rows):
     return "\n".join(out)
 
 
-def report(rows, ref=None, tasks=None, planned=None, price=(0.15, 0.03, 0.5)):
+def report(rows, ref=None, tasks=None, planned=None, price=(0.15, 0.03, 0.5), exp=None):
     """Markdown for measured rows: score and cost of every arm, then each arm paired against `ref`."""
     arms = {}
     for r in rows:
@@ -771,12 +850,15 @@ def report(rows, ref=None, tasks=None, planned=None, price=(0.15, 0.03, 0.5)):
     tasks = tasks or sorted({r["task"] for r in rows})
     out = ["Arms: " + "; ".join(f"**{a}** `{s}` env {e}" for a, v in arms.items() for s, e in v), board_text(rows, tasks, price)]
     pair = lambda x: [r for r in rows if r["arm"] in (ref, x)]
+    if exp and "rules" in exp:
+        out[1:1] = ["Rules, fixed before the first trial (" + rules_hash(exp)[:12] + "):\n\n" + "\n".join("- " + x for x in exp["rules"]["text"]),
+                    *(verdict(pair(x), exp, ref, x, price) for x in arms if x != ref)]
     if any(r.get("mixed") for r in rows):
         shared = [t for t in tasks if {r["arm"] for r in rows if r["task"] == t and r["status"] in SCORED} == set(arms)]
         if shared and len(shared) < len(tasks):  # one gap must not cost the whole comparison
             out += ["Not every arm has a verdict on every task. The same over the tasks that do:",
                     board_text([r for r in rows if r["task"] in shared], shared, price)]
-        out += [standing(pair(x), ref, x, price) for x in arms if x != ref]
+        out += [standing(pair(x), ref, x, price, decides=not (exp and "rules" in exp)) for x in arms if x != ref]
     out += [paired_text(pair(x), ref, x, price, planned) for x in arms if x != ref]
     return "\n\n".join(out + [notes(rows)])
 
@@ -791,6 +873,7 @@ def main(argv=None):
     ap.add_argument("--tasks", type=Path, help="report --jobs: task list for coverage (default: every task seen)")
     ap.add_argument("--ref", help="report: the reference arm's label (default: the first arm)")
     ap.add_argument("--price", type=prices, default=prices("0.15:0.03:0.5"), help="report: IN:CACHED:OUT, default 0.15:0.03:0.5")
+    ap.add_argument("--round", type=int, help="run: only this round of an experiment with rules")
     o = ap.parse_intermixed_args(argv)
     if sum(map(bool, (o.experiment, o.rows, o.jobs))) != 1 or (o.command != "report" and not o.experiment):
         ap.error("give an experiment file, or --rows or --jobs with report")
@@ -803,9 +886,15 @@ def main(argv=None):
             return 0
         if o.command == "report":
             exp, rows = measured(o.experiment, lab)
-            print(report(rows, o.ref or exp["arms"][0]["label"], list(dict.fromkeys(exp["tasks"])), len(exp["tasks"]), o.price))
+            print(report(rows, o.ref or exp["arms"][0]["label"], list(dict.fromkeys(exp["tasks"])), len(exp["tasks"]), o.price, exp))
             return 0
         exp = load(o.experiment, lab)
+        only = None
+        if o.round is not None:
+            size = len(exp["tasks"]) // exp.get("rules", {"rounds": 1})["rounds"]
+            only = range(size * (o.round - 1), size * o.round)
+            if o.round < 1 or only[-1] >= len(exp["tasks"]):
+                raise Refused(f"there is no round {o.round}")
         state_path = lab / "scorecard/filled" / f"ab-{exp['name']}.json"
         state = read_state(state_path)
         repo = Path(os.environ.get("AWL_REPO") or Path.home() / "Dev/awl").resolve()
@@ -815,7 +904,7 @@ def main(argv=None):
             raise Refused("\n".join(bad))
         print(f"ok: {len(trials)} trials, {trials[0]['job']} to {trials[-1]['job']}, {len(state)} already started")
         if o.command == "run":
-            run(exp, trials, state_path, lab, repo)
+            run(exp, trials, state_path, lab, repo, only)
         elif other_harbor():
             print("note: a harbor run is using the model slot now")
         return 0

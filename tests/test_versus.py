@@ -18,7 +18,7 @@ import versus
 from test_ab import Lab
 
 
-class Versus(Lab):
+class Against(Lab):
     def setUp(self):
         super().setUp()
         (self.lab / "bin/harbor").write_text((self.lab / "bin/harbor").read_text().replace(
@@ -29,6 +29,8 @@ class Versus(Lab):
         p.start()
         self.addCleanup(p.stop)
 
+
+class Versus(Against):
     def test_the_lead_changes_and_each_gets_its_own_settings(self):
         self.assertEqual(self.ab("run")[0], 0)
         ran = self.ran()
@@ -107,6 +109,78 @@ class Standing(TestCase):
         self.assertIn("tried once per arm", text)
 
 
+class Rounds(Against):
+    """An experiment with rules: rounds, and a verdict only by what was written down before."""
+
+    def setUp(self):
+        super().setUp()
+        self.exp.update(tasks=["x", "y"] * 2, rules=dict(rounds=2, text=["the rule"]))
+        p = mock.patch.object(ab, "recording", return_value=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_one_round_at_a_time_and_the_lead_swaps(self):
+        file = str(self.lab / "exp.json")
+        self.ab("check")
+        self.assertIn("awl-verify-500-awl of an earlier round has not run", self.ab("run", file, "--round", "2")[2])
+        self.assertIn("no round 3", self.ab("run", file, "--round", "3")[2])
+        self.assertEqual(self.ab("run", file, "--round", "1")[0], 0)
+        arms = lambda: [r[0].split("-")[3] for r in self.ran()]
+        self.assertEqual(arms(), ["awl", "pi", "pi", "awl"])
+        self.assertIn("No verdict", self.ab("report")[1])
+        self.assertEqual(self.ab("run", file, "--round", "2")[0], 0)
+        self.assertEqual(arms(), ["awl", "pi", "pi", "awl", "pi", "awl", "awl", "pi"])
+
+    def test_the_rules_cannot_change_once_a_trial_ran(self):
+        self.ab("run")
+        self.assertIn("- the rule", self.ab("report")[1])
+        self.exp["rules"]["text"] = ["another rule"]
+        self.assertIn("run with a different rules_sha256", self.ab("run")[2])
+
+    def test_refusals(self):
+        with mock.patch.object(ab, "recording", return_value=False):
+            self.assertIn("record-up.sh", self.ab("check")[2])
+        for change in (dict(tasks=["x", "y", "x"]), dict(tasks=["x", "x"] * 2), dict(tasks=["x", "y", "y", "x"]), dict(rules=dict(rounds=2)), dict(rules=dict(rounds=0, text=[]))):
+            was = dict(self.exp)
+            self.exp.update(change)
+            self.assertIn("repeated once per round", self.ab("check")[2], change)
+            self.exp = was
+
+
+class Verdict(TestCase):
+    def text(self, solves, costs=(1000, 1000), rounds=2, drop=0):
+        """solves: per task the (awl, pi) results of every round."""
+        exp = dict(tasks=[f"t{i}" for i in range(len(solves))] * rounds, rules=dict(rounds=rounds, text=["r"]), arms=[])
+        rows = [dict(job=f"{arm}{n * len(solves) + i}", arm=arm, pair=n * len(solves) + i, task=f"t{i}", status="scored", passed=s[n][k], prompt=0, cached=0, tokens=costs[k])
+                for n in range(rounds) for i, s in enumerate(solves) for k, arm in enumerate(("awl", "pi"))]
+        return ab.verdict(rows[:len(rows) - drop], exp, "awl", "pi", [1, 0, 1])
+
+    def test_a_win_needs_both_tests(self):
+        both, awl, pi = (1, 1), (1, 0), (0, 1)
+        self.assertIn("**awl wins on solves**: pi minus awl -60.0 points", self.text([[awl] * 2] * 6 + [[both] * 2] * 4))
+        self.assertIn("**pi wins on solves**", self.text([[pi] * 2] * 6 + [[both] * 2] * 4))
+        # 8 to 0 by the sign test, but all on 2 tasks of 10: another draw of tasks could show nothing
+        self.assertIn("**Too close to call on solves**: pi minus awl +20.0 points", self.text([[pi] * 4] * 2 + [[both] * 4] * 8, rounds=4))
+        self.assertIn("sign test p = 0.008", self.text([[pi] * 4] * 2 + [[both] * 4] * 8, rounds=4))
+        self.assertIn("**Too close to call on solves**: pi minus awl +0.0", self.text([[pi, awl]] * 10))
+
+    def test_nothing_is_decided_early_or_with_many_gaps(self):
+        text = self.text([[(1, 0)] * 2] * 10, costs=(2000, 1000), drop=2)
+        self.assertIn("**No verdict yet.**", text)
+        self.assertNotIn("is cheaper", text)
+        self.assertNotIn("wins", text)
+        exp = dict(tasks=[f"t{i}" for i in range(10)], rules=dict(rounds=1, text=[]))
+        rows = [dict(job=f"{arm}{i}", arm=arm, pair=i, task=f"t{i}", status="infra" if i < 2 and arm == "pi" else "scored", passed=int(arm == "awl"), prompt=0, cached=0, tokens=1000)
+                for i in range(10) for arm in ("awl", "pi")]
+        self.assertIn("**No verdict:** 2 of 10 pairs are missing", ab.verdict(rows, exp, "awl", "pi", [1, 0, 1]))
+
+    def test_cost_over_all_and_over_both_solved(self):
+        text = self.text([[(1, 1)] * 2] * 6 + [[(0, 1)] * 2] * 2, costs=(2000, 1000))
+        self.assertIn("Cost over all 8 tasks: pi costs 0.50 times what awl costs, 95% interval over whole tasks [0.50, 0.50], pi is cheaper", text)
+        self.assertIn("Cost over the 12 pairs both solved, on 6 tasks: pi costs 0.50", text)
+        self.assertIn("[1.00, 1.00], too close to call", self.text([[(1, 1)] * 2] * 6))
+
+
 class Write(Lab):
     def test_the_experiment_file(self):
         repo = self.lab / "cache/terminal-bench-2-1"
@@ -126,9 +200,11 @@ class Write(Lab):
             self.assertIn(why, text)
         code, text = call("--env", "AWL_CTX=128000", "--against", "pi", "oppi", "--window", "pi=128000")
         self.assertEqual(code, 0, text)
-        self.assertIn("2 tasks, 3 arms, jobs 600 to 605", text)
+        self.assertIn("2 tasks, 3 rounds, 3 arms, jobs 600 to 617", text)
         exp = json.loads((self.lab / "scorecard/filled/r1.json").read_text())
         self.assertEqual([a["env"] for a in exp["arms"]], [{"AWL_CTX": "128000"}, {"WINDOW": "128000"}, {}])
+        self.assertEqual((exp["tasks"], exp["rules"]["rounds"]), (["x", "y"] * 3, 3))
+        self.assertIn("too close to call", " ".join(exp["rules"]["text"]))
         self.assertEqual(ab.source(exp["arms"][0]).read_text(), f"commit {commit}\n")
         self.assertIn("File exists", call()[1])
         binary.write_text("#!/bin/sh\necho 'awl 9.9 (0000000)'\n")

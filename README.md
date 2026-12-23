@@ -158,6 +158,58 @@ python3 scripts/ab.py report --jobs awl=wide20-glimmer-awl-rc-fbc08cb pi=wide20-
 
 Cost is in relative units, not dollars: 1,000 uncached input tokens cost 1, at in:cached:out = 0.15:0.03:0.5 (`--price` changes it). Overall N weights score by N% and cost by the rest, each against the best arm with full coverage.
 
+## awl against another harness
+
+`scripts/versus.py` writes such an experiment, with the rules that decide it: the tasks, the rounds, the main measure, what counts as a win and when it stops. They are fixed before the first trial. `ab.py` refuses to go on when they change, and gives a verdict only after the last round. Every round takes each task once per harness, one straight after the other. The lead changes from task to task, and on each task from round to round.
+
+```bash
+python3 scripts/versus.py rematch /path/awl COMMIT --first-job 500 --env AWL_CTX=128000 AWL_CTX_MODE=compact   # against Pi, wide20, 3 rounds
+scripts/record-up.sh > cache/recorded.env          # a relay in front of the proxy; it keeps every request and reply
+set -a; source cache/recorded.env; set +a
+python3 scripts/ab.py run scorecard/filled/rematch.json --round 1    # then 2 and 3; without --round, all of them
+python3 scripts/ab.py report scorecard/filled/rematch.json           # any time
+python3 scripts/records.py check scorecard/filled/rematch.json       # is every record there?
+python3 scripts/records.py pages scorecard/filled/rematch.json       # what each trial did, and a page for each task only one solved
+```
+
+`--against pi oppi goose` takes others or several at once. All get the same CPU policy, time limits, proxy and effort. Pi and Oppi are told the served window and that a reply may fill it. Harbor alone tells Pi neither, and Pi then assumes 128,000 and 16,384 tokens. `--window pi=128000` makes Pi summarise near 111,600 tokens; use it when awl gets `AWL_CTX=128000` and you want to compare the harnesses and not the settings.
+
+Everything lies in `jobs/`, which git ignores, and nothing is deleted:
+
+| Record | Place |
+| --- | --- |
+| every request and reply in full, with its times | `jobs/bodies/JOB.jsonl` (`record.calls()` reads it) |
+| tokens, times, status and the settings that reached the model, per call | `jobs/proxy/JOB.jsonl` |
+| the harness's own session and output, `trajectory.json` | `jobs/JOB/TASK__*/agent/` |
+| version, settings, prompt digest, CPU policy | `config.json`, `lock.json`, `result.json` in `jobs/JOB/TASK__*/` |
+| verdict and the grader's log | `jobs/JOB/TASK__*/verifier/` |
+| attempts that Harbor threw away | `jobs/attempts/JOB/` |
+| the table, the pages, and the SHA-256 of every file above | `jobs/pages/NAME/` |
+
+The pages are for learning how a harness works. Rule 7 of [PROTOCOL.md](PROTOCOL.md) holds: nothing from a task's tests or solution goes into awl or a prompt.
+
+### The same on Qwen4
+
+A second set, on the model of a public column. Serve the recipe in [01-serve-qwen4.md](prompts/01-serve-qwen4.md), then:
+
+```bash
+scripts/proxy-up.sh high > local.env && scripts/record-up.sh > cache/recorded.env
+python3 scripts/versus.py rematch-qwen4 /path/awl COMMIT --first-job 700 --model qwen4-35b-a3b --effort high --env AWL_MAX_TOKENS=262144
+python3 scripts/board.py --anchor scorecard/filled/rematch-qwen4.json
+```
+
+`AWL_MAX_TOKENS` is needed because this server cuts a reply at 32,768 tokens when the request names no limit, and Pi names one. The server reports no cached tokens, so the cost here counts all input as uncached and does not compare with the board. `--anchor` shows the public results for these tasks. Pi's public score minus its local one is what the smaller model and the local setup cost together. Added to awl's local score, that gives a range for awl on the public board. It is an estimate and not a score.
+
+A second public reference is the [local model board](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), read on December 23. It runs Pi on Terminal-Bench 2.1 with one attempt at each of 88 tasks:
+
+| Model | Score % | 95% interval |
+| --- | ---: | --- |
+| Glimmer UD-Q4_K_XL | 73.9 | 64.5 to 83.2 |
+| Qwen4 FP8 | 68.2 | 58.3 to 78.1 |
+| Qwen4 GSQ-RCO IQ3_S, the weights of our recipe | 65.9 | 55.8 to 76.0 |
+
+So the smaller Qwen4 costs about 2 points there, well inside the noise. The table gives no results per task, so it is a reference for the whole benchmark and not for our 20 tasks. Its setup is another one too: Pi 1.10.0, 2.5 times the time limits, a 262,144-token window, default effort, four trials at once and llama.cpp.
+
 ## Targets from the public board, no inference
 
 The bar is what the other harnesses score on the [public board](https://huggingface.co/spaces/harness-hub/harness-leaderboard), rung by rung. Fetch the [verdict archive](https://huggingface.co/buckets/harness-hub/harness-leaderboard/tree/results) once and keep your copy: the URL tracks the board, and the script accepts only the December 20 v0.1.20 snapshot, by SHA-256.
