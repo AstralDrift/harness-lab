@@ -13,9 +13,9 @@ What is not built yet, and why. What is built is in the code, `tests/`, and the 
 
 Every step that sends a completion waits for a free model slot.
 
-## STATUS, 2026-12-23: plateau, six rejected changes since the last accepted one
+## STATUS, 2026-12-23: plateau, seven rejected changes since the last accepted one
 
-**Standing.** One accepted change: simple041, 27% less cost at equal solves over 24 pairs. Its interval only just excludes 0, and todo041, a near A/A run, moved by 25% over 12 pairs with nothing to cause it. simpleconfirm043 repeats simple041 on the confirm list. On wide20, one attempt per task, awl 0.3.0 solved 14 at 815 units per trial and Pi 16 at 517. No current awl build has been run against another harness.
+**Standing.** One accepted change: simple041, 27% less cost at equal solves over 24 pairs. Its interval only just excludes 0, and todo041, a near A/A run, moved by 25% over 12 pairs with nothing to cause it. simpleconfirm043 repeated it on the 13 tasks of the confirm list: 144% more cost, rejected. On wide20, one attempt per task, awl 0.3.0 solved 14 at 815 units per trial and Pi 16 at 517. No current awl build has been run against another harness.
 
 **What limits further gains**, over 180 awl trials (jobs 170 to 353, mixed builds and tasks, long tasks over-represented):
 
