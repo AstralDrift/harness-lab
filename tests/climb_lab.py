@@ -62,11 +62,11 @@ sys.modules[__name__] = ab_real
 if __name__ == "__main__":
     sys.exit(ab_real.main())
 '''
-# Outcomes by arm: {"ref": [kind, prompt tokens]}; see test_ab.trial for the kinds.
+# Outcomes by arm: {"ref": [kind, prompt tokens]}; see fake_trials.trial for the kinds.
 HARBOR = '''#!/usr/bin/env python3
 import json, os, pathlib, sys, time
 sys.path.insert(0, os.environ["CLIMB_REPO_TESTS"])
-import test_ab
+import fake_trials
 arg = dict(zip(sys.argv, sys.argv[1:]))
 job, task = arg["--job-name"], arg["-i"]
 lab, here = pathlib.Path(arg["--jobs-dir"]).parent, pathlib.Path(os.environ["CLIMB_TEST"])
@@ -78,7 +78,7 @@ outcomes = json.loads((here / "outcomes.json").read_text())
 kind, prompt = outcomes.get(job.split("-", 3)[3]) or outcomes["else"]
 if kind == "crash":
     sys.exit(1)
-test_ab.trial(lab / "jobs", job, task, kind, calls=[test_ab.call(11, 200, prompt, 0, 0)])
+fake_trials.trial(lab / "jobs", job, task, kind, calls=[fake_trials.call(11, 200, prompt, 0, 0)])
 if kind == "ungraded":
     trial = next((lab / "jobs" / job).glob("*__*"))
     (trial / "verifier/ctrf.json").unlink()
@@ -157,8 +157,8 @@ def write(path, text, mode=0o644):
 
 
 def trajectory(jobs, job, task, kind, prompt, steps, start=10):
-    import test_ab
-    test_ab.trial(jobs, job, task, kind, start, calls=[test_ab.call(start + 1, 200, prompt, 0, 0)])
+    import fake_trials
+    fake_trials.trial(jobs, job, task, kind, start, calls=[fake_trials.call(start + 1, 200, prompt, 0, 0)])
     write(jobs / job / f"{task}__x{start}/agent/trajectory.json", json.dumps({"agent": {"name": "awl"}, "steps": [
         {"step_id": 1, "source": "user", "message": f"Fix the server in /app/{task}.py. Never use mailman."}, *steps]}))
 
@@ -218,8 +218,11 @@ class ClimbCase(TestCase):
         write(cls.here / "bin/boss", BOSS, 0o755)
         write(cls.here / "outcomes.json", json.dumps({"ref": ["pass", 9000], "control": ["pass", 9000], "else": ["pass", 5000]}))
         write(cls.here / "replies.json", "[]")
+        (cls.here / "home").mkdir()
         cls.env = {**{k: v for k, v in os.environ.items() if not k.startswith(("HLAB_", "AWL_"))}, "PATH": f"{cls.here}/bin:{os.environ['PATH']}",
-                   "CLIMB_TEST": str(cls.here), "BOSS": str(cls.here), "CLIMB_REPO_TESTS": str(REPO / "tests"), "SOME_API_KEY": "very-secret-value-1"}
+                   "CLIMB_TEST": str(cls.here), "BOSS": str(cls.here), "CLIMB_REPO_TESTS": str(REPO / "tests"), "SOME_API_KEY": "very-secret-value-1",
+                   # The supervisor's box hides the home folder and every checkout of the lab's repository. TMPDIR may lie in one of the real ones.
+                   "HOME": str(cls.here / "home"), "GIT_CEILING_DIRECTORIES": str(cls.top)}
         for name, choice in (("solo", ["none"]), ("hand", ["interactive"]),
                              ("boss", ["command", "--command", json.dumps([str(cls.here / "bin/boss")]), "--send-evidence"])):
             for args in (["setup", "--supervisor", *choice], ["init", name, "--awl", str(cls.awl), "--base", "main", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1"]):

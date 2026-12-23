@@ -11,6 +11,7 @@ from unittest import TestCase, mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import ab
+from fake_trials import call, trial
 
 ADAPTER = '''
 env = {k: v for k, v in os.environ.items() if k.startswith("AWL_") and k not in ("AWL_BIN", "AWL_KEY", "AWL_TB_DEADLINE")}
@@ -23,39 +24,12 @@ job, task = arg["--job-name"], arg["-i"]
 with open("ran.jsonl", "a") as f:
     f.write(json.dumps([job, task, {k: v for k, v in os.environ.items() if k.startswith("AWL_")}]) + "\\n")
 sys.path.insert(0, os.environ["TESTS"])
-import test_ab
+import fake_trials
 kind = json.load(open("outcomes.json")).get(job.split("-")[2], "pass")
 if kind == "crash":
     sys.exit(1)
-test_ab.trial(pathlib.Path("jobs"), job, task, kind)
+fake_trials.trial(pathlib.Path("jobs"), job, task, kind)
 '''
-
-
-def call(t0, status=200, prompt=1000, cached=400, out=30):
-    return dict(t0=t0, status=status, model_s=1.5, prompt_tokens=prompt, cached_tokens=cached, completion_tokens=out,
-                cut=False, sent={"reasoning_effort": "xhigh"})
-
-
-def trial(jobs, job, task, kind="pass", start=10, calls=None):
-    """kind: pass, fail, timeout, late-pass, noverdict or 500. The agent runs from start to start+10, the trial to +20."""
-    d = jobs / job / f"{task}__x{start}"
-    (d / "verifier").mkdir(parents=True)
-    at = "1970-01-01T00:00:{:02}Z".format
-    exc = {"timeout": "AgentTimeoutError", "late-pass": "AgentTimeoutError", "noverdict": "RuntimeError"}.get(kind)
-    good = kind in ("pass", "late-pass", "500")
-    (d / "config.json").write_text(json.dumps({"task": {"path": "/t/" + task}}))
-    (d / "result.json").write_text(json.dumps(dict(
-        task_name="terminal-bench/" + task, finished_at=at(start + 20), agent_info={"version": "1"},
-        agent_execution={"started_at": at(start), "finished_at": at(start + 10)},
-        exception_info=exc and {"exception_type": exc},
-        verifier_result=None if kind in ("noverdict", "timeout") else {"rewards": {"reward": float(good)}})))
-    (d / "verifier/ctrf.json").write_text(json.dumps({"results": {"tests": [
-        dict(name="test_outputs.py::test_a", status="passed"),
-        dict(name="test_outputs.py::test_b", status="passed" if good else "failed")]}}))
-    (jobs / "proxy").mkdir(exist_ok=True)
-    calls = calls or [call(start + 1), call(start + 2, 500 if kind == "500" else 200, 2000, 1000, 60)]
-    with open(jobs / "proxy" / (job + ".jsonl"), "a") as f:
-        f.writelines(json.dumps(c) + "\n" for c in calls)
 
 
 class Lab(TestCase):

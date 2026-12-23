@@ -9,7 +9,7 @@ Read [operator rules](prompts/00-operator.md). Verify the [serve](prompts/01-ser
 From this directory, check configuration without inference. Choose a fresh suffix for each new job.
 
 ```bash
-python3 -m unittest discover -s tests
+tests/run.py
 scripts/light.sh pi r2
 scripts/light.sh oppi r2
 scripts/light.sh goose r2
