@@ -10,10 +10,12 @@ from unittest import TestCase
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import diffgate
+import ledger
 from score import read_list
 
 LEDGER = "scorecard/experiments.jsonl"
 BEFORE_THE_RULE = {"simple041"}  # accepted when one trial was enough
+LOOSENED = {"todo041"}  # overridden to a milder verdict when that was allowed
 PRIVATE = re.compile(r"/home/(?!climb\b)\w+|/Users/\w+|[\w.+-]+@[\w-]+\.[a-z]{2,}\b|\b192\.168\.\d+\.\d+|-----BEGIN [A-Z ]*PRIVATE KEY"
                      r"|\b(?:gh[pousr]_|github_pat_|hf_|sk-)\w{20,}")
 
@@ -35,16 +37,17 @@ def ledger_problems(lines):
         name, first = x["name"], before.get(x.get("confirms"))
         if name in before:
             out.append(f"{name} appears twice")
-        if x["verdict"] not in ("accepted", "confirm", "rejected", "repeat"):
+        if x["verdict"] not in ledger.STRICT:
             out.append(f"{name}: no such verdict")
-        if x["verdict"] == "accepted" and "rule_verdict" in x:
-            out.append(f"{name}: accepted by hand")
+        elif "rule_verdict" in x and ledger.STRICT.index(x["verdict"]) <= ledger.STRICT.index(x["rule_verdict"]) and name not in LOOSENED:
+            out.append(f"{name}: overridden to a milder verdict")
         if x["verdict"] == "accepted" and "confirms" not in x and name not in BEFORE_THE_RULE:
             out.append(f"{name}: accepted after one trial")
         if "confirms" in x:
             if not first or first["verdict"] not in ("accepted", "confirm"):
                 out.append(f"{name}: confirms no first success")
-            elif set(first.get("used", first["tasks"])) & set(x.get("used", x["tasks"])) or any(first[k][f] != x[k][f] for k in ("reference", "candidate") for f in ("sha256", "env")):
+            elif set(first.get("used", first["tasks"])) & set(x.get("used", x["tasks"])) or any(first[k][f] != x[k][f] for k in ("reference", "candidate") for f in ("sha256", "env")) \
+                    or first["price"] != x["price"]:
                 out.append(f"{name}: not the same change on other tasks")
         before[name] = x
     return out
@@ -74,7 +77,7 @@ class Repository(TestCase):
         self.assertEqual(ledger_problems(lines), [])
         new = dict(lines[-1], name="new")
         for change, problem in ((dict(verdict="accepted"), "accepted after one trial"), (dict(verdict="accepted", confirms="simple041"), "not the same change"),
-                                (dict(verdict="accepted", confirms="gone"), "confirms no first success"), (dict(verdict="accepted", rule_verdict="rejected"), "by hand"),
+                                (dict(verdict="accepted", confirms="gone"), "confirms no first success"), (dict(verdict="accepted", rule_verdict="rejected"), "milder verdict"), (dict(verdict="confirm", rule_verdict="repeat"), "milder verdict"),
                                 (dict(name="simple041"), "appears twice"), (dict(verdict="good"), "no such verdict")):
             self.assertIn(problem, " ".join(ledger_problems([*lines, {**new, **change}])))
 

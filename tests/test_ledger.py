@@ -180,6 +180,23 @@ class Ledger(TestCase):
             line = ledger.read(out)[0]
             self.assertEqual((line["lab"], line["versions"]), (ledger.lab_commit(), {"old": "0.4 (old)", "new": "0.4 (new)"}))
 
+    def test_an_override_is_only_stricter(self):
+        good, bad = ([(t, 1, 1, 10, cost) for t in "abcdef"] for cost in (6, 14))
+        for pairs, verdict, ok in ((good, "repeat", True), (good, "rejected", True), (good, "confirm", False), (good[:3], "rejected", True),
+                                   (good[:3], "confirm", False), (bad, "confirm", False), (bad, "repeat", False), (bad, "rejected", False)):
+            with tempfile.TemporaryDirectory() as tmp:
+                exp = dict(name="x", tasks=[p[0] for p in pairs], arms=[dict(label="old")], model="m", effort="e")
+                with (mock.patch.object(ab, "measured", return_value=(exp, rows(*pairs))), contextlib.redirect_stdout(io.StringIO()),
+                      contextlib.redirect_stderr(io.StringIO()) as err):
+                    code = ledger.main(["add", "x.json", "--hypothesis", "h", "--file", f"{tmp}/l", "--verdict", verdict, "--reason", "r"])
+                self.assertEqual((code, Path(f"{tmp}/l").exists()), (0, True) if ok else (1, False), (len(pairs), verdict))
+                self.assertEqual("only be made stricter" in err.getvalue(), not ok)
+
+    def test_both_trials_at_one_price(self):
+        first = dict(self.line("one", "confirm"), price=[1, 0, 1])
+        with self.assertRaisesRegex(ab.Refused, "one was judged at another price"):
+            self.second(first)
+
     def test_override_needs_a_reason(self):
         for args in (["rejected"], ["accepted", "--reason", "it looks good"]):  # nobody can write "accepted" by hand
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):

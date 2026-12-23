@@ -8,8 +8,8 @@
 `add` reads the same trials as `ab.py report` and applies its accept rule (ab.decide). A first success is recorded as
 "confirm". `--confirms NAME` names that first line: the new trial makes the change "accepted" if it succeeds too, and it
 must run the same two builds and settings on tasks the first did not use. Lines from before this rule stay as they are.
---verdict with --reason overrides the rule, never to "accepted"; the line then keeps the rule's own verdict too. To correct a line, add a new
-one under a new name.
+The second trial is judged at the same price. --verdict with --reason overrides the rule, only to a stricter verdict; the line
+then keeps the rule's own too. To correct a line, add a new one under a new name.
 """
 import argparse
 import json
@@ -24,6 +24,7 @@ from score import read_list
 ROOT = Path(__file__).resolve().parents[1]
 FILE = ROOT / "scorecard/experiments.jsonl"
 PLATEAU = 3
+STRICT = ("accepted", "confirm", "repeat", "rejected")  # a verdict may be overridden by one further right
 
 
 def entry(name, hypothesis, rows, ref, planned, model, effort, price, confirm=(), first=None):
@@ -49,6 +50,8 @@ def entry(name, hypothesis, rows, ref, planned, model, effort, price, confirm=()
         same = lambda x: (x["model"], x["effort"], *(x[k][f] for k in ("reference", "candidate") for f in ("sha256", "env")))
         if same(line) != same(first):
             raise ab.Refused(f"{first['name']} compared other builds or settings, so this trial cannot confirm it")
+        if list(price) != first["price"]:
+            raise ab.Refused(f"{first['name']} was judged at another price, {':'.join(map(str, first['price']))}")
         if shared := {r["task"] for r in rows} & set(first.get("used", first["tasks"])):
             raise ab.Refused(f"{first['name']} already used {', '.join(sorted(shared))}; a second trial needs other tasks")
         line["confirms"] = first["name"]
@@ -144,6 +147,8 @@ def main(argv=None):
                      first_trial(read(o.file), o.confirms) if o.confirms else None)
         line.update(lab=lab_commit(), versions={r["arm"]: r["version"] for r in rows if r.get("version")})
         if o.verdict:
+            if STRICT.index(o.verdict) <= STRICT.index(line["verdict"]):
+                raise ab.Refused(f"the rule says {line['verdict']}, and a verdict can only be made stricter, not {o.verdict}")
             line.update(rule_verdict=line["verdict"], rule_reason=line["reason"], verdict=o.verdict, reason=o.reason)
         add(o.file, line)
         print(show([line]).splitlines()[2])
