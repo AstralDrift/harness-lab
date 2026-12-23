@@ -39,6 +39,7 @@ def main():
     sys.path.insert(0, HERE)
     start = time.monotonic()
     todo = [n for n in names(unittest.defaultTestLoader.discover(HERE)) if not o.part or any(x in n for x in o.part)]
+    todo.sort(key=lambda n: "every_state" not in n)  # the longest one first
     if not todo:
         p.error("no such test")
     ran = skipped = failed = 0
