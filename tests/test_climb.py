@@ -2,6 +2,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -55,6 +56,25 @@ class Init(ClimbCase):
         built = self.lab / "climbs/x/bin/awl"
         self.assertIn("return 8192", built.read_text())
         self.ok("init", "y", *args, "--binary", str(built))
+
+    def test_a_name_with_a_history_is_refused(self):
+        """climbs/ is not in git but the ledger is, so a fresh checkout has verdicts without the climb they came from."""
+        self.model.codes = [edit()]
+        self.ok("loop", "solo")
+        old = self.ledger()
+        shutil.rmtree(self.lab / "climbs/solo")
+        shutil.rmtree(self.lab / "scorecard/filled")
+        again = ["init", "solo", "--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1"]
+        self.assertIn("the ledger holds climb-solo-001 of an earlier climb", self.fails(1, *again))
+        # A verdict that got under this experiment's name some other way is not taken for its own.
+        write(self.lab / "scorecard/experiments.jsonl", "")
+        self.ok(*again)
+        self.outcomes(c001=["pass", 20000])
+        self.model.codes = [edit("Another idea.")]
+        self.until("decide")
+        write(self.lab / "scorecard/experiments.jsonl", json.dumps(old[0]) + "\n")
+        self.assertIn("climb-solo-001 is in the ledger with other trials", self.fails(1, "decide", "solo"))
+        self.assertEqual((self.state()["phase"], self.state()["first"]), ("decide", None))
 
     def test_awl_repository_is_untouched(self):
         self.model.codes = [edit()]

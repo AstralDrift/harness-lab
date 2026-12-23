@@ -311,6 +311,9 @@ def init(o):
     lab, repo = o.lab.resolve(), o.awl.expanduser().resolve()
     if missing := [t for t in set(tasks + second) if not (lab / "cache/terminal-bench-2-1/tasks" / t / "task.toml").is_file()]:
         raise ab.Refused(f"not in the dataset: {', '.join(missing)}")
+    mine = re.compile(rf"climb-{re.escape(o.name)}-(?:\d+|stack\d+|confirm\d+)(?:-second)?(?:-r\d+)?")
+    if old := [x["name"] for x in ledger.read(LEDGER) if mine.fullmatch(x["name"])]:
+        raise ab.Refused(f"the ledger holds {old[0]} of an earlier climb {o.name}: take another name")
     shutil.rmtree(home, ignore_errors=True)
     home.mkdir(parents=True)
     (home / "unfinished").touch()
@@ -872,8 +875,11 @@ def flagged(c, rows, label):
 def judge(c, path, hypothesis, first=None):
     """The experiment's ledger line, added once. The rule is ledger.py's; this can only make it stricter. `first`: name of the trial it repeats."""
     name = path.stem
-    if done := [x for x in ledger.read(c.ledger) if x["name"] == name]:
-        return done[0]
+    if done := next((x for x in ledger.read(c.ledger) if x["name"] == name), None):  # this step was killed after it wrote the line
+        plan = ab.plan(ab.load(path, c.lab), "")
+        if done["jobs"] != [plan[0]["job"], plan[-1]["job"]] or {done[k]["sha256"] for k in ("reference", "candidate")} != {t["sha256"] for t in plan}:
+            raise ab.Refused(f"{name} is in the ledger with other trials than this climb's, so its verdict does not count here")
+        return done
     if c.dry:
         exp, rows = json.loads(path.read_text()), json.loads(path.with_name("dry-rows.json").read_text())
         ledger.add(c.ledger, ledger.entry(name, hypothesis, rows, "ref", len(rows), exp["model"], exp["effort"], PRICE,
