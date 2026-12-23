@@ -71,7 +71,7 @@ def told(text):
            "speculative draft model " + (draft + (f" ({kind})" if kind else "") if draft else "none named"),
            f"key-value cache types: keys {x.get('keys', unnamed)}, values {x.get('values', unnamed)}"
            + (f", the draft's keys {x.get('draft keys', unnamed)}, its values {x.get('draft values', unnamed)}" if draft else ""),
-           "context " + (f"{x['context']} tokens" if "context" in x else unnamed) + (f" over {x['slots']} slot{'s' * (x['slots'] != '1')}" if "slots" in x else ""),
+           "context " + (unnamed if "context" not in x else "the model's own size (the engine was given 0)" if x["context"] == "0" else f"{x['context']} tokens") + (f" over {x['slots']} slot{'s' * (x['slots'] != '1')}" if "slots" in x else ""),
            "sampling " + ", ".join(f"{k} {x.get(k, unnamed)}" for k in ("temperature", "top_p", "top_k", "min_p"))
            + "".join(f", {k} {x[k]}" for k in ("repeat penalty", "presence penalty", "frequency penalty", "seed") if k in x)]
     return "; ".join(out)
@@ -90,13 +90,39 @@ def section(files):
     return "\n".join(["## The model server", "", *lines, "- " + BOARD])
 
 
+def digits(text):
+    """The text with 1.0 written as 1."""
+    return re.sub(r"(?<![\w.-])(\d+)\.(\d*?)0+(?!\w|\.\d)", lambda m: m[1] + (f".{m[2]}" if m[2] else ""), text)
+
+
+def options(text, files=()):
+    """{option: its values in order}, without keys. `files`: the mounted ones, which are listed behind the arguments in no fixed order. Of an
+    option known here the last value counts, under any of its names. Another one that is given twice may add up, so all of its values count."""
+    names, out, words = {n: k for k, (ns, _) in OPTIONS.items() for n in ns}, {}, digits(text.partition("\n")[0]).split()
+    while words and words[-1] in files:
+        out.setdefault("files", []).append(words.pop())
+    out["files"], at = sorted(out.get("files", [])), None
+    for i, word in enumerate(words):
+        if re.match(r"--?[A-Za-z]", word):
+            at, eq, value = word.partition("=")
+            shell = at == "-c" and not re.fullmatch(NUMBER, value or " ".join(words[i + 1:i + 2]))  # `sh -c`
+            at = names[at] if at in names and not shell else at
+            if at in OPTIONS:
+                out[at] = []
+            out.setdefault(at, []).append([value] if eq else [])
+        else:
+            out.setdefault(at, [[]])[-1].append(word)
+    return {k: v for k, v in out.items() if k != "--api-key"}
+
+
 def other(new, exp, old=None):
     """Why this server is not the one that the experiment's rules name or that its trials so far had, or None."""
     for line in exp.get("rules", {}).get("text", []):
-        if line.startswith(RULE) and not line.startswith(RULE + told(new) + ". "):
+        if line.startswith(RULE) and not digits(line).startswith(digits(RULE + told(new) + ". ")):
             return "the engine runs with other settings than the rules of this experiment name"
-    bare = lambda text: sorted(re.sub(r"(--api-key[= ])\S+", "", text.partition("\n")[0]).split())
-    if old and bare(old) != bare(new):
+    mounts = [sorted(x for x in text.splitlines()[1:] if " -> " in x) for text in (new, old or "")]
+    files = {x.split(" -> ")[0] for lines in mounts for x in lines}
+    if old and (options(old, files) != options(new, files) or all(mounts) and mounts[0] != mounts[1]):  # an older record has no mounts
         return "the engine runs with other arguments than during the trials so far"
     return None
 

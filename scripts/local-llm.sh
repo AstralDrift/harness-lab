@@ -35,7 +35,7 @@ arguments() {
     sed -E 's/(--api-key[= ])[^ ]+/\1(removed)/g'
 }
 lacks() { # FILE: the first thing we want of the engine that its arguments do not have
-  for want in "$WEIGHTS" "--temp 1.0" "--top-p 0.95" "--top-k 64"; do grep -qF -- "$want" "$1" || { echo "$want"; return; }; done
+  for want in "$WEIGHTS" "--temp 1.0" "--top-p 0.95" "--top-k 64"; do grep -qF -- "$want" <<<"$(tr '=' ' ' <"$1")" || { echo "$want"; return; }; done
 }
 set -o pipefail
 mkdir -p "$LAB/cache"

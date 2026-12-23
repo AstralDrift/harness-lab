@@ -59,6 +59,44 @@ class Server(TestCase):
             self.assertIn("Here (b): the engine's arguments were not recorded", scores)
             self.assertIn(server.UNREAD, " ".join(versus.board_rules(["x"], 1, ["pi"])["text"]))
 
+    def test_the_same_arguments_are_compared_option_by_option(self):
+        base = "/app/llama-server -b 2048 -ub 512 --temp 1.0 --jinja -c 262144 -fa on -m a.gguf -md b.gguf --lora x --lora y --api-key k"
+        change = lambda pair: base.replace(*pair)
+        same = {"written with =": change(("--temp 1.0", "--temp=1.0")), "a number in other digits": change(("--temp 1.0", "--temp 1")), "another name of the option": change(("-c 262144", "--ctx-size 262144")),
+                "another order": "/app/llama-server --temp 1.0 -ub 512 -b 2048 -c 262144 --jinja -md b.gguf -m a.gguf -fa on --api-key k --lora x --lora y",
+                "a value that a later one replaces": change(("--jinja", "--jinja --temp 0.2")).replace("--temp 1.0", "--temp 0.3", 1).replace("--temp 0.2", "--temp 0.2 --temp 1.0"),
+                "another key": change(("--api-key k", "--api-key=other"))}
+        for what, text in same.items():
+            with self.subTest(what):
+                self.assertIsNone(server.other(text, {}, base))
+                self.assertIsNone(server.other(base, {}, text))
+        other = {"swapped sizes": change(("-b 2048 -ub 512", "-b 512 -ub 2048")), "swapped models": change(("-m a.gguf -md b.gguf", "-m b.gguf -md a.gguf")), "another number": change(("--temp 1.0", "--temp 1.01")),
+                 "a missing switch": change((" --jinja", "")), "one more": base + " --mlock", "another order where it counts": change(("--lora x --lora y", "--lora y --lora x")), "another program": change(("/app/llama-server", "/app/other"))}
+        for what, text in other.items():
+            with self.subTest(what):
+                self.assertIn("than during the trials so far", server.other(text, {}, base) or "")
+                self.assertIn("than during the trials so far", server.other(base, {}, text) or "")
+
+    def test_the_order_of_the_mounted_files_is_not_the_engines(self):
+        a, b = "/srv/m.gguf", "/srv/d"
+        first, then = f"--temp 1.0 --jinja {a} {b} \n{a} -> /m.gguf\n{b} -> /d\n", f"--temp 1.0 --jinja {b} {a} \n{b} -> /d\n{a} -> /m.gguf\n"
+        self.assertIsNone(server.other(first, {}, then))
+        for changed in (then.replace("/srv/d", "/srv/e"), first.replace("-> /d", "-> /x").replace("-> /m.gguf", "-> /d").replace("-> /x", "-> /m.gguf")):
+            self.assertIn("than during", server.other(first, {}, changed) or "")
+
+    def test_the_rules_hold_for_the_same_settings_in_other_words(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "server.txt"
+            file.write_text(NEW)
+            exp = dict(rules=versus.board_rules(["x"], 1, ["pi"], engine=file))
+            self.assertIsNone(server.other(NEW.replace("--temp 1.0", "--temp=1"), exp, NEW))
+            self.assertIn("than the rules", server.other(NEW.replace("--temp 1.0", "--temp=1.1"), exp))
+
+    def test_a_context_of_0_is_the_models_own(self):
+        for text in ("-c 0 -np 1", "--ctx-size=0 -np 1"):
+            self.assertIn("context the model's own size (the engine was given 0) over 1 slot;", server.told(text))
+            self.assertNotIn("0 tokens", server.told(text))
+
     def test_another_server_does_not_go_on(self):
         with tempfile.TemporaryDirectory() as tmp:
             file = Path(tmp) / "server.txt"

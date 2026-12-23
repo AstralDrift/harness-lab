@@ -113,6 +113,8 @@ class OneCommand(Lab):
             self.assertNotIn("very-secret", file.read_text())
         self.assertIn("goes on", self.one("shakedown", "shake", *self.build))
         docker = (self.lab / "bin/docker").read_text()
+        (self.lab / "bin/docker").write_text(docker.replace("--temp 1.0", "--temp=1.0"))  # the same in other words
+        self.assertIn("goes on", self.one("shakedown", "shake", *self.build))
         (self.lab / "bin/docker").write_text(docker.replace("-ctk q8_0", "-ctk f16"))
         self.assertIn("other settings than the rules of this experiment name", self.one("shakedown", "shake", *self.build, code=2))
         (self.lab / "bin/docker").write_text(docker)
