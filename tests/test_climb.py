@@ -42,6 +42,12 @@ class Init(ClimbCase):
                             (",".join(five + ["fix-git"]), "only development tasks"), (",".join(five), "at least 5 tasks")):
             self.assertIn(text, self.fails(1, *base, tasks))
         self.assertIn("exists already", self.fails(1, "init", "solo", *base[2:], ",".join(TASKS)))
+        clone = self.here / "older-awl"  # its adapter writes the task text on the command line
+        subprocess.run(["git", "clone", "-q", str(self.awl), str(clone)], check=True)
+        write(clone / "arena/harbor/awl_agent.py", "class Awl:\n    async def run(self, instruction, e, c):\n        await self.exec_as_agent(e, command=instruction)\n")
+        subprocess.run(["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qam", "older"], check=True)
+        self.assertIn("on the shell's command line", self.fails(1, "init", "older", "--awl", str(clone), "--base", "HEAD", "--supervisor", "none",
+                                                                "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND)))
         self.assertIn("other tasks than the first, not " + TASKS[0], self.fails(1, *base, ",".join(TASKS), "--second-tasks", ",".join([TASKS[0], *SECOND])))
         self.assertIn("at least 5 tasks", self.fails(1, *base, ",".join(TASKS), "--second-tasks", ",".join(SECOND[:4])))
         write(self.here / "other", "x")

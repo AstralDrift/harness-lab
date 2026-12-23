@@ -114,10 +114,11 @@ python3 scripts/ab.py report exp.json   # any time
 Beside each binary lies its source, in a file named after the binary's hash: the base commit, then the diff if there is one. `check` refuses a new experiment without it. `git apply` skips the first line, so the file rebuilds the source.
 
 ```bash
+git -C "$TREE" add -N .   # new files belong to the diff too
 { echo "commit $(git -C "$TREE" rev-parse HEAD)"; git -C "$TREE" diff HEAD; } > "$(dirname "$BINARY")/$(sha256sum < "$BINARY" | cut -c1-64).patch"
 ```
 
-Repeat a task in the list for more pairs. Each trial uses the next job number, from `first_job`. Pick a range no queued script will reach, because `check` only sees jobs already on disk. Run again after an interruption: finished trials are read from disk, and no job is run twice. Infrastructure gaps are left out with their pair. `env` takes only settings that reach awl and that the binary knows. Files such as `AWL_SYSTEM` are refused, because the adapter uploads only the binary.
+Repeat a task in the list for more pairs. Each trial uses the next job number, from `first_job`. Pick a range no queued script will reach, because `check` only sees jobs already on disk. Run again after an interruption: finished trials are read from disk, and no job is run twice. Infrastructure gaps are left out with their pair. `env` takes only settings that reach awl and that the binary knows. Files such as `AWL_SYSTEM` are refused, because the adapter uploads only the binary. `check` also refuses another Harbor or dataset than the pinned ones, and an awl adapter that puts the task text on a command line ([why](PROTOCOL.md)). Harbor deletes a failed attempt before it retries; its logs are kept in `jobs/attempts/JOB/`.
 
 The same report works on whole jobs of any harness:
 
@@ -179,7 +180,7 @@ While the agent works, its container reaches the metering proxy and nothing else
 
 ## Experiment ledger
 
-`scorecard/experiments.jsonl` holds one line per finished experiment and is only ever appended to. `add` applies the accept rule in the [skill](skills/agent-optimisation/SKILL.md) to the trials that `ab.py report` reads. A first success is recorded as `confirm`. Only a second trial of the same two builds and settings, on tasks the first did not use, can make the change `accepted`. A line names the lab's commit (`lab`) and the version each awl binary reported. That version is not proof of the source: two different builds can report one commit, so keep a candidate's patch beside its binary.
+`scorecard/experiments.jsonl` holds one line per finished experiment and is only ever appended to. `add` applies the accept rule in the [skill](skills/agent-optimisation/SKILL.md) to the trials that `ab.py report` reads. A first success is recorded as `confirm`. Only a second trial of the same two builds and settings, on tasks the first did not use, can make the change `accepted`. A line names the lab's commit (`lab`) and the version each awl binary reported. That version is not proof of the source, since two different builds can report one commit; `patches` holds the hash of each arm's source file. Both trials are judged at one price, and `--verdict` can only make a verdict stricter.
 
 ```bash
 python3 scripts/ledger.py add exp.json --hypothesis "What the change should do, and why"

@@ -16,6 +16,7 @@ non-200 call is a note, not a gap, as in score.py: those harnesses may have retr
 """
 import argparse
 import ast
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -25,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import urllib.request
 from pathlib import Path
 
@@ -35,6 +37,7 @@ IDENTITY = ("arm", "task", "sha256", "env", "model", "effort", "adapter_sha256",
 SCORED = ("scored", "timeout")
 MIN_PAIRS, MIN_TASKS = 6, 5  # the least evidence decide() accepts a change on
 HARBOR, DATASET = "0.24.0", "d49e28f1e4ddd13d289e85a5f312a66750951932"  # as in PROTOCOL.md and light.sh
+LOOK = 0.5  # seconds between two looks at the running trial's folder
 MAX_GAPS = 3  # consecutive infrastructure gaps before `run` stops instead of using up the schedule
 
 
@@ -146,6 +149,27 @@ def unpinned(lab):
     return out
 
 
+def adapter_problem(adapter):
+    """Why the awl adapter must not run a trial: the task text on a command line. The shell that waits for awl then holds
+    every word of it, so a model's `pkill -f WORD` ends the trial, and that looks like a failure of the machine."""
+    run = next((f for c in ast.walk(ast.parse(adapter)) if isinstance(c, ast.ClassDef) and c.name == "Awl"
+                for f in c.body if isinstance(f, ast.AsyncFunctionDef) and f.name == "run" and len(f.args.args) > 1), None)
+    if run is None:
+        return "the awl adapter has no Awl.run(); review adapter_problem()"
+    text = {run.args.args[1].arg}
+    holds = lambda node: any(isinstance(n, ast.Name) and n.id in text for n in ast.walk(node))
+    steps = [n for n in ast.walk(run) if isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and n.value]
+    for _ in steps:  # names made from the text, and names made from those
+        for n in steps:
+            if holds(n.value):
+                text |= {t.id for target in getattr(n, "targets", None) or [n.target] for t in ast.walk(target) if isinstance(t, ast.Name)}
+    for n in ast.walk(run):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr.startswith("exec") \
+                and any(holds(x) for x in [*n.args, *(k.value for k in n.keywords)]):
+            return "the awl adapter puts the task text on the shell's command line; take one that passes it in a file (awl's main does)"
+    return None
+
+
 def check(exp, trials, state, lab, adapter):
     bad = []
     for k, want in (("HLAB_PROXY", None), ("HLAB_MODEL", exp["model"]), ("HLAB_EFFORT", exp["effort"])):
@@ -156,6 +180,8 @@ def check(exp, trials, state, lab, adapter):
     if os.environ.get("HLAB_PROXY") and (problem := reach(exp["model"])):
         bad.append(problem)
     bad += unpinned(lab)
+    if why := adapter_problem(adapter):
+        bad.append(why)
     if not (lab / "cache/gateway-net.yaml").is_file():
         bad.append("cache/gateway-net.yaml is missing (scripts/proxy-up.sh)")
     for arm in exp["arms"]:
@@ -257,6 +283,14 @@ def measure(result, logged, effort=None, strict=True):
     return out
 
 
+def retries(jobs, job):
+    """How many attempts Harbor threw away and ran again."""
+    try:
+        return json.loads((jobs / job / "result.json").read_text())["stats"].get("n_retries", 0)
+    except (OSError, ValueError, KeyError):
+        return 0
+
+
 def refresh(row, jobs):
     """The row with its outcome from its one-trial job. Disk is the source; the stored outcome only
     serves a job folder that has been removed."""
@@ -272,7 +306,7 @@ def refresh(row, jobs):
     except ValueError:
         return dict(row, **blank("infra", "unreadable proxy log"))
     new = dict(row, **measure(results[0], logged, row.get("effort")))
-    new["unattributed_calls"] = len(logged) - new["calls"]
+    new.update(unattributed_calls=len(logged) - new["calls"], retries=retries(jobs, row["job"]))
     if new.get("trial_task", row["task"]) != row["task"]:
         new.update(status="infra", reason=f"the job ran {new['trial_task']}")
     return new
@@ -292,6 +326,35 @@ def other_harbor():
     return False
 
 
+def keep_attempts(jobs, job, done):
+    """Harbor deletes a failed attempt before it retries. So until done is set, link the running attempt's logs into
+    jobs/attempts/JOB/1, 2 and so on. The last attempt stays in the job itself, so its links go at the end."""
+    kept, seen = jobs / "attempts" / job, []
+    while True:
+        last = done.wait(LOOK)
+        for config in (jobs / job).glob("*__*/config.json"):
+            trial, files = config.parent, []
+            with contextlib.suppress(OSError):  # Harbor may be deleting it right now
+                at = config.stat()
+                if (at.st_ino, at.st_mtime_ns) not in seen:  # written once, when an attempt starts
+                    seen.append((at.st_ino, at.st_mtime_ns))
+                files = [*trial.iterdir(), *(Path(d, f) for d, _, names in os.walk(trial / "agent") for f in names)]
+            for path in files:
+                copy = kept / str(len(seen)) / path.relative_to(trial)
+                with contextlib.suppress(OSError):  # as above, or a file only the container's root may read
+                    if path.is_symlink() or not path.is_file() or copy.exists() and copy.samefile(path):
+                        continue
+                    copy.parent.mkdir(parents=True, exist_ok=True)
+                    copy.unlink(missing_ok=True)
+                    os.link(path, copy)  # a link also gets what is written later, up to the end
+        if last:
+            break
+    if seen and any((jobs / job).glob("*__*/result.json")):
+        shutil.rmtree(kept / str(len(seen)), ignore_errors=True)
+        with contextlib.suppress(OSError):
+            kept.rmdir()  # only when empty
+
+
 def launch(t, lab, repo, lock):
     url = os.environ["HLAB_PROXY"] + "/run/" + t["job"]
     env = {k: v for k, v in os.environ.items() if not k.startswith("AWL_")}
@@ -303,7 +366,14 @@ def launch(t, lab, repo, lock):
            "--cpus", "ignore", "--extra-docker-compose", str(lab / "cache/gateway-net.yaml"),
            "-a", "arena.harbor.awl_agent:Awl", "-i", t["task"]]
     # Harbor inherits the lock, so the slot stays taken if only this script dies.
-    return subprocess.run(cmd, cwd=lab, env=env, pass_fds=(lock.fileno(),)).returncode
+    done = threading.Event()
+    keeper = threading.Thread(target=keep_attempts, args=(lab / "jobs", t["job"], done), daemon=True)
+    keeper.start()
+    try:
+        return subprocess.run(cmd, cwd=lab, env=env, pass_fds=(lock.fileno(),)).returncode
+    finally:
+        done.set()
+        keeper.join()
 
 
 def read_state(path):
@@ -393,7 +463,7 @@ def job_rows(specs, jobs):
         if any(a[1] > b[0] for a, b in zip(windows, windows[1:])):
             raise Refused(f"{job}: trials overlap, so calls cannot be told apart by time")
         if mine:
-            mine[0]["unattributed_calls"] = len(logged) - sum(r["calls"] for r in mine)
+            mine[0].update(unattributed_calls=len(logged) - sum(r["calls"] for r in mine), retries=retries(jobs, job))
         for r in sorted(mine, key=lambda r: r.get("window", [math.inf])):
             r["pair"] = f"{r['task']}#{sum(x['arm'] == r['arm'] and x['task'] == r['task'] for x in rows)}"
             rows.append(r)
@@ -440,6 +510,7 @@ def board(rows, tasks, price):
         table[arm] = dict(tasks=len(by), complete=set(by) >= set(tasks), trials=len(got), parts=parts, cost=sum(parts),
                           score=mean([mean([r["passed"] for r in rs]) for rs in by.values()]) if by else 0,
                           total=sum(sum(cost(r, price)) for r in got), solves=sum(r["passed"] for r in got),
+                          retries=sum(r.get("retries", 0) for r in rows if r["arm"] == arm),
                           peak=[r["peak_prompt"] for r in got], overall=None)
     full = [a for a in table.values() if a["complete"]]
     best, cheapest = max((a["score"] for a in full), default=0), min((a["cost"] for a in full), default=0)
@@ -452,13 +523,13 @@ def board_text(rows, tasks, price):
     out = [f"## Score and cost, {len(tasks)} tasks", "",
            "Relative cost units, not dollars: 1 is 1,000 uncached input tokens, at in:cached:out = "
            + ":".join(num(p) for p in price) + ". Score and cost per trial are means over a task's attempts, then over tasks. "
-           "Overall N = N% score, the rest cost, against the best arm here.", "",
-           "| Arm | Tasks | Trials | Solves | Score % | Cost/trial | Uncached in | Cached in | Output | Total cost "
-           "| Peak prompt, mean | max | Overall 0 | 50 | 70 | 100 |", "|---|" + "---:|" * 15]
+           "Overall N = N% score, the rest cost, against the best arm here. Retries are attempts that Harbor threw away and ran again; their calls are not in the cost.", "",
+           "| Arm | Tasks | Trials | Retries | Solves | Score % | Cost/trial | Uncached in | Cached in | Output | Total cost "
+           "| Peak prompt, mean | max | Overall 0 | 50 | 70 | 100 |", "|---|" + "---:|" * 16]
     for arm, a in board(rows, tasks, price).items():
         overall = [f"{x:.1f}" for x in a["overall"].values()] if a["overall"] else ["incomplete"] * 4
         peak = [str(round(mean(a["peak"]))), str(max(a["peak"]))] if a["peak"] else ["-", "-"]
-        out.append(f"| {arm} | {a['tasks']} | {a['trials']} | {a['solves']} | {100 * a['score']:.1f} | "
+        out.append(f"| {arm} | {a['tasks']} | {a['trials']} | {a['retries']} | {a['solves']} | {100 * a['score']:.1f} | "
                    + " | ".join([f"{x:.1f}" for x in (a["cost"], *a["parts"])] + [f"{a['total']:.0f}"] + peak + overall) + " |")
     return "\n".join(out)
 
@@ -598,10 +669,11 @@ def notes(rows):
                       ("late_calls", "calls started after the agent's timeout or exit, counted in its cost"),
                       ("estimated_calls", "calls whose token counts are estimated or lack a cached count"),
                       ("unchecked", "passes without a trajectory.json, to be checked by hand"),
+                      ("retries", "attempts that Harbor threw away and ran again"),
                       ("unattributed_calls", "calls outside every trial (retried attempts), not counted")):
         if hit := [r for r in rows if r.get(key)]:
             out.append(f"{sum(r[key] for r in hit)} {text}: " + ", ".join(
-                r["job"] if key == "unattributed_calls" else f"{r['arm']} {r['task']}" for r in hit))
+                r["job"] if key in ("retries", "unattributed_calls") else f"{r['arm']} {r['task']}" for r in hit))
     return "\n".join(out)
 
 

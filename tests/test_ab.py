@@ -17,6 +17,12 @@ from fake_trials import call, trial
 
 ADAPTER = '''
 env = {k: v for k, v in os.environ.items() if k.startswith("AWL_") and k not in ("AWL_BIN", "AWL_KEY", "AWL_TB_DEADLINE")}
+
+class Awl:
+    async def run(self, instruction, environment, context):
+        file.write_bytes(instruction.encode())
+        await environment.upload_file(file, "/instruction")
+        await self.exec_as_agent(environment, command='p=$(cat /instruction) && awl -p "$p"')
 '''
 # Stands in for Harbor. The trial's outcome comes from outcomes.json, keyed by job number.
 HARBOR = '''#!/usr/bin/env python3
@@ -32,6 +38,19 @@ import fake_trials
 kind = json.load(open("outcomes.json")).get(job.split("-")[2], "pass")
 if kind == "crash":
     sys.exit(1)
+if kind == "retried":  # as Harbor does it: the failed attempt's folder goes, and the next one takes its name
+    import shutil, time
+    d = pathlib.Path("jobs", job, task + "__x10")
+    for n in (1, 2):
+        (d / "agent/state").mkdir(parents=True)
+        (d / "config.json").write_text("{}")
+        (d / "agent/awl.log").write_text(f"attempt {n}")
+        os.symlink("/etc/passwd", d / "agent/link")
+        time.sleep(0.4)
+        with open(d / "agent/awl.log", "a") as f:
+            f.write(", last words")
+        shutil.rmtree(d)
+    pathlib.Path("jobs", job, "result.json").write_text(json.dumps({"stats": {"n_retries": 2}}))
 fake_trials.trial(pathlib.Path("jobs"), job, task, kind)
 '''
 
@@ -141,6 +160,35 @@ class Check(Lab):
         self.assertEqual(self.ab("run")[0], 0)
         self.assertEqual(len(self.ran()), 8)
         self.assertIn("3 complete pairs of 3", self.ab("report")[1])
+
+    def test_attempts_that_harbor_retries_are_kept_and_counted(self):
+        self.outcomes(_501="retried")
+        with mock.patch.object(ab, "LOOK", 0.05):
+            self.assertEqual(self.ab("run")[0], 0)
+        kept = self.lab / "jobs/attempts"
+        self.assertEqual([p.name for p in kept.iterdir()], ["awl-verify-501-new"])  # nothing of a trial without a retry
+        self.assertEqual({str(p.relative_to(kept)): p.read_text() for p in kept.rglob("*.log")},
+                         {f"awl-verify-501-new/{n}/agent/awl.log": f"attempt {n}, last words" for n in (1, 2)})
+        self.assertEqual([p for p in kept.rglob("*") if p.is_symlink()], [])
+        self.assertEqual([r["retries"] for r in self.state()], [0, 2, 0, 0, 0, 0])
+        text = self.ab("report")[1]
+        head, new = (next(line for line in text.splitlines() if line.startswith(x)).split("|") for x in ("| Arm |", "| new |"))
+        self.assertEqual(new[head.index(" Retries ")], " 2 ")
+        self.assertIn("2 attempts that Harbor threw away and ran again: awl-verify-501-new", text)
+
+    def test_the_task_text_stays_off_the_command_line(self):
+        for body, ok in (
+            ('file.write_bytes(instruction.encode())\n        await self.exec_as_agent(e, command="awl -p x")', True),
+            ('await self.exec_as_agent(e, command=f"awl -p {shlex.quote(instruction)}")', False),
+            ('text = shlex.quote(instruction)\n        cmd = "awl -p " + text\n        await self.exec_as_agent(e, command=cmd)', False),
+            ('await e.exec("awl -p " + instruction)', False)):
+            adapter = f"class Awl:\n    async def run(self, instruction, e, context):\n        {body}\n"
+            self.assertEqual(ab.adapter_problem(adapter) is None, ok, body)
+        self.assertIn("review adapter_problem", ab.adapter_problem("class Awl: pass\n"))
+        file = self.lab / "awl/arena/harbor/awl_agent.py"
+        file.write_text(ADAPTER.replace("'p=$(cat /instruction) && awl -p \"$p\"'", 'f"awl -p {instruction}"'))
+        self.assertIn("puts the task text on the shell's command line", self.ab("run")[2])
+        self.assertEqual(self.ran(), [])
 
     def test_env(self):
         binary = (self.lab / "old").read_bytes()

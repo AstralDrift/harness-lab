@@ -336,6 +336,8 @@ def init(o):
         patch = home / "reference.patch"
         shutil.copyfile(o.patch, patch)
     shutil.copytree(tree / "arena", home / "adapter/arena", symlinks=True)
+    if why := ab.adapter_problem((home / "adapter/arena/harbor/awl_agent.py").read_text()):
+        raise ab.Refused(f"--base {base[:12]}: {why}")
     isolate.make_etc(home / "etc")
     conf = dict(name=o.name, base=base, lab=str(lab), awl=str(repo), model=o.model, effort=o.effort, tasks=schedule, second=again, first_job=o.first_job,
                 tools=tools(repo), supervisor=boss, max_calls=o.max_calls, max_repairs=o.max_repairs, worker_minutes=o.worker_minutes)

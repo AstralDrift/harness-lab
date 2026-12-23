@@ -206,7 +206,7 @@ class ClimbCase(TestCase):
         write(cls.awl / "docs/settings.md", "# Settings\n")
         write(cls.awl / "docs/lists.md", "awl can read mailman archives.\n")  # shares a word with a held-out task
         write(cls.awl / "tests/e2e.sh", '#!/bin/sh\ngrep -q "You are awl, a coding agent. Be concise: keep your reasoning short and act." out\ngrep -q done out || exit 1\n', 0o755)
-        write(cls.awl / "arena/harbor/awl_agent.py", "class Awl: pass\n")
+        write(cls.awl / "arena/harbor/awl_agent.py", "class Awl:\n    async def run(self, instruction, environment, context): pass\n")
         write(cls.awl / "arena/tasks/feature-cli/check.sh", "exit 0\n")
         write(cls.awl / ".gitignore", ".zig-cache/\nzig-out/\n")
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", "-C", str(cls.awl)]
