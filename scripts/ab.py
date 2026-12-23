@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Paired A/B experiment on two awl binaries (or two settings of one), one trial at a time.
+"""Paired A/B experiment on two awl binaries (or two settings of one), one trial at a time. An arm may also be another
+harness ("agent": "pi", "oppi" or "goose"), and then there may be more than two.
 
   scripts/ab.py check  EXPERIMENT.json   validate, no inference
   scripts/ab.py run    EXPERIMENT.json   run what is missing; safe to repeat after an interruption
@@ -12,7 +13,8 @@ README.md, "Paired experiments", has the file format. State: scorecard/filled/ab
 Trial status: scored (a verdict), timeout (Harbor's agent timeout; a pass only if the verifier still
 passed, as in score.py), infra (no verdict, a non-200 or missing proxy call, wrong effort, a pass without a trajectory; left out),
 pending (no trial result yet). An infra trial keeps its job number and is never rerun. With --jobs a
-non-200 call is a note, not a gap, as in score.py: those harnesses may have retried it.
+non-200 call is a note, not a gap, as in score.py: those harnesses may have retried it. The same holds for every arm,
+awl's too, of an experiment with another harness in it.
 """
 import argparse
 import ast
@@ -22,6 +24,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -37,6 +40,13 @@ IDENTITY = ("arm", "task", "sha256", "env", "model", "effort", "adapter_sha256",
 SCORED = ("scored", "timeout")
 MIN_PAIRS, MIN_TASKS = 6, 5  # the least evidence decide() accepts a change on
 HARBOR, DATASET = "0.24.0", "d49e28f1e4ddd13d289e85a5f312a66750951932"  # as in PROTOCOL.md and light.sh
+# Other harnesses: the pinned version, Harbor's arguments, and the files that make up the adapter. WINDOW is the arm's
+# setting of that name, by default the served window. Harbor's own pi gets neither window nor reply limit (pi_agent.py).
+PI = ["--effort", "xhigh", "--ak", "version=1.2.0", "--ak", "model_api=openai-completions", "--ak", "context_window=WINDOW", "--ak", "max_tokens=WINDOW"]
+AGENTS = {"pi": ("Pi 1.2.0", ["-a", "pi_agent:Pi", *PI], ["pi_agent.py"]),
+          "oppi": ("Oppi 69332e8 on Pi 1.2.0", ["-a", "oppi_agent:Oppi", *PI], ["oppi_agent.py", "pi_agent.py"]),
+          "goose": ("goose v1.63.0", ["-a", "goose", "--effort", "max", "--ak", "version=v1.63.0", "--ak", "context_limit=WINDOW"], [])}
+HERE = Path(__file__).resolve().parent
 LOOK = 0.5  # seconds between two looks at the running trial's folder
 MAX_GAPS = 3  # consecutive infrastructure gaps before `run` stops instead of using up the schedule
 
@@ -64,32 +74,58 @@ def load(path, lab):
         raise Refused("experiment needs exactly these fields: " + ", ".join(f"{k} ({t.__name__})" for k, t in want.items()))
     if not re.fullmatch(r"[A-Za-z0-9_-]+", exp["name"]):
         raise Refused("name may hold letters, digits, _ and -")
-    if not exp["tasks"] or len(exp["arms"]) != 2:
-        raise Refused("needs at least one task and exactly two arms")
+    if not exp["tasks"] or len(exp["arms"]) < 2:
+        raise Refused("needs at least one task and two arms")
+    if len(exp["arms"]) > 2 and not mixed(exp["arms"]):
+        raise Refused("awl against awl takes exactly two arms")
     for arm in exp["arms"]:
+        if "agent" in arm:
+            if arm["agent"] not in AGENTS or not {"label", "agent"} <= set(arm) <= {"label", "agent", "env"}:
+                raise Refused(f"another harness has label, agent ({', '.join(AGENTS)}) and optionally env")
+            arm.setdefault("env", {})
+            if set(arm["env"]) - {"WINDOW"} or not re.fullmatch(r"[1-9]\d*", arm["env"].get("WINDOW", "1")):
+                raise Refused(f"arm {arm['label']}: the only setting is WINDOW, the tokens the harness is told it has")
+            continue
         if not {"label", "binary", "sha256"} <= set(arm) <= {"label", "binary", "sha256", "env"}:
             raise Refused("an arm has label, binary, sha256 and optionally env")
         arm["binary"] = str(lab / Path(arm["binary"]).expanduser())
         arm.setdefault("env", {})
         if not all(isinstance(v, str) for v in arm["env"].values()):
             raise Refused(f"arm {arm['label']}: env values must be strings")
-    if exp["arms"][0]["label"] == exp["arms"][1]["label"]:
-        raise Refused("the two arms need different labels")
+    if len({arm["label"] for arm in exp["arms"]}) != len(exp["arms"]):
+        raise Refused("the arms need different labels")
     return exp
 
 
+def mixed(arms):
+    """Whether another harness than awl takes part."""
+    return any("agent" in x for x in arms)
+
+
+def adapter_of(t, repo):
+    """What Harbor runs this trial through, as one hash."""
+    if "agent" not in t:
+        return sha256(repo / "arena/harbor/awl_agent.py")
+    files = b"".join((HERE / f).read_bytes() for f in AGENTS[t["agent"]][2])
+    return hashlib.sha256(json.dumps(AGENTS[t["agent"]][1]).encode() + files).hexdigest()
+
+
 def plan(exp, adapter_sha):
-    """Every trial in order. The first arm leads the first pair; the lead alternates within each task's repeats."""
+    """Every trial in order. The first arm leads the first pair; the lead alternates within each task's repeats.
+    With more arms the lead moves on by one."""
     trials, order, seen = [], list(dict.fromkeys(exp["tasks"])), {}
-    patches = {a["label"]: sha256(source(a)) if source(a).is_file() else None for a in exp["arms"]}
+    patches = {a["label"]: sha256(source(a)) if "agent" not in a and source(a).is_file() else None for a in exp["arms"]}
+    n = len(exp["arms"])
     for i, task in enumerate(exp["tasks"]):
-        flip = (order.index(task) + seen.get(task, 0)) % 2
+        lead = (order.index(task) + seen.get(task, 0)) % n
         seen[task] = seen.get(task, 0) + 1
-        for j, arm in enumerate(exp["arms"][::-1] if flip else exp["arms"]):
+        for j, arm in enumerate(exp["arms"][lead:] + exp["arms"][:lead]):
             slug = re.sub(r"[^A-Za-z0-9_-]+", "-", arm["label"])
-            trials.append(dict(job=f"awl-verify-{exp['first_job'] + 2 * i + j}-{slug}", pair=i, arm=arm["label"],
-                               task=task, sha256=arm["sha256"], binary=arm["binary"], env=arm["env"],
-                               model=exp["model"], effort=exp["effort"], adapter_sha256=adapter_sha, patch_sha256=patches[arm["label"]]))
+            trials.append(dict(job=f"awl-verify-{exp['first_job'] + n * i + j}-{slug}", pair=i, arm=arm["label"],
+                               task=task, env=arm["env"], model=exp["model"], effort=exp["effort"], patch_sha256=patches[arm["label"]],
+                               **(dict(agent=arm["agent"], sha256=AGENTS[arm["agent"]][0], adapter_sha256=adapter_of(arm, None)) if "agent" in arm
+                                  else dict(sha256=arm["sha256"], binary=arm["binary"], adapter_sha256=adapter_sha)),
+                               **(dict(mixed=True) if mixed(exp["arms"]) else {})))
     return trials
 
 
@@ -184,7 +220,13 @@ def check(exp, trials, state, lab, adapter):
         bad.append(why)
     if not (lab / "cache/gateway-net.yaml").is_file():
         bad.append("cache/gateway-net.yaml is missing (scripts/proxy-up.sh)")
+    if mixed(exp["arms"]) and not re.fullmatch(r"[1-9]\d*", os.environ.get("HLAB_CTX", "")):
+        bad.append("HLAB_CTX is not set (export local.env first)")
     for arm in exp["arms"]:
+        if arm.get("agent") == "oppi" and not (HERE.parent / "cache/oppi.ts").is_file():
+            bad.append("cache/oppi.ts is missing beside these scripts (scripts/light.sh oppi TAG fetches it)")
+        if "agent" in arm:
+            continue
         path = Path(arm["binary"])
         if not path.is_file():
             bad.append(f"{arm['label']}: no binary at {path}")
@@ -239,8 +281,8 @@ def blank(status="pending", reason=None):
     return dict(status=status, reason=reason, passed=None, failed_tests=[], **dict.fromkeys(COUNTS, 0))
 
 
-def measure(result, logged, effort=None, strict=True):
-    """One finished trial. Its calls are those that started between its agent's start and the trial's end:
+def measure(result, logged, effort=None, strict=True, retried=False):
+    """One finished trial. `retried`: a call that failed is a note, since the harness may have repeated it. Its calls are those that started between its agent's start and the trial's end:
     that includes requests an agent still made after its timeout, and leaves out attempts Harbor retried."""
     out = blank()
     try:
@@ -254,6 +296,7 @@ def measure(result, logged, effort=None, strict=True):
             raise ValueError(f"the agent never started ({exc or 'no exception'})")
         start, end = _ts(ran["started_at"]), _ts(data["finished_at"])
         stopped = _ts(ran["finished_at"]) if ran.get("finished_at") else end
+        out["agent_s"] = round(stopped - start)
         calls = [c for c in logged if start <= c["t0"] <= end]
         bad = [c["status"] for c in calls if c["status"] != 200]
         out.update(calls=len(calls), tokens=sum(c["completion_tokens"] or 0 for c in calls),
@@ -265,7 +308,7 @@ def measure(result, logged, effort=None, strict=True):
                                             or c["cached_tokens"] is None) for c in calls))
         if len(bad) == len(calls):
             raise ValueError(f"no answered proxy call of {len(calls)}")
-        if bad and strict:
+        if bad and strict and not retried:
             raise ValueError(f"proxy status {bad[0]} on {len(bad)} of {len(calls)} calls")
         if effort and any(c["sent"].get("reasoning_effort") != effort for c in calls):
             raise ValueError("a call went out at another effort")
@@ -305,7 +348,7 @@ def refresh(row, jobs):
         logged = proxy_log(jobs, row["job"])
     except ValueError:
         return dict(row, **blank("infra", "unreadable proxy log"))
-    new = dict(row, **measure(results[0], logged, row.get("effort")))
+    new = dict(row, **measure(results[0], logged, row.get("effort"), retried=row.get("mixed", False)))
     new.update(unattributed_calls=len(logged) - new["calls"], retries=retries(jobs, row["job"]))
     if new.get("trial_task", row["task"]) != row["task"]:
         new.update(status="infra", reason=f"the job ran {new['trial_task']}")
@@ -359,12 +402,18 @@ def launch(t, lab, repo, lock):
     url = os.environ["HLAB_PROXY"] + "/run/" + t["job"]
     env = {k: v for k, v in os.environ.items() if not k.startswith("AWL_")}
     env.update({"AWL_MAX_TOKENS": "0", **t["env"]})
-    env.update(AWL_BIN=t["binary"], PYTHONPATH=str(repo), AWL_TB_URL=url, AWL_TB_MODEL=t["model"],
+    env.update(AWL_BIN=t.get("binary", ""), PYTHONPATH=str(repo), AWL_TB_URL=url, AWL_TB_MODEL=t["model"],
                AWL_REASONING=t["effort"], OPENAI_BASE_URL=url + "/v1", OPENAI_API_BASE=url + "/v1")
+    agent = ["-a", "arena.harbor.awl_agent:Awl"]
+    if "agent" in t:
+        env = {k: v for k, v in env.items() if not k.startswith("AWL_")}
+        env["PYTHONPATH"] = str(HERE)
+        window = t["env"].get("WINDOW") or os.environ["HLAB_CTX"]
+        agent = ["-m", "openai/" + t["model"], *(x.replace("WINDOW", window) for x in AGENTS[t["agent"]][1])]
     cmd = ["harbor", "run", "--yes", "--job-name", t["job"], "--jobs-dir", str(lab / "jobs"),
            "-p", str(lab / "cache/terminal-bench-2-1/tasks"), "-n", "1", "-k", "1", "-r", "2", "-e", "docker",
            "--cpus", "ignore", "--extra-docker-compose", str(lab / "cache/gateway-net.yaml"),
-           "-a", "arena.harbor.awl_agent:Awl", "-i", t["task"]]
+           *agent, "-i", t["task"]]
     # Harbor inherits the lock, so the slot stays taken if only this script dies.
     done = threading.Event()
     keeper = threading.Thread(target=keep_attempts, args=(lab / "jobs", t["job"], done), daemon=True)
@@ -408,8 +457,8 @@ def run(exp, trials, state_path, lab, repo):
                 continue
             if bad := check(exp, trials, state, lab, adapter.read_text()):
                 raise Refused("\n".join(bad))
-            if sha256(adapter) != t["adapter_sha256"]:
-                raise Refused("the awl adapter changed during the run")
+            if adapter_of(t, repo) != t["adapter_sha256"]:
+                raise Refused(f"the {t.get('agent', 'awl')} adapter changed during the run")
             state[job] = dict(t)
             save(state_path, state)
             print("start", job, t["task"], flush=True)
@@ -511,7 +560,8 @@ def board(rows, tasks, price):
                           score=mean([mean([r["passed"] for r in rs]) for rs in by.values()]) if by else 0,
                           total=sum(sum(cost(r, price)) for r in got), solves=sum(r["passed"] for r in got),
                           retries=sum(r.get("retries", 0) for r in rows if r["arm"] == arm),
-                          peak=[r["peak_prompt"] for r in got], overall=None)
+                          peak=[r["peak_prompt"] for r in got], overall=None,
+                          seconds=[sum(r.get(k) or 0 for r in got) for k in ("seconds", "agent_s")])
     full = [a for a in table.values() if a["complete"]]
     best, cheapest = max((a["score"] for a in full), default=0), min((a["cost"] for a in full), default=0)
     for a in full:
@@ -523,14 +573,14 @@ def board_text(rows, tasks, price):
     out = [f"## Score and cost, {len(tasks)} tasks", "",
            "Relative cost units, not dollars: 1 is 1,000 uncached input tokens, at in:cached:out = "
            + ":".join(num(p) for p in price) + ". Score and cost per trial are means over a task's attempts, then over tasks. "
-           "Overall N = N% score, the rest cost, against the best arm here. Retries are attempts that Harbor threw away and ran again; their calls are not in the cost.", "",
-           "| Arm | Tasks | Trials | Retries | Solves | Score % | Cost/trial | Uncached in | Cached in | Output | Total cost "
-           "| Peak prompt, mean | max | Overall 0 | 50 | 70 | 100 |", "|---|" + "---:|" * 16]
+           "Overall N = N% score, the rest cost, against the best arm here. Retries are attempts that Harbor threw away and ran again; their calls are not in the cost. Model s and Agent s are totals: time in model calls, and from the agent's start to its end.", "",
+           "| Arm | Tasks | Trials | Retries | Solves | Score % | Cost/trial | Uncached in | Cached in | Output | Total cost | Model s | Agent s "
+           "| Peak prompt, mean | max | Overall 0 | 50 | 70 | 100 |", "|---|" + "---:|" * 18]
     for arm, a in board(rows, tasks, price).items():
         overall = [f"{x:.1f}" for x in a["overall"].values()] if a["overall"] else ["incomplete"] * 4
         peak = [str(round(mean(a["peak"]))), str(max(a["peak"]))] if a["peak"] else ["-", "-"]
         out.append(f"| {arm} | {a['tasks']} | {a['trials']} | {a['retries']} | {a['solves']} | {100 * a['score']:.1f} | "
-                   + " | ".join([f"{x:.1f}" for x in (a["cost"], *a["parts"])] + [f"{a['total']:.0f}"] + peak + overall) + " |")
+                   + " | ".join([f"{x:.1f}" for x in (a["cost"], *a["parts"])] + [f"{x:.0f}" for x in (a["total"], *a["seconds"])] + peak + overall) + " |")
     return "\n".join(out)
 
 
@@ -650,6 +700,33 @@ def paired_text(rows, a, b, price, planned=None):
     return "\n".join(out)
 
 
+def standing(rows, a, b, price, rounds=10000):
+    """How far the leaderboard's overall score of b against a depends on the tasks that happen to be in the list."""
+    by_task = {}
+    for p in pair_up(rows)[1]:
+        by_task.setdefault(p[a]["task"], []).append(p)
+    out = [f"## {b} against {a}, overall", ""]
+    if len(by_task) < MIN_TASKS:
+        return "\n".join(out + [f"No interval from {len(by_task)} tasks, too few."])
+    per = [[(mean([p[x]["passed"] for p in ps]), mean([sum(cost(p[x], price)) for p in ps])) for x in (a, b)] for _, ps in sorted(by_task.items())]
+
+    def ahead(sample):
+        (sa, ca), (sb, cb) = ([mean([t[x][k] for t in sample]) for k in (0, 1)] for x in (0, 1))
+        one, two = (overall(s, c, max(sa, sb), min(ca, cb)) for s, c in ((sa, ca), (sb, cb)))
+        return {"Score": 100 * (sb - sa), **{f"Overall {w}": two[w] - one[w] for w in (70, 50)}}
+    now, rng = ahead(per), random.Random(0)
+    drawn = [ahead([rng.choice(per) for _ in per]) for _ in range(rounds)]
+    for name, x in now.items():
+        xs = sorted(d[name] for d in drawn)
+        lo, hi = xs[int(0.025 * rounds)], xs[int(0.975 * rounds) - 1]
+        out.append(f"- {name}: {b} minus {a} {x:+.1f} points, 95% interval over tasks [{lo:+.1f}, {hi:+.1f}]"
+                   + (", so neither is shown to be ahead." if lo <= 0 <= hi else f", so {b if x > 0 else a} is ahead on tasks like these."))
+    if all(len(ps) == 1 for ps in by_task.values()):
+        out.append("- Each task was tried once per arm. A second run of the same harness flips some tasks by itself, so one task proves nothing, "
+                   "and the interval is about this one run of each.")
+    return "\n".join(out)
+
+
 def notes(rows):
     out = ["## Trials to read", ""]
     lost = [r for r in rows if r["status"] == "infra"]
@@ -691,9 +768,16 @@ def report(rows, ref=None, tasks=None, planned=None, price=(0.15, 0.03, 0.5)):
         ref = next(iter(arms), None)
     if ref not in arms:
         raise Refused(f"no arm {ref} in {list(arms)}")
-    out = ["Arms: " + "; ".join(f"**{a}** `{s}` env {e}" for a, v in arms.items() for s, e in v),
-           board_text(rows, tasks or sorted({r["task"] for r in rows}), price)]
-    out += [paired_text([r for r in rows if r["arm"] in (ref, x)], ref, x, price, planned) for x in arms if x != ref]
+    tasks = tasks or sorted({r["task"] for r in rows})
+    out = ["Arms: " + "; ".join(f"**{a}** `{s}` env {e}" for a, v in arms.items() for s, e in v), board_text(rows, tasks, price)]
+    pair = lambda x: [r for r in rows if r["arm"] in (ref, x)]
+    if any(r.get("mixed") for r in rows):
+        shared = [t for t in tasks if {r["arm"] for r in rows if r["task"] == t and r["status"] in SCORED} == set(arms)]
+        if shared and len(shared) < len(tasks):  # one gap must not cost the whole comparison
+            out += ["Not every arm has a verdict on every task. The same over the tasks that do:",
+                    board_text([r for r in rows if r["task"] in shared], shared, price)]
+        out += [standing(pair(x), ref, x, price) for x in arms if x != ref]
+    out += [paired_text(pair(x), ref, x, price, planned) for x in arms if x != ref]
     return "\n\n".join(out + [notes(rows)])
 
 
