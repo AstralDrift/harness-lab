@@ -3,7 +3,8 @@
 A model can print a hidden file through a name that no pattern foresees, encoded, or a few words of it at a time, and it can quote it
 in its thoughts. So every text is compared with the task's own files under cache/ and with the grader's log of the trial. A text that
 shares twelve letters or digits in a row with them, a name or a telling value, is left out whole, and so is one that cannot be compared: a dump, a
-long encoded run, or any text at all when the task's files are not there. That leaves out harmless texts too, which is the right way to be
+long encoded run, or any text at all when a file of the task or the grader's log is missing or cannot be read. Which files a task has, and
+whether it has a solution at all, is what its commit under cache/ says. That leaves out harmless texts too, which is the right way to be
 wrong. What the task's instruction says is known to every agent and hides nothing. One limit: a single ordinary word of a test, alone in a text, is not recognised.
 """
 import base64
@@ -12,13 +13,18 @@ import codecs
 import fnmatch
 import html
 import json
+import os
 import re
+import stat
+import subprocess
 import sys
 import urllib.parse
 from functools import lru_cache
+from pathlib import Path
 
 LEFT_OUT = "(left out: it holds, or may hold, something from the task's tests or solution)"
-BLIND = "(left out: the task's own files are not in cache/, so nothing can be compared with its tests and solution)"
+BLIND = "(left out: {}, so nothing can be compared with the task's tests and solution)"
+NO_TASK = "the task's own files are not in cache/"
 RUN = 12  # letters and digits in a row that a text may not share with a hidden file, unless they are a single word
 MOST = 1_000_000  # runs kept per folder. Of larger ones only every n-th is, and a longer piece is needed to be found
 # A command that names a hidden place, and the pieces of a path that a wildcard may stand for.
@@ -133,31 +139,59 @@ def decoded(text):
     return [x for x in out if x], unread
 
 
+def contents(folder):
+    """{file: its bytes} of everything under the folder. What cannot be read raises OSError, where Path.rglob would pass over it."""
+    def stop(error):
+        raise error
+    out = {}
+    for top, _, names in os.walk(folder, onerror=stop, followlinks=True):
+        for file in (Path(top, n) for n in sorted(names)):
+            if not stat.S_ISREG(file.stat().st_mode):
+                raise OSError("not a file")
+            out[file] = file.read_bytes()
+    return out
+
+
+def incomplete(task):
+    """Why the task's tests/ and solution/ may not be all that belongs to it, or None. Its commit names its files, so a task that ships
+    no solution is told from one whose solution is gone."""
+    git = lambda *args: subprocess.run(["git", "-C", str(task), *args], capture_output=True, text=True, errors="replace")
+    listed = git("ls-tree", "-r", "-z", "--name-only", "HEAD")
+    if listed.returncode or not listed.stdout:
+        return "the task's folder is in no commit, which does not say what belongs to it"
+    changed = git("diff", "--name-only", "HEAD", "--", "tests", "solution")
+    return "a file of the task is missing or changed" if changed.returncode or changed.stdout else None
+
+
 class Guard:
-    """Compares texts with one task's hidden files. `task`: the task's folder. `verifier`: the trial's folder with the grader's log."""
+    """Compares texts with one task's hidden files. `task`: the task's folder. `verifier`: the trial's folder with the grader's log.
+    `blind`: why nothing can be compared, and so nothing is shown."""
 
     def __init__(self, task=None, verifier=None, names=()):
-        self.blind, self.names, self.files, self.lines, self.runs = True, set(), set(), set(), set()
-        if task is None:
-            return
-        files = [f for d in ("tests", "solution") for f in sorted((task / d).rglob("*")) if f.is_file()]
-        if not any((task / "tests") in f.parents for f in files):
+        self.blind, self.names, self.files, self.lines, self.runs = BLIND.format(NO_TASK), set(), set(), set(), set()
+        if task is None or not task.is_dir():
             return
         texts = []
         try:
-            for f in files:
+            files = {f: data for d in ("tests", "solution") if (task / d).exists() for f, data in contents(task / d).items()}
+            if why := incomplete(task) or (None if any((task / "tests") in f.parents for f in files) else NO_TASK):
+                self.blind = BLIND.format(why)
+                return
+            for f, data in files.items():
                 self.files.add(f.name)
-                data = f.read_bytes()
                 if b"\0" not in data[:8192]:
                     texts.append(tellings(data.decode("utf-8", "replace")))
             known = (task / "instruction.md").read_text(errors="replace") if (task / "instruction.md").is_file() else ""
             own = len(texts)
-            for f in sorted(verifier.rglob("*")) if verifier and verifier.is_dir() else ():
-                if f.is_file():
-                    texts.append(self.grader(f))
-        except OSError:  # a file that cannot be read cannot be compared with
+            logs = contents(verifier) if verifier and verifier.exists() else {}
+            if not logs:
+                self.blind = BLIND.format("the grader's folder of this trial is missing or empty")
+                return
+            texts += [self.grader(f, data.decode("utf-8", "replace")) for f, data in logs.items()]
+        except OSError:  # its message would name the file
+            self.blind = BLIND.format("a file of the task or of its grader cannot be read")
             return
-        self.blind = False
+        self.blind = ""
         whole = "\n".join(texts)
         self.names |= {n.split("::")[-1].split("[")[0] for n in names} | set(re.findall(r"\b(?:def|class|function|func|fn)\s+(\w*[Tt]est\w*)", whole))
         self.names |= {n for f in self.files for n in (f, f.rpartition(".")[0]) if re.search(r"[._-]", n)}
@@ -172,9 +206,8 @@ class Guard:
     def squeeze(line):
         return "".join(WORDS.findall(line.lower()))
 
-    def grader(self, file):
+    def grader(self, file, text):
         """What a file of the grader tells about the tests. What its installers print is no secret."""
-        text = file.read_text(errors="replace")
         if file.suffix == ".json":
             try:
                 tests = json.loads(text)["results"]["tests"]
@@ -214,13 +247,13 @@ class Guard:
         """The text, or in its place why it is not shown."""
         if not (text or "").strip():
             return text or ""
-        return BLIND if self.blind else LEFT_OUT if self.holds(text) else text
+        return self.blind if self.blind else LEFT_OUT if self.holds(text) else text
 
     def step(self, arguments, output):
         """The same for a tool call and what it gave. A call that names a hidden place hides both."""
         arguments, output = arguments or "", output or ""
         if self.blind:
-            return BLIND, BLIND
+            return self.blind, self.blind
         try:
             given = json.loads(arguments)
             inner = "\n".join(str(v) for v in given.values()) if isinstance(given, dict) else str(given)

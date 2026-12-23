@@ -5,6 +5,8 @@ import contextlib
 import gzip
 import io
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,6 +52,12 @@ def task(folder):
     for name, text in (("tests/test_outputs.py", SECRET), ("tests/test.sh", "pytest /tests/test_outputs.py\n"), ("solution/solve.sh", SOLUTION), ("instruction.md", ASKED)):
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_text(text)
+
+
+def commit(folder):
+    """As in cache/: the task lies in a git checkout, whose commit says which files belong to it."""
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "tasks"]):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", "-C", str(folder), *args], check=True)
 
 
 def shell(command, text=SECRET):
@@ -115,6 +123,7 @@ class Compare(TestCase):
         self.addCleanup(tmp.cleanup)
         self.top = Path(tmp.name)
         task(self.top / "task")
+        commit(self.top / "task")
         (self.top / "verifier").mkdir()
         (self.top / "verifier/test-stdout.txt").write_text(LOG)
         self.guard = hidden.Guard(self.top / "task", self.top / "verifier")
@@ -140,7 +149,58 @@ class Compare(TestCase):
     def test_without_the_tasks_files_nothing_is_shown(self):
         (self.top / "bare").mkdir()
         for guard in (hidden.Guard(), hidden.Guard(self.top / "gone"), hidden.Guard(self.top / "bare")):
-            self.assertEqual((guard.say("hello"), guard.step("{}", "a"), guard.say("")), (hidden.BLIND, (hidden.BLIND, hidden.BLIND), ""))
+            self.nothing(guard)
+
+    def nothing(self, guard, why=""):
+        """This guard shows no text, and says why in one line that names no file."""
+        said = guard.say("hello")
+        self.assertEqual((guard.step("{}", "a"), guard.say("")), ((said, said), ""))
+        self.assertRegex(said, r"\A\(left out: .*\)\Z")
+        self.assertIn(why, said)
+        for word in ("test_", "solve", "extra", str(self.top)):
+            self.assertNotIn(word, said)
+
+    def test_one_missing_or_unreadable_piece_hides_everything(self):
+        """Whatever is not there cannot be compared with, so its text would be shown."""
+        self.assertEqual(self.guard.say("hello"), "hello")
+        lost = "missing or changed"
+        ways = {
+            "no tests": ("rm -r task/tests", lost), "no solution": ("rm -r task/solution", lost), "a test file gone": ("rm task/tests/test.sh", lost),
+            "a subfolder gone": ("rm -r task/tests/extra", lost), "a file emptied": (": > task/solution/solve.sh", lost), "no git": ("rm -rf task/.git", "does not say"),
+            "a link to nothing": ("ln -s /nowhere task/tests/link", "cannot be read"), "no grader's folder": ("rm -r verifier", "grader"), "an empty grader's folder": ("rm verifier/*", "grader"),
+            "a grader's link to nothing": ("ln -s /nowhere verifier/log", "cannot be read"), "a pipe that would never end": ("mkfifo verifier/pipe", "cannot be read"),
+            **{f"{mode} {path}": (f"chmod {mode} {path}", "cannot be read") for mode, path in (
+                ("000", "task/tests"), ("000", "task/solution"), ("000", "task/tests/extra"), ("000", "task/tests/extra/data.txt"), ("000", "task/solution/solve.sh"),
+                ("000", "verifier"), ("000", "verifier/test-stdout.txt"), ("000", "verifier/more"))}}
+        for way, (command, why) in ways.items():
+            with self.subTest(way), tempfile.TemporaryDirectory() as tmp:
+                task(Path(tmp) / "task")
+                for file in ("task/tests/extra/data.txt", "verifier/more/log", "verifier/test-stdout.txt"):
+                    (Path(tmp) / file).parent.mkdir(parents=True, exist_ok=True)
+                    (Path(tmp) / file).write_text("a line\n")
+                if way == "an empty grader's folder":
+                    (Path(tmp) / "verifier/more/log").unlink()
+                    (Path(tmp) / "verifier/more").rmdir()
+                commit(Path(tmp) / "task")
+                self.assertEqual(hidden.Guard(Path(tmp) / "task", Path(tmp) / "verifier").say("hello"), "hello")
+                subprocess.run(["bash", "-c", command], cwd=tmp, check=True)
+                try:
+                    if command.startswith("chmod") and os.access(Path(tmp) / command.split()[2], os.R_OK):
+                        self.skipTest("root reads everything")
+                    self.nothing(hidden.Guard(Path(tmp) / "task", Path(tmp) / "verifier"), why)
+                finally:
+                    subprocess.run(["chmod", "-R", "u+rwX", tmp], check=True)
+
+    def test_a_trial_without_a_grader_is_no_exception(self):
+        self.nothing(hidden.Guard(self.top / "task"), "grader")
+
+    def test_a_task_that_ships_no_solution_is_shown(self):
+        """Its own commit says so. A folder in no commit says nothing."""
+        shutil.rmtree(self.top / "task/solution")
+        commit(self.top / "task")
+        self.assertEqual(hidden.Guard(self.top / "task", self.top / "verifier").say("hello"), "hello")
+        task(self.top / "task/new")
+        self.nothing(hidden.Guard(self.top / "task/new", self.top / "verifier"), "does not say")
 
 
 class EveryPage(Against):

@@ -6,6 +6,7 @@ from unittest import TestCase
 
 import hidden
 import side
+from test_hidden import commit
 
 
 def call(at, *tools, prompt=1000, finish="tool_calls"):
@@ -33,7 +34,10 @@ class Page(TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "tests").mkdir()
             (Path(tmp) / "tests/test_outputs.py").write_text("assert secret == 42\n")
-            shown = hidden.Guard(Path(tmp))
+            commit(Path(tmp))
+            (Path(tmp) / "verifier").mkdir()
+            (Path(tmp) / "verifier/reward.txt").write_text("1\n")
+            shown = hidden.Guard(Path(tmp), Path(tmp) / "verifier")
         text = side.page([ROW, dict(ROW, passed=0)], [AWL, PI], ["awl", "pi"], [shown, shown])
         self.assertIn("## awl, solved", text)
         self.assertIn("First edit:\n\n- 0:07 `edit /app/a.py`", text)
