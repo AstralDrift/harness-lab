@@ -10,7 +10,7 @@
 README.md, "Paired experiments", has the file format. State: scorecard/filled/ab-NAME.json.
 
 Trial status: scored (a verdict), timeout (Harbor's agent timeout; a pass only if the verifier still
-passed, as in score.py), infra (no verdict, a non-200 or missing proxy call, wrong effort; left out),
+passed, as in score.py), infra (no verdict, a non-200 or missing proxy call, wrong effort, a pass without a trajectory; left out),
 pending (no trial result yet). An infra trial keeps its job number and is never rerun. With --jobs a
 non-200 call is a note, not a gap, as in score.py: those harnesses may have retried it.
 """
@@ -219,6 +219,10 @@ def measure(result, logged, effort=None, strict=True):
             raise ValueError(f"no verifier result ({exc or 'no exception'})")
         if reward is not None and reward < 1 and verifier_never_ran(result.parent):
             raise ValueError("the verifier did not run")
+        if (reward or 0) >= 1 and not (result.parent / "agent/trajectory.json").is_file():
+            if strict:
+                raise ValueError("a pass without a trajectory")  # nobody can check it for reads of the tests (PROTOCOL.md)
+            out["unchecked"] = 1
         out.update(status="timeout" if exc == "AgentTimeoutError" else "scored", passed=int((reward or 0) >= 1))
     except (ValueError, KeyError, TypeError, OSError) as e:
         out.update(status="infra", reason=str(e) or type(e).__name__)
@@ -565,6 +569,7 @@ def notes(rows):
     for key, text in (("failed_calls", "calls with a status other than 200"),
                       ("late_calls", "calls started after the agent's timeout or exit, counted in its cost"),
                       ("estimated_calls", "calls whose token counts are estimated or lack a cached count"),
+                      ("unchecked", "passes without a trajectory.json, to be checked by hand"),
                       ("unattributed_calls", "calls outside every trial (retried attempts), not counted")):
         if hit := [r for r in rows if r.get(key)]:
             out.append(f"{sum(r[key] for r in hit)} {text}: " + ", ".join(

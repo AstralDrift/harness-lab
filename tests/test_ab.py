@@ -141,6 +141,15 @@ class Run(Lab):
         got = ab.refresh(rows[5], self.lab / "jobs")
         self.assertEqual((got["status"], got["passed"], got["reason"]), ("infra", None, "the verifier did not run"))
 
+    def test_a_pass_that_nobody_can_check_is_a_gap(self):
+        self.outcomes(_500="no-trajectory", _502="fail")
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual([(r["status"], r["passed"], r["reason"]) for r in self.state()[:3]],
+                         [("infra", None, "a pass without a trajectory"), ("scored", 1, None), ("scored", 0, None)])
+        self.assertIn("- awl-verify-500-old x: a pass without a trajectory", self.ab("report")[1])
+        next((self.lab / "jobs/awl-verify-502-new").glob("*__*/agent/trajectory.json")).unlink()
+        self.assertEqual(ab.refresh(self.state()[2], self.lab / "jobs")["status"], "scored")  # a miss needs no such check
+
     def test_resume_recovers_finished_trial(self):
         self.outcomes(_501="crash", _502="crash", _503="crash")
         code, _, err = self.ab("run")

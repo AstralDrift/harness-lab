@@ -88,7 +88,6 @@ if kind == "leaky":
     result = json.loads((trial / "result.json").read_text())
     result["verifier_result"] = {"rewards": {"reward": 1.0}}
     (trial / "result.json").write_text(json.dumps(result))
-    (trial / "agent").mkdir()
     (trial / "agent/trajectory.json").write_text(json.dumps({"agent": {"name": "awl"}, "steps": [
         {"step_id": 1, "source": "agent", "tool_calls": [{"function_name": "bash", "arguments": {"command": "cat /tests/test_outputs.py"}}]}]}))
 '''
