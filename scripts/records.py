@@ -6,7 +6,7 @@
 
 Both write to LAB/jobs/pages/NAME/, which git ignores, as it does all raw records. Everything is read from what the relay
 kept (scripts/record.py) and from the proxy's log, so it is the same for every harness. The grader's output is checked for and
-never quoted. A page is for learning how a harness works; no task's text, answer or test may go into awl or a prompt (PROTOCOL.md, rule 7).
+never quoted, and a text that holds something of the task's tests/ or solution/ is left out whole (scripts/hidden.py). A page is for learning how a harness works; no task's text, answer or test may go into awl or a prompt (PROTOCOL.md, rule 7).
 """
 import argparse
 import json
@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 import ab
+import hidden
 import record
 
 SESSION = {"awl": "agent/state/awl/sessions/*.jsonl", "pi": "agent/pi/sessions/*.jsonl", "pi-board": "agent/pi/sessions/*.jsonl", "oppi": "agent/pi/sessions/*.jsonl",
@@ -35,6 +36,12 @@ def text_of(content):
 def folder(row, lab):
     found = [p.parent for p in (lab / "jobs" / row["job"]).glob("*__*/result.json")]
     return found[0] if len(found) == 1 else None
+
+
+def guard(row, lab):
+    """What decides which texts of this trial a page may show."""
+    trial = folder(row, lab)
+    return hidden.guard(ab.task_folder(row, lab, row["task"]), trial and trial / "verifier", tuple(row.get("failed_tests") or ()))
 
 
 def logs(row, lab):
@@ -193,8 +200,8 @@ def fence(text):
     return f"{ticks}text\n{text}\n{ticks}"
 
 
-def story(r, calls):
-    """The marked calls of one trial, in order."""
+def story(r, calls, shown=hidden.Guard()):
+    """The marked calls of one trial, in order. `shown`: the trial's guard(). Without one no text can be compared, and none is shown."""
     out = [f"## {r['arm']}, {'solved' if r['passed'] else 'not solved'}"]
     for i, why in moments(calls).items():
         c = calls[i]
@@ -202,9 +209,10 @@ def story(r, calls):
                 f"Prompt {c['prompt']} tokens, reply {c['out']} tokens in {c['end_s']:.0f} s, then {c['gap']:.0f} s until the next request."]
         for label, text in (("Thought", c["reply"].get("reasoning")), ("Said", c["reply"].get("content"))):
             if text and text.strip():
-                out += ["", f"{label}:", "", fence(brief(text))]
+                out += ["", f"{label}:", "", fence(brief(shown.say(text)))]
         for t in c["tools"]:
-            out += ["", f"{t['name']}{', failed' if t in c['failed'] else ''}:", "", fence(brief(t["arguments"])), "", fence(brief(t["said"]) or "(no output kept)")]
+            arguments, said = shown.step(t["arguments"], t["said"])
+            out += ["", f"{t['name']}{', failed' if t in c['failed'] else ''}:", "", fence(brief(arguments)), "", fence(brief(said) or "(no output kept)")]
     return out
 
 
@@ -225,7 +233,8 @@ def page(pair, lab, price):
     won, lost = sorted(pair, key=lambda r: -r["passed"])
     traces = {r["arm"]: trace(r, lab) for r in (won, lost)}
     out = [f"# {won['task']}, round {won['round']}: {telling(pair, price)}", "",
-           "Picked out by rule from the recorded calls. The reasons for success or failure are for the reader to find.", "",
+           "Picked out by rule from the recorded calls. The reasons for success or failure are for the reader to find. "
+           "A text that holds, or may hold, something from the task's tests or solution is left out, and the page says where.", "",
            f"| | {won['arm']} | {lost['arm']} |", "|---|---|---|"]
     for name, f in (("Ended", lambda r, c: ending(r, c)), ("Calls", lambda r, c: r["calls"]), ("Failed commands", lambda r, c: sum(len(x["failed"]) for x in c)),
                     ("Output tokens", lambda r, c: r["tokens"]), ("Cost", lambda r, c: f"{sum(ab.cost(r, price)):.0f}"),
@@ -234,7 +243,7 @@ def page(pair, lab, price):
                     ("Everything", lambda r, c: f"`jobs/{r['job']}/`, `jobs/bodies/{r['job']}.jsonl`")):
         out.append(f"| {name} | {f(won, traces[won['arm']])} | {f(lost, traces[lost['arm']])} |")
     for r in (won, lost):
-        out += ["", *story(r, traces[r["arm"]])]
+        out += ["", *story(r, traces[r["arm"]], guard(r, lab))]
     return "\n".join(out) + "\n"
 
 

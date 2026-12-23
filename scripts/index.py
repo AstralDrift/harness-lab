@@ -173,7 +173,7 @@ def main(argv=None):
             file.write_text(failures_text(got, lab, file.read_text() if file.is_file() else ""))
             for r in got:
                 if r["status"] in ab.SCORED and not r["passed"] and records.logs(r, lab)[0].is_file():
-                    (pages / f"{r['task']}-{r['job']}.md").write_text("\n".join([f"# {r['task']}, not solved", "", *records.story(r, records.trace(r, lab))]) + "\n")
+                    (pages / f"{r['task']}-{r['job']}.md").write_text("\n".join([f"# {r['task']}, not solved", "", *records.story(r, records.trace(r, lab), records.guard(r, lab))]) + "\n")
             print(f"Not solved, with causes to fill in: {file}\n")
         if any(len(b) != 1 for b in builds.values()):
             raise ab.Refused("the experiments ran different builds or settings, so they make no common score")

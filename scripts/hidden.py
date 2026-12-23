@@ -1,0 +1,236 @@
+"""What a page may show of a trial. Nothing from the task's tests/ or solution/ folder may reach a page, a report or a score.
+
+A model can print a hidden file through a name that no pattern foresees, encoded, or a few words of it at a time, and it can quote it
+in its thoughts. So every text is compared with the task's own files under cache/ and with the grader's log of the trial. A text that
+shares twelve letters or digits in a row with them, a name or a telling value, is left out whole, and so is one that cannot be compared: a dump, a
+long encoded run, or any text at all when the task's files are not there. That leaves out harmless texts too, which is the right way to be
+wrong. What the task's instruction says is known to every agent and hides nothing. One limit: a single ordinary word of a test, alone in a text, is not recognised.
+"""
+import base64
+import binascii
+import codecs
+import fnmatch
+import html
+import json
+import re
+import sys
+import urllib.parse
+from functools import lru_cache
+
+LEFT_OUT = "(left out: it holds, or may hold, something from the task's tests or solution)"
+BLIND = "(left out: the task's own files are not in cache/, so nothing can be compared with its tests and solution)"
+RUN = 12  # letters and digits in a row that a text may not share with a hidden file, unless they are a single word
+MOST = 1_000_000  # runs kept per folder. Of larger ones only every n-th is, and a longer piece is needed to be found
+# A command that names a hidden place, and the pieces of a path that a wildcard may stand for.
+COMMAND = re.compile(r"(^|[\s\"'=:])/?(tests|solution|solutions|oracle|verifier)(/|\b(?!\.))|solve\.sh|test_outputs|test\.patch", re.I)
+PLACES, SCRIPTS = ("tests", "solution", "solutions", "oracle", "verifier"), ("solve.sh", "test_outputs.py", "test.sh", "test.patch")
+OUTPUT = re.compile(r"(^|[^\w.])/(tests|solution|solutions|oracle|logs/verifier)(/|\b)|solve\.sh|test_outputs|test\.patch", re.I)
+# Lines and phrases that programs everywhere share, so they tell nothing about a test.
+SHARED = """
+#!/bin/bash  #!/usr/bin/env bash  #!/usr/bin/env python3  set -euo pipefail
+if __name__ == "__main__": main()  sys.exit(main())  def __init__(self):  raise ValueError(  except Exception as e:  raise AssertionError
+with open(path) as f:  with open(path, "r") as f:  with open(path, "w") as f:  with open(path, "rb") as f:  encoding="utf-8")  .read().strip()  .read_text().strip()  f.read()
+result = subprocess.run(  subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=10, check=True)  subprocess.check_output(  subprocess.Popen(
+stdout=subprocess.PIPE, stderr=subprocess.PIPE  stderr=subprocess.STDOUT  result.returncode == 0  result.stdout.strip()  result.stderr
+os.path.exists(path)  os.path.join(  os.path.isfile(  os.path.dirname(__file__)  os.environ.get(  Path(__file__).parent  json.loads(  json.load(f)  json.dumps(
+for line in f:  for i in range(  for i, line in enumerate(  assert len(  isinstance(  import numpy as np  import pandas as pd  np.testing.assert_allclose(
+apt-get update  apt-get install -y  apt-get update && apt-get install -y curl  pip install --no-cache-dir  pip3 install  curl -LsSf https://astral.sh/uv/install.sh | sh
+source $HOME/.local/bin/env  /usr/bin/python3  /usr/local/bin  python3 -m pytest  import pytest
+test session starts  platform linux -- Python  rootdir: /app  plugins:  collected 1 item  short test summary info  Traceback (most recent call last):  AssertionError: assert
+File "/app/  File "/usr/lib/python3  No such file or directory  Permission denied  command not found  Connection refused
+"""
+INSTALLS = re.compile(r"\s*(Get:|Hit:|Ign:|Fetched|Reading|Building|Need to get|After this|The following|Selecting|Preparing|Unpacking|Setting up|Processing|Collecting|Downloading|"
+                      r"Downloaded|Installing|Installed|Requirement|Successfully|Using cached|Resolved|Prepared|debconf|update-alternatives|\+ |% Total|\d+ upgraded|downloading|no checksums|everything's|platform |plugins:|rootdir:|cachedir:|=+ )")
+IMPORT = re.compile(r"\s*(?:import\s+([\w., ]+)|from\s+(\w+)[\w.]*\s+import\s+[\w., ()*]+)\s*")
+# A value in a test may be the answer: a number of four digits or more, or a quoted word. These say nothing.
+VALUE = re.compile(r"""(?<![\w.])\d[\d_]*\.?\d*(?![\w.]*\w)|(?<=")[\w-]{8,}(?=")|(?<=')[\w-]{8,}(?=')""")
+ROUND = re.compile(r"[1-9]0+|(?:19|20)\d\d|1024|2048|4096|8192|65535|65536|80[08]\d|5432|3306|6379|__main__|__file__")
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
+WORDS = re.compile(r"[^\W\d_]+|\d+")
+DUMP = re.compile(r"^\s*(?:[0-9a-f]{6,16}:?\s+(?:[0-9a-f]{2,8}\s+){3,}|[0-7]{7}\s+(?:\S{1,3}\s+){6,})", re.I | re.M)
+
+
+def runs(text, step=1):
+    """Every run of RUN letters and digits that crosses from one word into another. Case, spaces and signs do not count."""
+    words = WORDS.findall(text.lower())
+    joined, starts, at = "".join(words), set(), 0
+    for w in words:
+        starts.add(at)
+        at += len(w)
+    next_start, out = len(joined) + RUN, set()
+    for i in range(len(joined) - 1, -1, -1):  # next_start: where the next word after i begins
+        if i + RUN <= len(joined) and next_start < i + RUN and i % step == 0:
+            out.add(joined[i:i + RUN])
+        if i in starts:
+            next_start = i
+    return out
+
+
+def tellings(text):
+    """A file's text without the lines that say nothing of their own."""
+    out = []
+    for line in text.splitlines():
+        if (m := IMPORT.fullmatch(line)) and all(x.strip().split(" ")[0].split(".")[0] in sys.stdlib_module_names for x in (m[1] or m[2]).split(",")):
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def names_place(command, files=()):
+    """Whether a command names a hidden place, also through wildcards."""
+    if COMMAND.search(command):
+        return True
+    for word in re.split(r"[\s\"'`;|&()<>=\\]+", command):
+        if not re.search(r"[*?\[{]", word):
+            continue
+        parts = [re.sub(r"\{([^{}]*)\}?", "*", p) for p in word.lower().split("/")]
+        for i, p in enumerate(parts):
+            if not re.search(r"[*?\[]", p):
+                continue
+            literal, inner = re.search(r"[a-z]", re.sub(r"\[[^\]]*\]", "", p)), i < len(parts) - 1
+            if (literal or inner and parts[0] == "") and any(fnmatch.fnmatchcase(x, p) for x in PLACES):
+                return True
+            stem = re.sub(r"\[[^\]]*\]", "", p.rpartition(".")[0] or p)
+            if re.search(r"[a-z]", stem) and any(fnmatch.fnmatchcase(x.lower(), p) for x in (*SCRIPTS, *files)):
+                return True
+    return False
+
+
+def plain(data):
+    """Decoded bytes as text, if they look like text."""
+    if len(data) < 8 or sum(32 <= b < 127 or b in (9, 10, 13) for b in data) < 0.9 * len(data):
+        return None
+    return data.decode("utf-8", "replace")
+
+
+def decoded(text):
+    """(what encoded parts of the text say, whether there is a part that cannot be read)."""
+    out, unread = [], bool(DUMP.search(text))
+    out += [html.unescape(text)] if "&" in text else []
+    out += [urllib.parse.unquote(text)] if re.search(r"%[0-9a-f]{2}", text, re.I) else []
+    pairs = [m[0] for m in re.finditer(r"(?:\\x[0-9a-f]{2}){6,}|(?:\b[0-9a-f]{2}[\s,:]+){7,}[0-9a-f]{2}\b|(?<![0-9a-f])(?:[0-9a-f]{2}){8,}(?:\s+(?:[0-9a-f]{2}){8,})*(?![0-9a-f])", text, re.I)]
+    out += [plain(bytes.fromhex(re.sub(r"\\x|[\s,:]", "", p))) for p in pairs]
+    out += [plain(bytes(n for n in map(int, re.findall(r"\d+", m[0])) if n < 256)) for m in re.finditer(r"(?:\b\d{2,3}\b[\s,]+){7,}\d{2,3}\b", text)]
+    for m in re.finditer(r"[A-Za-z0-9+/_-]{12,}={0,2}(?:\s+[A-Za-z0-9+/_-]{4,}={0,2})*", text):
+        lines = m[0].split()
+        for run in {*lines, "".join(lines)}:
+            bare, got = run.rstrip("=").replace("-", "+").replace("_", "/"), []
+            for skip in range(4):
+                piece = bare[skip:]
+                with_end = piece[:len(piece) - (len(piece) % 4 == 1)]
+                try:
+                    got.append(plain(base64.b64decode(with_end + "=" * (-len(with_end) % 4))))
+                except (binascii.Error, ValueError):
+                    pass
+            if re.fullmatch(r"[A-Z2-7]{16,}", bare):
+                got.append(plain(base64.b32decode(bare[:len(bare) // 8 * 8])))
+            out += got
+        wrapped = len(lines) > 1 and len(lines[0]) >= 40 and all(len(x) == len(lines[0]) for x in lines[:-1])
+        for run in ["".join(lines)] if wrapped else lines:
+            signs = sum(run.count(c) for c in "/-_")
+            unread = unread or len(run) >= 64 and signs <= len(run) / 16 and all(re.search(p, run) for p in ("[a-z]", "[A-Z]", "[0-9]")) \
+                and not any(plain(base64.b64decode(run.rstrip("=")[i:][:(len(run.rstrip("=")) - i) // 4 * 4].replace("-", "+").replace("_", "/"))) for i in range(4))
+    return [x for x in out if x], unread
+
+
+class Guard:
+    """Compares texts with one task's hidden files. `task`: the task's folder. `verifier`: the trial's folder with the grader's log."""
+
+    def __init__(self, task=None, verifier=None, names=()):
+        self.blind, self.names, self.files, self.lines, self.runs = True, set(), set(), set(), set()
+        if task is None:
+            return
+        files = [f for d in ("tests", "solution") for f in sorted((task / d).rglob("*")) if f.is_file()]
+        if not any((task / "tests") in f.parents for f in files):
+            return
+        texts = []
+        try:
+            for f in files:
+                self.files.add(f.name)
+                data = f.read_bytes()
+                if b"\0" not in data[:8192]:
+                    texts.append(tellings(data.decode("utf-8", "replace")))
+            known = (task / "instruction.md").read_text(errors="replace") if (task / "instruction.md").is_file() else ""
+            own = len(texts)
+            for f in sorted(verifier.rglob("*")) if verifier and verifier.is_dir() else ():
+                if f.is_file():
+                    texts.append(self.grader(f))
+        except OSError:  # a file that cannot be read cannot be compared with
+            return
+        self.blind = False
+        whole = "\n".join(texts)
+        self.names |= {n.split("::")[-1].split("[")[0] for n in names} | set(re.findall(r"\b(?:def|class|function|func|fn)\s+(\w*[Tt]est\w*)", whole))
+        self.names |= {n for f in self.files for n in (f, f.rpartition(".")[0]) if re.search(r"[._-]", n)}
+        self.names |= {v for v in VALUE.findall("\n".join(texts[:own])) if not ROUND.fullmatch(v) and (not v[0].isdigit() or sum(c.isdigit() for c in v) >= 4)}
+        self.names = {n for n in self.names if len(n) > 3 and not re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w-])", known)}
+        self.runs = runs(whole, 1 + len(whole) // MOST) - runs(known) - {x for line in SHARED.splitlines() for part in line.split("  ") for x in runs(part)}
+        told = {self.squeeze(x) for x in known.splitlines()}
+        self.lines = {s for x in whole.splitlines() if len(s := self.squeeze(x)) >= 4} - told
+        self.joined = "\n".join(self.lines)
+
+    @staticmethod
+    def squeeze(line):
+        return "".join(WORDS.findall(line.lower()))
+
+    def grader(self, file):
+        """What a file of the grader tells about the tests. What its installers print is no secret."""
+        text = file.read_text(errors="replace")
+        if file.suffix == ".json":
+            try:
+                tests = json.loads(text)["results"]["tests"]
+                self.names |= {part.split("[")[0] for t in tests for part in str(t.get("name", "")).split("::")}
+                return "\n".join(str(t.get(k) or "") for t in tests for k in ("name", "message", "trace"))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return text
+        self.names |= {m.split("[")[0] for m in re.findall(r"::(\w+)", text)}
+        return "\n".join(x for x in ANSI.sub("", text).splitlines() if not INSTALLS.match(x))
+
+    def holds(self, text, depth=0):
+        """Whether the text holds something hidden, or may."""
+        if self.blind:
+            return True
+        text = ANSI.sub("", text)
+        if OUTPUT.search(text):
+            return True
+        words = set(re.findall(r"[\w-]+(?:\.[\w-]+)*", text))
+        if words & self.names or {p for w in words for p in w.split(".")} & self.names or any(" " in n and n in text for n in self.names):
+            return True
+        for x in (text, text[::-1], codecs.encode(text, "rot13")):
+            joined = self.squeeze(x)
+            if not self.runs.isdisjoint(joined[i:i + RUN] for i in range(len(joined) - RUN + 1)):
+                return True
+        lines = [s for x in text.splitlines() if (s := self.squeeze(re.sub(r"^\s*(?:[\w./-]+:)?\d+[\s:|-]", "", x)))]
+        if any(len(s) >= 8 and s in self.lines and not s.isalpha() for s in lines):
+            return True
+        pieces = [s for s in lines if len(s) >= 4]  # a few columns of every line
+        if len(set(pieces)) >= 3 and sum(s in self.joined for s in pieces) > len(pieces) / 2:
+            return True
+        if depth > 2:
+            return True
+        more, unread = decoded(text)
+        return unread or any(x != text and self.holds(x, depth + 1) for x in more)
+
+    def say(self, text):
+        """The text, or in its place why it is not shown."""
+        if not (text or "").strip():
+            return text or ""
+        return BLIND if self.blind else LEFT_OUT if self.holds(text) else text
+
+    def step(self, arguments, output):
+        """The same for a tool call and what it gave. A call that names a hidden place hides both."""
+        arguments, output = arguments or "", output or ""
+        if self.blind:
+            return BLIND, BLIND
+        try:
+            given = json.loads(arguments)
+            inner = "\n".join(str(v) for v in given.values()) if isinstance(given, dict) else str(given)
+        except ValueError:
+            inner = arguments
+        if names_place(arguments, self.files) or names_place(inner, self.files) or self.holds(inner):
+            return LEFT_OUT, LEFT_OUT
+        return arguments, self.say(output)
+
+
+@lru_cache(maxsize=4)
+def guard(task, verifier=None, names=()):
+    return Guard(task, verifier, names)

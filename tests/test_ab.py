@@ -287,7 +287,7 @@ class Run(Lab):
         code, out, _ = self.ab("report")
         self.assertIn("1 complete pairs of 3", out)
         self.assertIn("| x | 1 | 0 / 1 | 0 / 0 | 2 / 2 | 90 / 90 |", out)
-        self.assertIn("- old y awl-verify-503-old (timeout): test_b", out)
+        self.assertIn("- old y awl-verify-503-old (timeout): 1", out)
         self.assertIn("- x: new solved, old did not (awl-verify-505-old, awl-verify-504-new)", out)
         # A miss whose grader could not download its tools is a gap, not a miss.
         failed = next((self.lab / "jobs/awl-verify-505-old").glob("*__*"))
@@ -295,6 +295,12 @@ class Run(Lab):
         (failed / "verifier/test-stdout.txt").write_text("curl: (28) timed out")
         got = ab.refresh(rows[5], self.lab / "jobs")
         self.assertEqual((got["status"], got["passed"], got["reason"]), ("infra", None, "the verifier did not run"))
+
+    def test_the_names_of_failing_tests_stay_in_the_state_file(self):
+        self.outcomes(_500="fail")
+        self.assertNotIn("test_b", self.ab("run")[1])
+        self.assertEqual(self.state()[0]["failed_tests"], ["test_b"])
+        self.assertNotIn("test_b", self.ab("report")[1])
 
     def test_a_pass_that_nobody_can_check_is_a_gap(self):
         self.outcomes(_500="no-trajectory", _502="fail")

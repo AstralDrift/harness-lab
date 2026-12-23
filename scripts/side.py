@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import ab
+import hidden
 import records
 
 EDIT = re.compile(r"edit|write|patch|replace|create", re.I)
@@ -22,12 +23,10 @@ SHELL = re.compile(r"bash|shell|exec|command|terminal", re.I)
 LOOKS = re.compile(r"(cat|ls|head|tail|less|find|grep|rg|sed -n|tree|file|stat|wc|pwd|which|awk)\b")
 CHANGES = re.compile(r"\bsed\s+-i|\btee\b|\bpatch\b|(?<![0-9&=<>-])>>?\s*(?!/dev/|&)[\w./~$\"']|\.write\(|write_text\(")
 CHECKS = re.compile(r"\b(pytest|unittest|tox|ctest|npm (run )?test|cargo (test|check)|go (test|vet)|make (test|check)|diff|cmp|assert|test_\w+|verify\w*|check\w*)\b")
-HIDDEN = re.compile(r"(^|[\s\"'=:])/?(tests|solution|solutions|oracle|verifier)(/|\b(?!\.))|solve\.sh|test_outputs|test\.patch", re.I)
-WITHHELD = "(not shown: it names tests or a solution)"
 
 
-def step(tool, call):
-    """One tool call: what kind of step it is, what it was given in a line, and how that ended."""
+def step(tool, call, shown=hidden.Guard()):
+    """One tool call: what kind of step it is, what it was given in a line, and how that ended. `shown`: the trial's records.guard()."""
     try:
         given = json.loads(tool["arguments"] or "{}")
     except ValueError:
@@ -43,15 +42,15 @@ def step(tool, call):
     else:
         kind = "edit" if EDIT.search(name) else "read" if READ.search(name) else "run"
         text, key = f"{name} {path}".strip(), f"{kind} {Path(path).name}"
-    said = [x.strip() for x in tool["said"].splitlines() if x.strip()]
-    hidden = bool(HIDDEN.search(tool["arguments"] or ""))
-    return dict(kind=kind, key=key, text=WITHHELD if hidden else text, failed=tool in call["failed"],
-                last=WITHHELD if hidden or HIDDEN.search(tool["said"]) else said[-1] if said else "", at=call["at"] + call["end_s"])
+    arguments, output = shown.step(tool["arguments"], tool["said"])
+    said = [x.strip() for x in output.splitlines() if x.strip()]
+    return dict(kind=kind, key=key, text=text if arguments == (tool["arguments"] or "") else arguments, failed=tool in call["failed"],
+                last=said[-1] if said else "", at=call["at"] + call["end_s"])
 
 
-def steps(calls):
+def steps(calls, shown=hidden.Guard()):
     for c in calls:
-        c["steps"] = [step(t, c) for t in c["tools"]]
+        c["steps"] = [step(t, c, shown) for t in c["tools"]]
     return [s for c in calls for s in c["steps"]]
 
 
@@ -94,10 +93,11 @@ def every(calls, name):
     return [*out, ""]
 
 
-def page(rows, traces, names):
-    done = [steps(t) for t in traces]
+def page(rows, traces, names, guards=(hidden.Guard(), hidden.Guard())):
+    done = [steps(t, g) for t, g in zip(traces, guards)]
     out = [f"# {rows[0]['task']}: {names[0]} and {names[1]}", "",
-           "One run of each, so a difference can be luck. Kinds of step are guessed from the command. Times count from the start of the agent.", ""]
+           "One run of each, so a difference can be luck. Kinds of step are guessed from the command. Times count from the start of the agent. "
+           "A text that holds, or may hold, something from the task's tests or solution is left out.", ""]
     for i in (0, 1):
         out += one(rows[i], traces[i], done[i], done[1 - i], names[i])
     out += ["## Where they part ways", "", "The first step only one of them took is above. The cause, to be filled in by a person (what the harness did, never the task's answer):", "", "- ", ""]
@@ -129,7 +129,7 @@ def main(argv=None):
         both = [t for t in runs[names[0]] if t in runs[names[1]]]
         for task in both:
             file, rows = out / f"{task}.md", [runs[n][task] for n in names]
-            text = page(rows, [records.trace(r, lab) for r in rows], names)
+            text = page(rows, [records.trace(r, lab) for r in rows], names, [records.guard(r, lab) for r in rows])
             mark = "never the task's answer):\n\n"
             if file.is_file() and (old := file.read_text().partition(mark)[2].partition("\n\n## ")[0]).strip("- \n"):
                 text = text.replace(mark + "- \n", mark + old.rstrip() + "\n", 1)

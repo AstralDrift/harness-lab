@@ -196,6 +196,8 @@ class Pages(Against):
             (self.lab / f"jobs/proxy/awl-verify-{job}.jsonl").write_text("".join(json.dumps(call(t)) + "\n" for t in (11, 15)))
         for t in "xy":
             (self.lab / f"cache/terminal-bench-2-1/tasks/{t}/instruction.md").write_text("do\nit\n")
+            (self.lab / f"cache/terminal-bench-2-1/tasks/{t}/tests").mkdir()
+            (self.lab / f"cache/terminal-bench-2-1/tasks/{t}/tests/test_outputs.py").write_text("def test_made_up():\n    assert answer == 'forty-two sheep'\n")
 
     def records(self, command):
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:

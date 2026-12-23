@@ -1,7 +1,10 @@
 """The side-by-side page: which step is which, and what must not reach it."""
 import json
+import tempfile
+from pathlib import Path
 from unittest import TestCase
 
+import hidden
 import side
 
 
@@ -27,7 +30,11 @@ class Page(TestCase):
         self.assertEqual([kind("read", path="a"), kind("write", path="a"), kind("edit", path="a")], ["read", "edit", "edit"])
 
     def test_the_page(self):
-        text = side.page([ROW, dict(ROW, passed=0)], [AWL, PI], ["awl", "pi"])
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "tests").mkdir()
+            (Path(tmp) / "tests/test_outputs.py").write_text("assert secret == 42\n")
+            shown = hidden.Guard(Path(tmp))
+        text = side.page([ROW, dict(ROW, passed=0)], [AWL, PI], ["awl", "pi"], [shown, shown])
         self.assertIn("## awl, solved", text)
         self.assertIn("First edit:\n\n- 0:07 `edit /app/a.py`", text)
         self.assertIn("Checked or run after the last edit:\n\n- 0:12 `python a.py`, failed", text)
@@ -36,4 +43,5 @@ class Page(TestCase):
         self.assertIn("(no tool) | | stop", text)
         self.assertNotIn("secret", text)
         self.assertNotIn("/tests", text)
-        self.assertIn(side.WITHHELD, text)
+        self.assertIn(hidden.LEFT_OUT, text)
+        self.assertNotIn("a.py", side.page([ROW, ROW], [AWL, PI], ["awl", "pi"]))  # nothing to compare with, nothing shown

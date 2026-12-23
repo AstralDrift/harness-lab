@@ -795,7 +795,7 @@ def run(exp, trials, state_path, lab, repo, only=None):
                     one["relay_lost"] = True
                 row = state[job] = refresh(dict(one, closed=True, harbor_exit=code, load=machine.told()), jobs)
                 save(state_path, state)
-                print(json.dumps(row), flush=True)
+                print(json.dumps(dict(row, failed_tests=len(row["failed_tests"]))), flush=True)  # their names stay in the state file
             gaps = gaps + 1 if row["status"] == "infra" else 0
             if gaps == MAX_GAPS:
                 raise Refused(f"{MAX_GAPS} infrastructure gaps in a row; fix the setup, then run again to go on")
@@ -1159,10 +1159,10 @@ def notes(rows, price=(0.15, 0.03, 0.5)):
     waiting = [r for r in rows if r["status"] == "pending"]
     if waiting:
         out.append("No result yet: " + ", ".join(f"{r['job']} {r['task']}" for r in waiting))
-    out += ["", "Failing verifier tests:"]
+    out += ["", "Not solved, with the number of failing verifier tests. Their names stay out of every page:"]
     misses = [r for r in rows if r["status"] in SCORED and not r["passed"]]
     out += [f"- {r['arm']} {r['task']} {r['job']}{' (timeout)' if r['status'] == 'timeout' else ''}: "
-            + (", ".join(r["failed_tests"]) or "no test names recorded") for r in misses] or ["- none"]
+            + (str(len(r["failed_tests"])) if r["failed_tests"] else "not recorded") for r in misses] or ["- none"]
     out.append("")
     if first := [dict(x, arm=r["arm"], task=r["task"]) for r in rows for x in attempts(r)]:
         out.append("Attempts that the model server or the machine spoiled, or that were stopped with the script, thrown away and run again. Their calls are in no figure above:")
