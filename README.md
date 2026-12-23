@@ -1,6 +1,36 @@
 # harness-lab
 
-Benchmark [awl](https://github.com/AstralDrift/awl) against Oppi and goose on Muse Glimmer 1.5 INT4 Q4_K. Pi is the smoke control. See [selection](HARNESSES.md) and the [protocol](PROTOCOL.md). See the [four-harness smoke results](scorecard/smoke-glimmer-s1.md).
+A coding agent is a model plus a harness: the program that gives the model its tools, its prompt and its memory. This lab makes one harness, [awl](https://github.com/AstralDrift/awl), solve the same tasks for fewer tokens without losing solves. The model stays the same, Muse Glimmer 1.5 on one graphics card. Each idea is one change to awl, measured against the version before it on the same Terminal-Bench tasks, and kept only if it wins twice, on different tasks.
+
+## Result so far
+
+As of 2026-12-23, over the nine experiments in the [ledger](scorecard/experiments.jsonl):
+
+- **No gain is confirmed yet.** One change was accepted, under an older rule that asked for one trial: "start with the simplest solution" cost 27% less over 24 pairs, with 19 solves on both sides. On 13 other tasks it cost 144% more and solved 11 against 12, so it did not repeat. Today's rule would not have accepted it.
+- Seven were rejected, that repeat among them. One has to run again, because its tasks never used the change.
+- Against another harness there is one older run: 20 tasks, one attempt each. awl 0.3.0 solved 14 and Pi 16, and Pi cost 37% less per task. No newer awl has been compared.
+
+One task's cost varies about threefold from run to run, so a dozen pairs show only a large effect. None of this is a leaderboard score. What comes next is in [PLAN.md](PLAN.md).
+
+## Start a supervised climb
+
+A stronger model supervises: it reads the evidence, picks an idea and reviews the change. The local model, working in awl, writes it. Scripts test it, run the trials and decide; neither model can change a verdict. A hosted supervisor receives awl's source and redacted logs, and `--send-evidence` is your consent to that.
+
+You need the model served, the proxy, the dataset and Harbor 0.24.0 first: [serve](prompts/01-serve.md), [proxy](prompts/02-reachability.md), [dataset](prompts/run.md). Then, from this folder:
+
+```bash
+python3 scripts/climb.py setup                                        # which supervisors are installed
+python3 scripts/climb.py setup --supervisor claude --send-evidence    # or codex, antigravity, gemini
+python3 scripts/climb.py init first --awl ~/Dev/awl --base "$(git -C ~/Dev/awl rev-parse origin/main)" \
+  --tasks configure-git-webserver,kv-store-grpc,pypi-server,nginx-request-logging,polyglot-c-py,sqlite-with-gcov,distribution-search,modernize-scientific-stack \
+  --second-tasks build-cython-ext,openssl-selfsigned-cert,sanitize-git-repo,git-multibranch,regex-log,sqlite-db-truncate,largest-eigenval,multi-source-data-merger
+python3 scripts/climb.py loop first --dry-run                         # a whole step without a model
+python3 scripts/climb.py loop first --steps 1 --hours 6               # the real thing
+```
+
+No climb has run with a live model yet. How it works, how to stop it and how to supervise from your own chat window: [Self-improvement loop](#self-improvement-loop).
+
+The harnesses compared are in [HARNESSES.md](HARNESSES.md), the rules in [PROTOCOL.md](PROTOCOL.md), the four-harness smoke run in [its scorecard](scorecard/smoke-glimmer-s1.md).
 
 ## Four-harness smoke run
 
@@ -214,14 +244,7 @@ python3 scripts/climb.py setup --supervisor none                        # the lo
 
 `--model` picks the supervisor's model. `--supervisor awl` uses awl with the hosted endpoint in `AWL_URL`. `--supervisor command --command '["prog", "{prompt}"]'` takes any program that prints its answer. The commands are in `scripts/supervisors.json`, with what was checked and what was not.
 
-Then pin the reference and try a step without a model. `--patch` and `--binary` are optional; a given binary must be what base and patch build to.
-
-```bash
-python3 scripts/climb.py init first --awl ~/Dev/awl --base COMMIT --patch accepted.patch \
-  --tasks configure-git-webserver,kv-store-grpc,pypi-server,nginx-request-logging,polyglot-c-py,sqlite-with-gcov,distribution-search,modernize-scientific-stack \
-  --second-tasks build-cython-ext,openssl-selfsigned-cert,sanitize-git-repo,git-multibranch,regex-log,sqlite-db-truncate,largest-eigenval,multi-source-data-merger
-python3 scripts/climb.py loop first --dry-run
-```
+Then pin the reference with `init` and try a step without a model with `loop first --dry-run`, both [as above](#start-a-supervised-climb). `--patch FILE` puts changes on top of the base commit. `--binary FILE` must be what base and patch build to. The base must hold awl's commit c5da189 or a later one, whose adapter keeps the task text off the command line.
 
 Run it:
 
