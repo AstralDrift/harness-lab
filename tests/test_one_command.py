@@ -127,12 +127,15 @@ class OneCommand(Lab):
         self.assertIn("why.json exists with other tasks", self.one("causes", "why", str(self.lab / "failed.txt"), "shake", code=2))
 
     def test_all_88_alone_or_paired(self):
-        for name, args, arms, last in (("alone", self.build, ["awl"], 88), ("pi", ["--harness", "pi"], ["pi"], 88), ("both", [*self.build, "--harness", "awl", "pi"], ["awl", "pi"], 176)):
-            text = self.one("full", name, *args, "--first-job", "1", WRITE_ONLY="1")
-            self.assertIn(f"jobs 1 to {last}", text)
+        for name, args, arms, jobs in (("alone", self.build, ["awl"], "1 to 88"), ("pi", ["--harness", "pi"], ["pi"], "89 to 176"), ("both", [*self.build, "--harness", "awl", "pi"], ["awl", "pi"], "177 to 352")):
+            text = self.one("full", name, *args, WRITE_ONLY="1")
+            self.assertIn(f"jobs {jobs}", text)
             exp = self.written(name)
             self.assertEqual((len(exp["tasks"]), len(set(exp["tasks"])), [a["label"] for a in exp["arms"]], "purpose" in exp), (88, 88, arms, False))
             self.assertIn("- Setup: the public local model board's", text)
+        self.assertIn("job numbers 80 to 88 belong to the experiment alone; job numbers 89 to 167 belong to the experiment pi. Take other numbers",
+                      self.one("full", "late", *self.build, "--first-job", "80", WRITE_ONLY="1", code=2))
+        self.assertFalse((self.lab / "scorecard/filled/late.json").exists())
         self.assertEqual(self.ran(), [])
         (self.lab / "jobs/stop-both").touch()
         self.assertIn("stopped between two tasks", self.one("full", "both", *self.build, "--harness", "awl", "pi", code=1))

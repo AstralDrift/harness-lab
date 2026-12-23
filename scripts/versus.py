@@ -115,8 +115,9 @@ def board_rules(tasks, rounds, harnesses, purpose=None, known=None, settings=())
 
 
 def next_job(lab):
-    """The first number after every job on disk and every experiment written so far."""
+    """The first number after every job on disk, every claim and every experiment written so far."""
     used = [int(m[1]) for d in ("jobs", "jobs/proxy") for p in (lab / d).glob("awl-verify-*") if (m := re.match(r"awl-verify-(\d+)", p.name))]
+    used += [int(p.name) for p in (lab / "jobs/claims").glob("*") if p.name.isdigit()]
     for file in (lab / "scorecard/filled").glob("*.json"):
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
             exp = json.loads(file.read_text())
@@ -221,8 +222,8 @@ def main(argv=None):
             json.dump(exp, f, indent=1)
             f.write("\n")
         try:
-            ab.load(file, lab)
-        except ab.Refused:
+            ab.claim(ab.load(file, lab), lab)  # from now on, wherever the file is kept until it runs
+        except (ab.Refused, OSError):
             file.unlink()
             raise
         last = exp["first_job"] + len(exp["tasks"]) * len(exp["arms"]) - 1

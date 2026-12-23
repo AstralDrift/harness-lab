@@ -204,6 +204,63 @@ class Check(Lab):
         self.assertIsNotNone(ab.env_problem("AWL_THINK_MAX", "64", "env = {}", binary))
 
 
+class Numbers(Lab):
+    """Two experiments whose files lie in different places take the same job numbers."""
+
+    def other(self, **change):
+        folder = self.lab / "elsewhere"
+        folder.mkdir(exist_ok=True)
+        (folder / "exp.json").write_text(json.dumps({**self.exp, "name": "other", **change}))
+        return str(folder / "exp.json")
+
+    def claims(self):
+        return sorted(int(p.name) for p in (self.lab / "jobs/claims").iterdir())
+
+    def test_the_first_keeps_its_numbers_and_the_second_is_refused_before_anything_runs(self):
+        ab.claim(self.exp, self.lab)  # as versus.py does when it writes the file
+        other = self.other(first_job=505)
+        for command in ("check", "run"):
+            code, _, err = self.ab(command, other)
+            self.assertEqual(code, 1)
+            self.assertIn("job number 505 belongs to the experiment t. Take other numbers", err)
+        self.assertEqual((self.ran(), self.claims()), ([], list(range(500, 506))))
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual(len(self.ran()), 6)
+        self.assertEqual(self.ab("run", self.other(first_job=506))[0], 0)
+
+    def test_a_check_claims_nothing_and_a_run_does(self):
+        self.ab("check")
+        self.assertFalse((self.lab / "jobs/claims").exists())
+        self.ab("run")
+        self.assertEqual(self.claims(), list(range(500, 506)))
+
+    def test_a_race_is_lost_whole(self):
+        """The other takes 503 after we looked."""
+        real, looks = ab.claimed, []
+        blind = lambda exp, lab: {} if not looks.append(1) and len(looks) == 1 else real(exp, lab)
+        ab.claim({**self.exp, "name": "other", "first_job": 503, "tasks": ["x"]}, self.lab)
+        with mock.patch.object(ab, "claimed", blind), self.assertRaisesRegex(ab.Refused, "503 to 504 belong to the experiment other"):
+            ab.claim(self.exp, self.lab)
+        self.assertGreater(len(looks), 1)
+        self.assertEqual(self.claims(), [503, 504])
+
+    def test_the_same_name_with_other_rules_is_another_experiment(self):
+        self.exp.update(tasks=["x", "y"], rules=dict(rounds=1, text=["one"]))
+        ab.claim(self.exp, self.lab)
+        ab.claim(self.exp, self.lab)
+        with self.assertRaisesRegex(ab.Refused, "another file of the same name"):
+            ab.claim({**self.exp, "rules": dict(rounds=1, text=["two"])}, self.lab)
+
+    def test_an_experiment_from_before_the_claims_has_its_numbers_too(self):
+        self.ab("run")
+        shutil.rmtree(self.lab / "jobs/claims")
+        (self.lab / "scorecard/filled/t.json").write_text(json.dumps(self.exp))
+        rows = self.state()[:2]
+        (self.lab / "scorecard/filled/ab-t.json").write_text(json.dumps(rows))
+        self.assertIn("job numbers 504 to 505 belong to the experiment t", self.ab("check", self.other(first_job=504))[2])
+        self.assertEqual(self.ab("report")[0], 0)
+
+
 class Run(Lab):
     def test_batch(self):
         self.outcomes(_501="500", _502="crash", _503="timeout", _505="fail")

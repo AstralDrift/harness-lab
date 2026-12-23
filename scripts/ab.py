@@ -284,6 +284,70 @@ def adapter_problem(adapter):
     return None
 
 
+def numbers(exp):
+    return range(exp["first_job"], exp["first_job"] + len(exp["tasks"]) * len(exp["arms"]))
+
+
+def owner(exp):
+    """Who an experiment is, wherever its file lies. Without rules its file may still grow, so there the name has to do."""
+    return dict(experiment=exp["name"], rules_sha256=rules_hash(exp) if "rules" in exp else None)
+
+
+def claimed(exp, lab):
+    """{number: the experiment that has it}, for those of this experiment's job numbers that belong to another. The first to claim a
+    number has it. An experiment that began before there were claims has the numbers of its trials and of its file in scorecard/filled."""
+    mine, wanted, out = owner(exp), numbers(exp), {}
+    for n in wanted:
+        with contextlib.suppress(FileNotFoundError):
+            has = json.loads((lab / "jobs/claims" / str(n)).read_text())
+            if has != mine:
+                out[n] = has["experiment"] + (" (another file of the same name)" if has["experiment"] == exp["name"] else "")
+    filled = lab / "scorecard/filled"
+    if (filled / f"ab-{exp['name']}.json").exists():
+        return out
+    for file in filled.glob("ab-*.json"):
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+            theirs = {int(m[1]) for r in json.loads(file.read_text()) if (m := re.match(r"awl-verify-(\d+)", r["job"]))}
+            name = file.stem.removeprefix("ab-")
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                theirs |= set(numbers(json.loads((filled / f"{name}.json").read_text()))) if theirs else set()
+            out.update({n: name for n in theirs & set(wanted) if n not in out and not (lab / "jobs/claims" / str(n)).exists()})
+    return out
+
+
+def taken(exp, lab):
+    """Why this experiment cannot have its job numbers, or None."""
+    if not (got := claimed(exp, lab)):
+        return None
+    by = {who: sorted(n for n in got if got[n] == who) for who in got.values()}
+    return "; ".join(f"job number{'s' * (len(ns) > 1)} {ns[0]}{f' to {ns[-1]}' if len(ns) > 1 else ''} belong{'s' * (len(ns) == 1)} to the experiment {who}" for who, ns in by.items()) \
+        + ". Take other numbers (first_job), or free them in jobs/claims if that experiment will never run (README.md, Paired experiments)"
+
+
+def claim(exp, lab):
+    """Take this experiment's job numbers, all or none: one file for each, which only one can create."""
+    folder, made = lab / "jobs/claims", []
+    folder.mkdir(parents=True, exist_ok=True)
+    whole = folder / f".{os.getpid()}"  # linked into place, so a claim is there with its owner's name or not at all
+    whole.write_text(json.dumps(owner(exp)) + "\n")
+    try:
+        if why := taken(exp, lab):
+            raise Refused(why)
+        for n in numbers(exp):
+            try:
+                os.link(whole, folder / str(n))
+                made.append(folder / str(n))
+            except FileExistsError:  # ours from before, or somebody was faster
+                if n in claimed(exp, lab):
+                    raise Refused(taken(exp, lab)) from None
+    except BaseException:
+        for path in made:
+            path.unlink()
+        raise
+    finally:
+        whole.unlink()
+
+
 def check(exp, trials, state, lab, adapter):
     bad = []
     for k, want in (("HLAB_PROXY", None), ("HLAB_MODEL", exp["model"]), ("HLAB_EFFORT", exp["effort"])):
@@ -330,6 +394,8 @@ def check(exp, trials, state, lab, adapter):
     for task in dict.fromkeys(exp["tasks"]):
         if not (task_folder(exp, lab, task) / "task.toml").is_file():
             bad.append(f"no task {task}")
+    if why := taken(exp, lab):
+        bad.append(why)
     planned = {t["job"]: t for t in trials}
     for job, row in state.items():
         if job not in planned:
@@ -684,6 +750,7 @@ def run(exp, trials, state_path, lab, repo, only=None):
         except BlockingIOError:
             raise Refused("another batch owns the model slot (jobs/wide10.lock)") from None
         state = read_state(state_path)  # under the lock, so no other run is writing it
+        claim(exp, lab)
         if not other_harbor():
             clear_leftovers(trials, jobs)
         for t in trials:
