@@ -111,7 +111,9 @@ Small samples can show a cost change. They cannot show a small change in solve r
 2. The candidate lost 2 or more pairs more than it won: reject, whatever it saved.
 3. On the whole confirm list, a sign test under 0.05, a task-level interval above 0 and at most 10% more cost: accept, and the higher solve rate may be claimed.
 4. The 95% interval of the cost difference reaches 0: reject. The interval resamples tasks, or pairs when there are fewer than 5 tasks.
-5. Dearer on the pairs both arms solved: reject. The saving came from failing early.
+5. No pair solved by both arms: reject. Giving up sooner is no saving, so a trial in which nothing was solved shows none.
+   Dearer on the pairs the reference solved: reject. The saving came from failing early. Here a pair that the candidate
+   failed counts if it was dearer, and never as a saving. So one more solve can never turn an acceptance into a rejection.
 6. Fewer than 5 tasks: repeat on more tasks. Otherwise accept as a cost win, with no claim about solves.
 
 **One success is not enough.** simple041 looked 27% cheaper over 24 pairs and was rejected on 13 other tasks. So `ledger.py add` records a first success as `confirm`. The change counts as accepted only after a second trial that passes the same rule on tasks the first did not use: `ledger.py add second.json --confirms FIRST --hypothesis "..."`. The ledger refuses a shared task, another build or setting in either arm, and another try once the second trial has an answer. `--verdict` cannot write `accepted`. Lines from before 2026-12-23 stay as they are.

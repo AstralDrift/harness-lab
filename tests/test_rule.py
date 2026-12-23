@@ -64,8 +64,10 @@ def expected(cells, confirm):
     dearer = interval_side([c - COST for *_, c in cells])
     if dearer is not False:
         return dearer and "rejected"
-    solved = [c for a, b, c in cells if a and b]
-    return "rejected" if sum(solved) > COST * len(solved) else "accepted"
+    if not any(a and b for a, b, _ in cells):
+        return "rejected"
+    extra = [c - COST if b else max(c - COST, 0) for a, b, c in cells if a]
+    return "rejected" if sum(extra) > 0 else "accepted"
 
 
 class Rule(TestCase):
@@ -93,6 +95,20 @@ class Rule(TestCase):
                 for i, (a, b, c) in enumerate(cells):
                     if c > 2:
                         self.assertEqual(decide((*cells[:i], (a, b, 10 if c == 12 else 2), *cells[i + 1:])), "accepted", (cells, i))
+
+    def test_one_more_solve_never_costs_the_acceptance(self):
+        for confirm in ("", "abcdef"):
+            for cells in combinations_with_replacement(CELLS, 6):
+                if decide(cells, confirm=confirm) == "accepted":
+                    for i, (a, b, c) in enumerate(cells):
+                        if not b:
+                            more = (*cells[:i], (a, 1, c), *cells[i + 1:])
+                            self.assertEqual(decide(more, confirm=confirm), "accepted", (cells, i, confirm))
+
+    def test_cheaper_needs_a_pair_that_both_solved(self):
+        for cells in combinations_with_replacement(CELLS, 6):
+            if decide(cells) == "accepted":
+                self.assertTrue(any(a and b for a, b, _ in cells), cells)
 
     def test_too_few_pairs_or_tasks_are_never_accepted(self):
         for n in range(6):

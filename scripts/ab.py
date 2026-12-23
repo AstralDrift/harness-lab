@@ -489,7 +489,11 @@ def decide(rows, a, b, price, confirm=()):
         return verdict("accepted", f"higher solve rate on the confirm list: pairs won {won}, lost {lost}")
     if ci["hi"] >= 0:
         return verdict("rejected", "no cost saving shown: the 95% interval reaches 0")
-    if out["cost_both_solved"][b] > out["cost_both_solved"][a]:
+    if not both:
+        return verdict("rejected", "cheaper, but no pair was solved by both")
+    # A pair that only the candidate failed counts when it was dearer and never as a saving. So one more solve cannot hurt.
+    extra = [d if p[b]["passed"] else max(d, 0) for p in done if p[a]["passed"] for d in [unit(p[b]) - unit(p[a])]]
+    if round(sum(extra), 2) > 0:
         return verdict("rejected", "cheaper only where a trial failed")
     if not wide:
         return verdict("repeat", f"cheaper on {len(by_task)} tasks only, the rule needs {MIN_TASKS}")
