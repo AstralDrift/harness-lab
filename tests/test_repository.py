@@ -112,6 +112,13 @@ class Repository(TestCase):
             if name and (ROOT / name).is_file():
                 self.assertEqual(PRIVATE.findall((ROOT / name).read_text()), [], name)
 
+    def test_a_fresh_clone_has_the_folder_a_command_writes_to(self):
+        """The shell opens `> cache/FILE` before the command runs that would create cache/, which git ignores."""
+        for block in re.findall(r"^```bash\n(.*?)^```", (ROOT / "README.md").read_text(), re.M | re.S):
+            before, writes, _ = block.partition("> cache/")
+            if writes:
+                self.assertIn("mkdir -p cache\n", before)
+
     def test_what_the_documents_point_to_exists(self):
         for p in ROOT.rglob("*.md"):
             if {"cache", "jobs", "climbs", "filled"} & set(p.relative_to(ROOT).parts):

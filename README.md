@@ -166,6 +166,7 @@ Cost is in relative units, not dollars: 1,000 uncached input tokens cost 1, at i
 
 ```bash
 python3 scripts/versus.py rematch /path/awl COMMIT --first-job 500   # against Pi, wide20, 3 rounds
+mkdir -p cache
 scripts/record-up.sh > cache/recorded.env          # a relay in front of the proxy; it keeps every request and reply
 set -a; source cache/recorded.env; set +a
 python3 scripts/ab.py run scorecard/filled/rematch.json --round 1    # then 2 and 3; without --round, all of them
@@ -267,6 +268,7 @@ The tests stand in for Harbor, Docker and the model. These steps prove the real 
 export AWL_REPO=~/Dev/awl HLAB_PROXY_NAME=hlab-proxy-public
 mise x -- tests/lint.sh && tests/run.py
 python3 scripts/versus.py proof BINARY COMMIT --setup local-llm --harness awl pi --tasks tasks/smoke.txt   # writes, runs nothing
+mkdir -p cache
 HLAB_CTX=262144 scripts/proxy-up.sh default > cache/public.env
 HLAB_ENV=$PWD/cache/public.env scripts/record-up.sh > cache/recorded-proof.env
 set -a; source cache/recorded-proof.env; set +a
