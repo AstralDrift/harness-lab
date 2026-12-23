@@ -342,17 +342,18 @@ def server_failed(status):
     return not status or status >= 500 or status in (408, 429)
 
 
-HEAD = re.compile(r'\{"t0": ([\d.]+), "path": "[^"]*", "status": (\d+), "first_s": [^,]+, "end_s": [\d.]+, "cut": (true|false), "error": (null|"\w+")')
+HEAD = re.compile(r'\{"t0": ([\d.]+), "path": "[^"]*", "status": (\d+), "first_s": [^,]+, "end_s": [\d.]+, "cut": (true|false), "error": (null|"\w+")(?:, "by": (null|"\w+"))?')
 
 
 def relayed(jobs, job):
-    """(start, status, broken) of every request the relay saw. It also sees those that found no proxy."""
+    """(start, status, broken) of every request the relay saw. It also sees those that found no proxy. Broken: the server ended the reply
+    early. Records from before `by` do not say who closed a connection, so there only the kind that is always the server's counts."""
     path, out = jobs / "bodies" / f"{job}.jsonl", []
     if path.is_file():
         with open(path) as f:
             for text in f:
                 if m := HEAD.match(text):
-                    out.append((float(m[1]), int(m[2]), m[4] == '"IncompleteRead"'))
+                    out.append((float(m[1]), int(m[2]), m[5] == '"server"' if m[5] else m[4] == '"IncompleteRead"'))
     return out
 
 

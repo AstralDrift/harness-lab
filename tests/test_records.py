@@ -3,6 +3,8 @@ import contextlib
 import http.client
 import io
 import json
+import socket
+import struct
 import sys
 import tempfile
 import threading
@@ -12,6 +14,7 @@ from pathlib import Path
 from unittest import TestCase
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import ab
 import record
 import records
 from fake_trials import call
@@ -110,6 +113,61 @@ class Relay(TestCase):
         got = self.kept(2)
         self.assertEqual([(c["status"], c["cut"]) for c in got], [(400, False), (200, True)])
         self.assertEqual(got[0]["reply"], {"raw": "no"})
+
+    def lost(self, how):
+        """The relay's record when the server ends its reply in this way, and whether the runner calls it broken."""
+        record.LAST.clear()
+        (self.out / "j1.jsonl").unlink(missing_ok=True)
+        with socket.create_server(("127.0.0.1", 0)) as up:
+            def serve():
+                c, _ = up.accept()
+                with c:
+                    got = b""
+                    while b"messages" not in got:
+                        got += c.recv(65536)
+                    head, body = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n", events({"content": "half"}, finish=None).partition(b"data: [DONE]")[0]
+                    c.sendall(head + {"chunk": b"Transfer-Encoding: chunked\r\n\r\n%x\r\n" % (len(body) + 9), "length": b"Content-Length: 9999\r\n\r\n"}.get(how, b"Connection: close\r\n\r\n") + body)
+                    if how == "whole":
+                        c.sendall(b"data: [DONE]\n\n")
+                    if how == "error":
+                        c.sendall(b'data: {"error": {"message": "slot lost"}}\n\ndata: [DONE]\n\n')
+                    if how == "reset":
+                        time.sleep(0.2)  # the relay has read what came
+                        c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            t = threading.Thread(target=serve, daemon=True)
+            t.start()
+            relay = record.server(f"http://127.0.0.1:{up.getsockname()[1]}", self.out, 0, "127.0.0.1")
+            threading.Thread(target=relay.serve_forever, args=(0.01,), daemon=True).start()
+            c = http.client.HTTPConnection("127.0.0.1", relay.server_port, timeout=10)
+            with contextlib.suppress(http.client.HTTPException, OSError):
+                c.request("POST", "/run/j1/v1/chat/completions", b'{"messages": []}')
+                c.getresponse().read()
+            c.close()
+            got = self.kept(1)[0]
+            t.join()
+            relay.shutdown()
+            relay.server_close()
+        jobs = self.out / "jobs"
+        (jobs / "bodies").mkdir(parents=True, exist_ok=True)
+        (jobs / "bodies/j1.jsonl").write_text((self.out / "j1.jsonl").read_text())
+        return got, ab.relayed(jobs, "j1")[0][2]
+
+    def test_a_reply_that_the_server_cut_off_is_broken_however_the_connection_ended(self):
+        for how in ("chunk", "length", "reset", "closed", "error"):
+            with self.subTest(how):
+                got, broken = self.lost(how)
+                self.assertEqual((got["status"], got["cut"], broken), (200, True, True))
+        got, broken = self.lost("whole")
+        self.assertEqual((got["cut"], got["error"], broken), (False, None, False))
+
+    def test_a_client_that_hangs_up_breaks_nothing(self):
+        r = self.post(b'{"messages": ["forever"]}')
+        r.read(5)
+        r.close()
+        self.assertEqual((self.kept(1)[0]["cut"], self.kept(1)[0]["by"]), (True, "client"))
+        (self.out / "jobs/bodies").mkdir(parents=True)
+        (self.out / "jobs/bodies/j1.jsonl").write_text((self.out / "j1.jsonl").read_text())
+        self.assertFalse(ab.relayed(self.out / "jobs", "j1")[0][2])
 
     def test_a_lone_path_and_the_sign_of_life(self):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)

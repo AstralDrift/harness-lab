@@ -311,6 +311,9 @@ class Relayed(TestCase):
             for status, first, cut, error in ((200, 0.5, False, None), (502, None, False, "ConnectionRefusedError"), (200, 0.1, True, "IncompleteRead"), (200, None, True, "BrokenPipeError")):
                 record.keep(Path(tmp) / "bodies", "j", dict(t0=12.5, path="/run/j/v1/chat/completions", status=status, first_s=first, end_s=1.0, cut=cut, error=error, reply={}), b'{"messages": []}')
             self.assertEqual(ab.relayed(Path(tmp), "j"), [(12.5, 200, False), (12.5, 502, False), (12.5, 200, True), (12.5, 200, False)])
+            for error, by in (("ConnectionResetError", "server"), ("ConnectionResetError", "client"), ("NoEnd", "server")):
+                record.keep(Path(tmp) / "bodies", "k", dict(t0=12.5, path="/run/k/v1/chat/completions", status=200, first_s=0.1, end_s=1.0, cut=True, error=error, by=by, reply={}), b'{"messages": []}')
+            self.assertEqual([x[2] for x in ab.relayed(Path(tmp), "k")], [True, False, True])
 
 
 class Scores(TestCase):

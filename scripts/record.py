@@ -7,6 +7,7 @@ The bytes pass through unchanged, and the client's hang-up is passed on. DIR/JOB
 began, when the first and last byte came, the request as the harness sent it, and the reply put together from its pieces.
 A request repeats the whole conversation, so a line holds only the messages that differ from the line before: `same` is
 the number of messages kept from there. calls() gives them back in full. No headers are kept, so no keys.
+`cut` is a reply that did not get through whole, and `by` says who ended it: the server, or the client that hung up.
 """
 import argparse
 import http.client
@@ -51,6 +52,31 @@ def assemble(data):
     except (ValueError, KeyError, TypeError, AttributeError):  # another API's events, or a stream cut mid-line
         return {"raw": text}
     return dict(out, tool_calls=[calls[i] for i in sorted(calls)])
+
+
+def unfinished(path, status, data):
+    """Why this reply is not whole although the connection closed in order, or None. A server that dies may leave just that. Only a
+    chat completion's reply is judged: its stream ends with a finish_reason or [DONE], and its plain reply is one JSON object."""
+    if status != 200 or not path.split("?")[0].endswith("/chat/completions"):
+        return None
+    text, ended = data.decode("utf-8", "replace"), False
+    if not re.search(r"^data:", text, re.M):
+        try:
+            json.loads(text)
+            return None
+        except ValueError:
+            return "NotWhole"
+    for line in text.splitlines():
+        if line.startswith("data:") and (said := line[5:].strip()):
+            try:
+                event = {} if said == "[DONE]" else json.loads(said)
+            except ValueError:
+                return "NotWhole"
+            if isinstance(event, dict) and event.get("error"):
+                return "ErrorInStream"
+            choices = event.get("choices") if isinstance(event, dict) else None
+            ended = ended or said == "[DONE]" or any(isinstance(c, dict) and c.get("finish_reason") for c in choices or [])
+    return None if ended else "NoEnd"
 
 
 def keep(out, job, line, body):
@@ -108,7 +134,7 @@ class Relay(BaseHTTPRequestHandler):
     def relay(self):
         t0, body = time.time(), self.rfile.read(int(self.headers.get("Content-Length") or 0))
         job = re.match(r"/run/([A-Za-z0-9._-]+)/", self.path)
-        kept, status, first, cut, error = [], 0, None, False, None
+        kept, status, first, cut, error, by = [], 0, None, False, None, None
         up = http.client.HTTPConnection(self.server.to.hostname, self.server.to.port, timeout=1800)
         self.close_connection = True
         try:
@@ -129,19 +155,29 @@ class Relay(BaseHTTPRequestHandler):
                 self.send_header("Transfer-Encoding", "chunked")
                 self.send_header("Connection", "close")
                 self.end_headers()
-                while chunk := r.read1(65536):
+                while True:
+                    by = "server"  # whoever fails now
+                    chunk = r.read1(65536)
+                    if not chunk and r.length:  # http.client says nothing when a reply with a stated length ends early
+                        raise http.client.IncompleteRead(b"", r.length)
+                    by = "client"
+                    if not chunk:
+                        break
                     first = first or time.time()
                     kept.append(chunk)
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                     self.wfile.flush()
                 self.wfile.write(b"0\r\n\r\n")
+                by = None
+                if error := unfinished(self.path, status, b"".join(kept)):
+                    cut, by = True, "server"
         except (OSError, http.client.HTTPException) as e:
             cut, error = True, type(e).__name__
         finally:
             up.close()  # the proxy sees at once that nobody is reading any more
         if self.command == "POST" and job:
             keep(self.server.out, job[1], dict(t0=t0, path=self.path, status=status, first_s=first and round(first - t0, 3),
-                                               end_s=round(time.time() - t0, 3), cut=cut, error=error, reply=assemble(b"".join(kept))), body)
+                                               end_s=round(time.time() - t0, 3), cut=cut, error=error, by=by if cut else None, reply=assemble(b"".join(kept))), body)
 
 
 def server(to, out, port, host="0.0.0.0"):
