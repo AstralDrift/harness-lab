@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,7 @@ class Lab(TestCase):
         self.outcomes()
         for name in ("old", "new"):
             (self.lab / name).write_bytes(name.encode() + b"\0AWL_THINK_MAX\0AWL_PROFILE\0AWL_SYSTEM\0AWL_REASONING\0")
+            self.patch(name).write_text("commit " + "a" * 40 + "\n")
         self.exp = dict(name="t", model="m", effort="xhigh", first_job=500, tasks=["x", "y", "x"], arms=[
             dict(label=n, binary=n, sha256=hashlib.sha256((self.lab / n).read_bytes()).hexdigest()) for n in ("old", "new")])
         self.exp["arms"][1]["env"] = {"AWL_THINK_MAX": "64"}
@@ -64,6 +66,9 @@ class Lab(TestCase):
                   mock.patch.object(ab, "other_harbor", return_value=False)):
             p.start()
             self.addCleanup(p.stop)
+
+    def patch(self, name):
+        return self.lab / (hashlib.sha256((self.lab / name).read_bytes()).hexdigest() + ".patch")
 
     def outcomes(self, **kinds):
         (self.lab / "outcomes.json").write_text(json.dumps({k[1:]: v for k, v in kinds.items()}))
@@ -112,6 +117,30 @@ class Check(Lab):
         (self.lab / "bin/harbor").write_text(HARBOR.replace("0.24.0", "0.25.0"))
         self.assertIn("harbor is 0.25.0, not 0.24.0", self.ab("run")[2])
         self.assertEqual(self.ran(), [])
+
+    def test_a_binary_needs_its_source_beside_it(self):
+        self.ab("run")
+        self.assertEqual(self.state()[1]["patch_sha256"], hashlib.sha256(self.patch("new").read_bytes()).hexdigest())
+        self.patch("new").write_text("commit abc\n")
+        self.assertIn("awl-verify-501-new was run with a different patch_sha256", self.ab("run")[2])
+        self.exp.update(name="u", first_job=600)
+        self.assertIn("new: the first line of", self.ab("check")[2])
+        self.patch("new").unlink()
+        self.assertIn(f"new: no source: {self.patch('new').name} must lie beside the binary", self.ab("run")[2])
+        self.assertEqual(len(self.ran()), 6)
+
+    def test_an_experiment_from_before_goes_on_and_reports(self):
+        self.ab("run")
+        rows = [{k: v for k, v in r.items() if k != "patch_sha256"} for r in self.state()]
+        (self.lab / "scorecard/filled/ab-t.json").write_text(json.dumps(rows[:4]))
+        for n in (504, 505):
+            shutil.rmtree(next((self.lab / "jobs").glob(f"awl-verify-{n}-*")))
+            next((self.lab / "jobs/proxy").glob(f"awl-verify-{n}-*")).unlink()
+        for name in ("old", "new"):
+            self.patch(name).unlink()
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual(len(self.ran()), 8)
+        self.assertIn("3 complete pairs of 3", self.ab("report")[1])
 
     def test_env(self):
         binary = (self.lab / "old").read_bytes()

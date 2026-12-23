@@ -282,6 +282,11 @@ def build(home, conf, tree, log):
     return log.with_name("awl"), None
 
 
+def keep_source(binary, base, patch):
+    """The commit and diff a binary was built from, beside it, as ab.py wants it."""
+    ab.source(dict(binary=binary, sha256=digest(binary))).write_text(f"commit {base}\n{patch}")
+
+
 def init(o):
     home = CLIMBS / o.name
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", o.name):
@@ -344,6 +349,7 @@ def init(o):
     binary, failure = build(home, conf, tree, home / "bin/reference.log")
     if failure:
         raise ab.Refused(f"the reference itself does not pass awl's checks, so no candidate could: {failure[-1500:]}")
+    keep_source(binary, base, patch.read_text() if patch else "")
     if o.binary and digest(o.binary) != digest(binary):
         raise ab.Refused("--binary is not what the base commit and patch build to. Leave it out to use the fresh build, or fix the patch")
     write_json(home / "config.json", conf)
@@ -797,6 +803,7 @@ def gate(c):
         return "the build or a check failed; the worker gets one repair"
     if digest(binary) == ref["sha256"]:
         raise Rejected("the binary is the same as the reference's, so there is nothing to measure")
+    keep_source(binary, c.conf["base"], (c.cand / "candidate.patch").read_text())
     c.s.update(phase="review", feedback=None)
     return f"gate passed: {len(changes)} files, binary {digest(binary)[:12]}"
 

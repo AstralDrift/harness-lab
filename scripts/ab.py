@@ -31,7 +31,7 @@ from pathlib import Path
 from score import _ts, paired_bootstrap, read_list, verifier_never_ran
 
 COUNTS = ("calls", "tokens", "seconds", "prompt", "cached")
-IDENTITY = ("arm", "task", "sha256", "env", "model", "effort", "adapter_sha256")
+IDENTITY = ("arm", "task", "sha256", "env", "model", "effort", "adapter_sha256", "patch_sha256")
 SCORED = ("scored", "timeout")
 MIN_PAIRS, MIN_TASKS = 6, 5  # the least evidence decide() accepts a change on
 HARBOR, DATASET = "0.24.0", "d49e28f1e4ddd13d289e85a5f312a66750951932"  # as in PROTOCOL.md and light.sh
@@ -44,6 +44,12 @@ class Refused(Exception):
 
 def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def source(arm):
+    """What the binary was built from: SHA256-OF-THE-BINARY.patch beside it. Its first line is "commit <the base commit>",
+    the rest the diff from there, if any. `git apply` skips the first line."""
+    return Path(arm["binary"]).with_name(arm["sha256"] + ".patch")
 
 
 # The experiment file and its schedule
@@ -72,6 +78,7 @@ def load(path, lab):
 def plan(exp, adapter_sha):
     """Every trial in order. The first arm leads the first pair; the lead alternates within each task's repeats."""
     trials, order, seen = [], list(dict.fromkeys(exp["tasks"])), {}
+    patches = {a["label"]: sha256(source(a)) if source(a).is_file() else None for a in exp["arms"]}
     for i, task in enumerate(exp["tasks"]):
         flip = (order.index(task) + seen.get(task, 0)) % 2
         seen[task] = seen.get(task, 0) + 1
@@ -79,7 +86,7 @@ def plan(exp, adapter_sha):
             slug = re.sub(r"[^A-Za-z0-9_-]+", "-", arm["label"])
             trials.append(dict(job=f"awl-verify-{exp['first_job'] + 2 * i + j}-{slug}", pair=i, arm=arm["label"],
                                task=task, sha256=arm["sha256"], binary=arm["binary"], env=arm["env"],
-                               model=exp["model"], effort=exp["effort"], adapter_sha256=adapter_sha))
+                               model=exp["model"], effort=exp["effort"], adapter_sha256=adapter_sha, patch_sha256=patches[arm["label"]]))
     return trials
 
 
@@ -159,6 +166,12 @@ def check(exp, trials, state, lab, adapter):
         data = path.read_bytes()
         if (got := hashlib.sha256(data).hexdigest()) != arm["sha256"]:
             bad.append(f"{arm['label']}: sha256 is {got}, expected {arm['sha256']}")
+        if not state:  # an experiment that started before this rule goes on
+            patch = source(arm)
+            if not patch.is_file():
+                bad.append(f"{arm['label']}: no source: {patch.name} must lie beside the binary (README.md, Paired experiments)")
+            elif not re.match(r"commit [0-9a-f]{40}\n", patch.read_text(errors="replace")):
+                bad.append(f"{arm['label']}: the first line of {patch.name} must be \"commit\" and the 40 digits of the base commit")
         for k, v in arm["env"].items():
             if why := env_problem(k, v, adapter, data):
                 bad.append(f"{arm['label']}: {k} unsupported: {why}")
@@ -169,7 +182,7 @@ def check(exp, trials, state, lab, adapter):
     for job, row in state.items():
         if job not in planned:
             bad.append(f"{job} was run but is no longer in the plan; use a new experiment name")
-        elif diff := [k for k in IDENTITY if row[k] != planned[job][k]]:
+        elif diff := [k for k in IDENTITY if k in row and row[k] != planned[job][k]]:
             bad.append(f"{job} was run with a different {', '.join(diff)}; use a new experiment name")
     for t in trials:
         number = "-".join(t["job"].split("-")[:3])

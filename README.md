@@ -111,6 +111,12 @@ python3 scripts/ab.py run exp.json      # takes the wide runner's lock
 python3 scripts/ab.py report exp.json   # any time
 ```
 
+Beside each binary lies its source, in a file named after the binary's hash: the base commit, then the diff if there is one. `check` refuses a new experiment without it. `git apply` skips the first line, so the file rebuilds the source.
+
+```bash
+{ echo "commit $(git -C "$TREE" rev-parse HEAD)"; git -C "$TREE" diff HEAD; } > "$(dirname "$BINARY")/$(sha256sum < "$BINARY" | cut -c1-64).patch"
+```
+
 Repeat a task in the list for more pairs. Each trial uses the next job number, from `first_job`. Pick a range no queued script will reach, because `check` only sees jobs already on disk. Run again after an interruption: finished trials are read from disk, and no job is run twice. Infrastructure gaps are left out with their pair. `env` takes only settings that reach awl and that the binary knows. Files such as `AWL_SYSTEM` are refused, because the adapter uploads only the binary.
 
 The same report works on whole jobs of any harness:

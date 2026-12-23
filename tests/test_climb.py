@@ -55,6 +55,9 @@ class Init(ClimbCase):
         self.ok("init", "x", *args)
         built = self.lab / "climbs/x/bin/awl"
         self.assertIn("return 8192", built.read_text())
+        kept = next(built.parent.glob("*.patch")).read_text()
+        self.assertRegex(kept, r"^commit [0-9a-f]{40}\n")
+        self.assertEqual(kept.split("\n", 1)[1], (self.here / "p").read_text())
         self.ok("init", "y", *args, "--binary", str(built))
 
     def test_a_name_with_a_history_is_refused(self):
@@ -271,6 +274,12 @@ class Steps(ClimbCase):
         self.assertEqual(state["ref"]["sha256"], line["candidate"]["sha256"])
         self.assertEqual(self.ran()[0], "awl-verify-5000-ref " + TASKS[0])
         self.assertEqual(len(self.ran()), 24)
+        self.assertEqual(sorted(line["patches"]), ["c001", "ref"])
+        kept = self.lab / f"climbs/solo/candidates/001/{line['candidate']['sha256']}.patch"
+        clone = self.here / "clone"  # the kept file rebuilds the source
+        subprocess.run(["git", "clone", "-q", str(self.awl), str(clone)], check=True)
+        subprocess.run(["git", "-C", str(clone), "apply", str(kept)], check=True)
+        self.assertIn("Batch commands.", (clone / "src/agent.zig").read_text())
         # The next step starts from the accepted source.
         self.ok("evidence", "solo")
         self.assertIn("Batch commands.", (self.lab / "climbs/solo/candidates/002/view/awl/src/agent.zig").read_text())

@@ -173,12 +173,13 @@ class Ledger(TestCase):
             self.assertRegex(ledger.lab_commit(lab), r"^[0-9a-f]{12}$")
             (lab / "scripts/a.py").write_text("changed")
             self.assertRegex(ledger.lab_commit(lab), r"^[0-9a-f]{12}-dirty$")
-            got = [dict(r, version="0.4 (" + r["arm"] + ")") for r in rows(*[(t, 1, 1, 10, 6) for t in "abcdef"])]
+            got = [dict(r, version="0.4 (" + r["arm"] + ")", patch_sha256="p" + r["arm"]) for r in rows(*[(t, 1, 1, 10, 6) for t in "abcdef"])]
             exp = dict(name="x", tasks=list("abcdef"), arms=[dict(label="old")], model="m", effort="e")
             with mock.patch.object(ab, "measured", return_value=(exp, got)), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(ledger.main(["add", "x.json", "--hypothesis", "h", "--file", str(out)]), 0)
             line = ledger.read(out)[0]
-            self.assertEqual((line["lab"], line["versions"]), (ledger.lab_commit(), {"old": "0.4 (old)", "new": "0.4 (new)"}))
+            self.assertEqual((line["lab"], line["versions"], line["patches"]),
+                             (ledger.lab_commit(), {"old": "0.4 (old)", "new": "0.4 (new)"}, {"old": "pold", "new": "pnew"}))
 
     def test_an_override_is_only_stricter(self):
         good, bad = ([(t, 1, 1, 10, cost) for t in "abcdef"] for cost in (6, 14))

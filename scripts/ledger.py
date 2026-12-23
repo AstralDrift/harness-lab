@@ -145,7 +145,8 @@ def main(argv=None):
             model, effort = exp["model"], exp["effort"]
         line = entry(name, o.hypothesis, rows, ref, planned, model, effort, o.price, read_list(ROOT / "tasks/confirm.txt"),
                      first_trial(read(o.file), o.confirms) if o.confirms else None)
-        line.update(lab=lab_commit(), versions={r["arm"]: r["version"] for r in rows if r.get("version")})
+        line.update(lab=lab_commit(), versions={r["arm"]: r["version"] for r in rows if r.get("version")},
+                    patches={r["arm"]: r["patch_sha256"] for r in rows if r.get("patch_sha256")})
         if o.verdict:
             if STRICT.index(o.verdict) <= STRICT.index(line["verdict"]):
                 raise ab.Refused(f"the rule says {line['verdict']}, and a verdict can only be made stricter, not {o.verdict}")
