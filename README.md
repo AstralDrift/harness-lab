@@ -131,7 +131,7 @@ curl --fail --location --no-clobber https://huggingface.co/buckets/harness-hub/h
 python3 scripts/board.py wide10 wide20 all --jobs awl=wide10-glimmer-awl-rc-fbc08cb awl=wide20-glimmer-awl-rc-fbc08cb pi=wide20-glimmer-pi-rc-fbc08cb
 ```
 
-It prints a ladder of every model and effort, ordered by the best harness with full coverage, then the rung each local job clears and the next one. A local job is placed only on lists it covers completely. For Qwen4 and Inkling 2 Mini it adds the ceiling, token cost, and the overall score at 100/0, 50/50 and 0/100. DeepSWE and the board headline are shown from public data alone.
+It prints a ladder of every model and effort, ordered by the best harness with full coverage, then the rung each local job clears and the next one. A local job is placed only on lists it covers completely. For Qwen4 and Inkling 2 Mini it adds the ceiling, token cost, and the overall score at 100/0, 70/30 (the board's default), 50/50 and 0/100. DeepSWE and the board headline are shown from public data alone.
 
 Glimmer is another model, so a cleared rung is a passed bar and not proof that awl is the better harness. That takes the other harnesses on Glimmer. The best of 25 harnesses is also partly luck, and local lists have one attempt per task against the board's three. Token prices differ between models.
 

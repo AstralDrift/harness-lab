@@ -5,7 +5,7 @@
 
 LIST: a file in tasks/ without .txt, or `all` for the 87 Terminal-Bench tasks the board scores (the default).
 1. The ladder: every model and effort on the board, ordered by its best complete harness.
-2. Per --detail model (Qwen4 and Inkling 2 Mini by default): token cost and the overall score at 100/0, 50/50 and 0/100.
+2. Per --detail model (Qwen4 and Inkling 2 Mini by default): token cost and the overall score at 100/0, 70/30 (the board's default), 50/50 and 0/100.
 3. With --jobs: where each local job stands. Repeat a label to give it several jobs.
 """
 import argparse
@@ -25,7 +25,7 @@ FILE = "cache/board-v0.1.20/trials.csv.gz"
 SHA256 = "c63b5d2e2ecf0be40b512981e3a3448843b146291535c667c966b4bca6ff7ba6"
 TB, SWE = "terminal-bench-2.1", "deep-swe"
 NAMED = ("goose", "oppi", "opencode", "mini-swe-agent", "openhands-sdk", "pi")
-WEIGHTS = (100, 50, 0)
+WEIGHTS = (100, 70, 50, 0)  # 70 is the board's default
 EPS = 1e-9  # equal means of thirds can differ in the last bit
 PRICE = (0.15, 0.03, 0.5)  # the ratios the board derives its endpoint prices with, and ab.py's default
 WARNING = ("Public rows ran other models than the local jobs. They set a bar. Clearing it is not proof that a harness "
@@ -127,10 +127,10 @@ def detail_text(title, cell, tasks, local):
     group = standings(cell, tasks)
     marks = field(group)
     top = {w: max(marks, key=lambda h: marks[h][w]) for w in WEIGHTS}
-    show = sorted({*top.values(), *(h for h in NAMED if h in group)}, key=lambda h: -marks[h][50])
+    show = sorted({*top.values(), *(h for h in NAMED if h in group)}, key=lambda h: -marks[h][70])
     out = [f"### {title}", "", f"Ceiling: {ceiling(cell, tasks)} of {len(tasks)} tasks solved by any harness on any attempt. "
            + "Best at " + ", ".join(f"{w}/{100 - w}: {top[w]}" for w in WEIGHTS) + ".", "",
-           "| Harness | Score % | Units/trial | $/trial | 100/0 | 50/50 | 0/100 |", "|---|" + "---:|" * 6]
+           "| Harness | Score % | Units/trial | $/trial | 100/0 | 70/30 | 50/50 | 0/100 |", "|---|" + "---:|" * 7]
     for h in show:
         x = group[h]
         out.append(f"| {h} | {pct(x['score'])} | {x['cost']:.0f} | {x['dollars']:.4f} | "
