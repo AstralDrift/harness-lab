@@ -5,7 +5,8 @@ in its thoughts. So every text is compared with the task's own files under cache
 shares twelve letters or digits in a row with them, a name or a telling value, is left out whole, and so is one that cannot be compared: a dump, a
 long encoded run, or any text at all when a file of the task or the grader's log is missing or cannot be read. Which files a task has, and
 whether it has a solution at all, is what its commit under cache/ says. That leaves out harmless texts too, which is the right way to be
-wrong. What the task's instruction says is known to every agent and hides nothing. One limit: a single ordinary word of a test, alone in a text, is not recognised.
+wrong. What the task's instruction says is known to every agent and hides nothing. Two limits. A single ordinary word of a test,
+or a short answer in a place where nothing marks it as one, is not recognised. Neither are rare encodings: base85, uuencode, octal, rot47, compressed hex.
 """
 import base64
 import binascii
@@ -51,6 +52,19 @@ IMPORT = re.compile(r"\s*(?:import\s+([\w., ]+)|from\s+(\w+)[\w.]*\s+import\s+[\
 # A value in a test may be the answer: a number of four digits or more, or a quoted word. These say nothing.
 VALUE = re.compile(r"""(?<![\w.])\d[\d_]*\.?\d*(?![\w.]*\w)|(?<=")[\w-]{8,}(?=")|(?<=')[\w-]{8,}(?=')""")
 ROUND = re.compile(r"[1-9]0+|(?:19|20)\d\d|1024|2048|4096|8192|65535|65536|80[08]\d|5432|3306|6379|__main__|__file__")
+# A short answer (42, a word) also turns up where it means nothing. So it hides a text only where it stands as an answer: alone on a line, or at
+# most NEAR words from a word that announces one or from a name beside it in the test. What the task's tests compare with is such an answer.
+LITERAL = r"""(?:[rbf]?(["'])((?:(?!\1).){2,40})\1|(-?\d[\d_]*(?:\.\d+)?)(?![\w.]))"""
+COMPARED = re.compile(r"(?:(?<![!<>=])==|(?<!not )\bassert(?!\w*not)[\w.]*_?eq\w*!?\((?:[^,\n]+,)?|\.to(?:Be|Equal|StrictEqual)\(|^\s*if\b.*!=|\[\s\S+\s=(?=\s)|\bapprox\(|\b(?:expect|answer|want|correct|secret|flag|password)\w*\s*=(?!=))\s*(?:[\w.]+\()?" + LITERAL, re.I)
+FOUND = re.compile(LITERAL + r"\s*(?:==|(?<!not )\bin\b)")
+ECHOED = re.compile(r"\b(?:echo|printf)\s+(?:-\w+\s+)?[\"']?([^\s\"'$`\\]{2,40})[\"']?\s*>")
+ODD = re.compile(r"(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?![A-Z][a-z]+\d+$)[\w-]{5,}")  # a value like no word of any language hides a text wherever it stands
+SIZE = re.compile(r"\blen\(|\.count\(|returncode|status|\.shape|\.st_|exit_?code", re.I)  # compared with a number, this is no answer
+ANNOUNCE = {"answer", "answers", "result", "expected", "expects", "correct", "solution", "secret", "password", "passwd", "flag", "equals", "must", "should", "assert"}
+PLAIN = {"true", "false", "none", "null", "ok", "yes", "no", "pass", "passed", "fail", "failed", "error", "success", "done", "utf-8", "main", "stdout", "stderr", "get", "post"}
+GENERIC = {"assert", "assertequal", "stdout", "stderr", "strip", "split", "read", "text", "read_text", "open", "path", "json", "loads", "approx", "pytest", "decode", "lower", "with", "from", "that", "this", "self",
+           "line", "lines", "rows", "data", "output", "value", "file", "echo", "printf", "float", "main", "test"}
+NEAR = 3
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
 WORDS = re.compile(r"[^\W\d_]+|\d+")
 DUMP = re.compile(r"^\s*(?:[0-9a-f]{6,16}:?\s+(?:[0-9a-f]{2,8}\s+){3,}|[0-7]{7}\s+(?:\S{1,3}\s+){6,})", re.I | re.M)
@@ -196,11 +210,44 @@ class Guard:
         self.names |= {n.split("::")[-1].split("[")[0] for n in names} | set(re.findall(r"\b(?:def|class|function|func|fn)\s+(\w*[Tt]est\w*)", whole))
         self.names |= {n for f in self.files for n in (f, f.rpartition(".")[0]) if re.search(r"[._-]", n)}
         self.names |= {v for v in VALUE.findall("\n".join(texts[:own])) if not ROUND.fullmatch(v) and (not v[0].isdigit() or sum(c.isdigit() for c in v) >= 4)}
+        self.names |= {m[2] for m in re.finditer(LITERAL, "\n".join(texts[:own])) if m[2] and ODD.fullmatch(m[2])}
         self.names = {n for n in self.names if len(n) > 3 and not re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w-])", known)}
+        self.answers = self.short("\n".join(texts[:own]), known)
         self.runs = runs(whole, 1 + len(whole) // MOST) - runs(known) - {x for line in SHARED.splitlines() for part in line.split("  ") for x in runs(part)}
         told = {self.squeeze(x) for x in known.splitlines()}
         self.lines = {s for x in whole.splitlines() if len(s := self.squeeze(x)) >= 4} - told
         self.joined = "\n".join(self.lines)
+
+    @staticmethod
+    def short(tests, known):
+        """{a short value the tests expect: the words beside it there}, without those that the instruction says."""
+        out, told, around = {}, set(Guard.tokens(known)), []
+        for line in tests.splitlines():
+            around = m[1].lower().split("_") if (m := re.match(r"\s*def\s+(\w+)", line)) else around
+            found = [m[2] or "" if m[2] else m[3] for p in (COMPARED, FOUND) for m in p.finditer(line)] + ECHOED.findall(line)
+            for v in {x.strip().lower() for x in found}:
+                number = re.fullmatch(r"-?[\d_.]+", v)
+                if v in told or v in PLAIN or not re.search(r"\w\w", v) or number and (ROUND.fullmatch(v) or SIZE.search(line)):
+                    continue
+                out.setdefault(v, set()).update(w for w in [*around, *re.findall(r"[a-z_]{4,}", line.lower().replace(v, " "))] if len(w) > 3 and w not in GENERIC)
+        return out
+
+    @staticmethod
+    def tokens(line):
+        return [t for x in re.split(r"[\s\"'`=:;,()\[\]{}<>|*/\\]+", line.lower()) if (t := x.rstrip(".!?"))]
+
+    def answered(self, text):
+        """Whether a short answer stands in the text as one."""
+        for line in ANSI.sub("", text).splitlines() if self.answers else ():
+            words = self.tokens(line)
+            if " ".join(words) in self.answers:
+                return True
+            for i, v in enumerate(words):
+                if (beside := self.answers.get(v)) is not None:
+                    near = {p for w in words[max(0, i - NEAR):i] + words[i + 1:i + 1 + NEAR] for p in (w, *re.split(r"[\W_]+", w))}
+                    if near & (ANNOUNCE | beside | self.answers.keys() - {v}):
+                        return True
+        return False
 
     @staticmethod
     def squeeze(line):
@@ -247,7 +294,7 @@ class Guard:
         """The text, or in its place why it is not shown."""
         if not (text or "").strip():
             return text or ""
-        return self.blind if self.blind else LEFT_OUT if self.holds(text) else text
+        return self.blind if self.blind else LEFT_OUT if self.holds(text) or self.answered(text) else text
 
     def step(self, arguments, output):
         """The same for a tool call and what it gave. A call that names a hidden place hides both."""
@@ -257,9 +304,10 @@ class Guard:
         try:
             given = json.loads(arguments)
             inner = "\n".join(str(v) for v in given.values()) if isinstance(given, dict) else str(given)
+            said = "\n".join(v for v in given.values() if isinstance(v, str)) if isinstance(given, dict) else inner  # a number there is a place in a file
         except ValueError:
-            inner = arguments
-        if names_place(arguments, self.files) or names_place(inner, self.files) or self.holds(inner):
+            said = inner = arguments
+        if names_place(arguments, self.files) or names_place(inner, self.files) or self.holds(inner) or self.answered(said):
             return LEFT_OUT, LEFT_OUT
         return arguments, self.say(output)
 

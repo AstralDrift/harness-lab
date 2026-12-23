@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import hidden
 import index
 import records
+import sessions
 import side
 from fake_trials import call
 from test_versus import Against
@@ -201,6 +202,69 @@ class Compare(TestCase):
         self.assertEqual(hidden.Guard(self.top / "task", self.top / "verifier").say("hello"), "hello")
         task(self.top / "task/new")
         self.nothing(hidden.Guard(self.top / "task/new", self.top / "verifier"), "does not say")
+
+
+class ShortAnswers(TestCase):
+    """42, marlin and ghj-7Qx: hidden where they stand as an answer, and not wherever they turn up."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.top = Path(tmp.name)
+        for name, (asked, test, solution, _, _) in sessions.TASKS.items():
+            self.write(name, asked, test, solution)
+        commit(self.top)
+        (self.top / "verifier").mkdir()
+        (self.top / "verifier/reward.txt").write_text("1\n")
+        self.guards = {name: self.guard(name) for name in sessions.TASKS}
+
+    def write(self, name, asked, test, solution="true\n"):
+        for file, text in (("instruction.md", asked), ("tests/test_outputs.py", test), ("solution/solve.sh", solution)):
+            (self.top / name / file).parent.mkdir(parents=True, exist_ok=True)
+            (self.top / name / file).write_text(text)
+
+    def guard(self, name):
+        return hidden.Guard(self.top / name, self.top / "verifier")
+
+    def test_an_answer_is_left_out_where_it_stands_as_one(self):
+        missed = []
+        for name, (*_, gives_away, _) in sessions.TASKS.items():
+            for text in (x for texts in gives_away.values() for x in texts):
+                said, output = self.guards[name].say(text), self.guards[name].step("{}", text)[1]
+                self.assertEqual(said, output)
+                missed += [text] if said != hidden.LEFT_OUT else []
+        self.assertEqual(missed, ["the 311", "last word: ship"])  # nothing there marks them. README.md states this limit
+
+    def test_a_command_that_writes_an_answer_down_is_left_out(self):
+        for command in ({"command": "echo marlin > /app/answer.txt"}, {"path": "/app/answer.txt", "content": "marlin\n"}):
+            self.assertEqual(self.guards["aquarium"].step(json.dumps(command), ""), (hidden.LEFT_OUT, hidden.LEFT_OUT))
+        place = json.dumps({"path": "/app/tanks.csv", "offset": 42})
+        self.assertEqual(self.guards["aquarium"].step(place, "reef,120"), (place, "reef,120"))
+
+    def test_ordinary_work_stays_readable(self):
+        """Every ordinary text against every task's guard. Before this rule 4 of the 852 were left out, and with it 9."""
+        texts = [*sessions.ANYWHERE, *(x for t in sessions.TASKS.values() for x in t[4])]
+        left_out = [(name, x) for name, g in self.guards.items() for x in texts if g.say(x) == hidden.LEFT_OUT]
+        self.assertEqual(len(texts) * len(self.guards), 852)
+        self.assertLessEqual(len(left_out), 9, left_out)
+
+    def test_what_the_instruction_says_is_no_secret(self):
+        self.write("told", "Write marlin to /app/answer.txt.\n", 'assert out == "marlin"\n')
+        commit(self.top)
+        self.assertEqual(self.guard("told").say("answer: marlin"), "answer: marlin")
+
+    def test_tests_in_other_words_and_languages(self):
+        for i, line in enumerate(('self.assertEqual(out, "marlin")', 'assertEquals("marlin", out)', 'expect(out).toBe("marlin");', 'assert.Equal(t, "marlin", got)', '    if got != "marlin" {', 'assert_eq!(out, "marlin");',
+                                  '[ "$out" = "marlin" ] || exit 1', '[[ $out == "marlin" ]]', 'ANSWER = "marlin"', 'assert "marlin" in out')):
+            with self.subTest(line):
+                self.write(f"l{i}", "Do it.\n", line + "\n")
+                commit(self.top)
+                self.assertEqual(self.guard(f"l{i}").say("marlin"), hidden.LEFT_OUT)
+        for i, line in enumerate(('assert out != "marlin"', 'assert "marlin" not in out', 'assert len(rows) == 42')):
+            with self.subTest(line):
+                self.write(f"n{i}", "Do it.\n", line + "\n")
+                commit(self.top)
+                self.assertEqual(self.guard(f"n{i}").say("marlin\n42"), "marlin\n42")
 
 
 class EveryPage(Against):
