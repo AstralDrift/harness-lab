@@ -13,6 +13,7 @@ one under a new name.
 """
 import argparse
 import json
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,6 +54,14 @@ def entry(name, hypothesis, rows, ref, planned, model, effort, price, confirm=()
     elif line["verdict"] == "accepted":
         line["verdict"] = "confirm"
     return line
+
+
+def lab_commit(root=ROOT):
+    """The commit of the scripts and task lists behind a verdict, "-dirty" when they differ from it. None outside git."""
+    if not (root / ".git").exists():
+        return None
+    git = lambda *args: subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout.strip()
+    return git("rev-parse", "--short=12", "HEAD") + ("-dirty" if git("status", "--porcelain", "--", "scripts", "tasks") else "")
 
 
 def settled(lines):
@@ -132,6 +141,7 @@ def main(argv=None):
             model, effort = exp["model"], exp["effort"]
         line = entry(name, o.hypothesis, rows, ref, planned, model, effort, o.price, read_list(ROOT / "tasks/confirm.txt"),
                      first_trial(read(o.file), o.confirms) if o.confirms else None)
+        line.update(lab=lab_commit(), versions={r["arm"]: r["version"] for r in rows if r.get("version")})
         if o.verdict:
             line.update(rule_verdict=line["verdict"], rule_reason=line["reason"], verdict=o.verdict, reason=o.reason)
         add(o.file, line)

@@ -173,7 +173,7 @@ While the agent works, its container reaches the metering proxy and nothing else
 
 ## Experiment ledger
 
-`scorecard/experiments.jsonl` holds one line per finished experiment and is only ever appended to. `add` applies the accept rule in the [skill](skills/agent-optimisation/SKILL.md) to the trials that `ab.py report` reads. A first success is recorded as `confirm`. Only a second trial of the same two builds and settings, on tasks the first did not use, can make the change `accepted`.
+`scorecard/experiments.jsonl` holds one line per finished experiment and is only ever appended to. `add` applies the accept rule in the [skill](skills/agent-optimisation/SKILL.md) to the trials that `ab.py report` reads. A first success is recorded as `confirm`. Only a second trial of the same two builds and settings, on tasks the first did not use, can make the change `accepted`. A line names the lab's commit (`lab`) and the version each awl binary reported. That version is not proof of the source: two different builds can report one commit, so keep a candidate's patch beside its binary.
 
 ```bash
 python3 scripts/ledger.py add exp.json --hypothesis "What the change should do, and why"

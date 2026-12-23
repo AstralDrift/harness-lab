@@ -1,9 +1,10 @@
 import contextlib
 import io
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from unittest import TestCase
+from unittest import TestCase, mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import ab
@@ -153,6 +154,25 @@ class Ledger(TestCase):
     def test_committed_ledger(self):
         got = {x["name"]: (x["verdict"], x["pairs"], x["candidate"]["sha256"][:8]) for x in ledger.read(ledger.FILE)}
         self.assertEqual((got["simple041"], got["preserve041"]), (("accepted", 24, "1cf5f429"), ("rejected", 6, "21268f36")))
+
+    def test_a_line_names_the_code_behind_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab, out = Path(tmp), Path(tmp) / "ledger.jsonl"
+            self.assertIsNone(ledger.lab_commit(lab))
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", "-C", tmp]
+            (lab / "scripts").mkdir()
+            (lab / "scripts/a.py").touch()
+            for args in (["init", "-q"], ["add", "scripts"], ["commit", "-qm", "x"]):
+                subprocess.run([*git, *args], check=True)
+            self.assertRegex(ledger.lab_commit(lab), r"^[0-9a-f]{12}$")
+            (lab / "scripts/a.py").write_text("changed")
+            self.assertRegex(ledger.lab_commit(lab), r"^[0-9a-f]{12}-dirty$")
+            got = [dict(r, version="0.4 (" + r["arm"] + ")") for r in rows(*[(t, 1, 1, 10, 6) for t in "abcdef"])]
+            exp = dict(name="x", tasks=list("abcdef"), arms=[dict(label="old")], model="m", effort="e")
+            with mock.patch.object(ab, "measured", return_value=(exp, got)), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ledger.main(["add", "x.json", "--hypothesis", "h", "--file", str(out)]), 0)
+            line = ledger.read(out)[0]
+            self.assertEqual((line["lab"], line["versions"]), (ledger.lab_commit(), {"old": "0.4 (old)", "new": "0.4 (new)"}))
 
     def test_override_needs_a_reason(self):
         for args in (["rejected"], ["accepted", "--reason", "it looks good"]):  # nobody can write "accepted" by hand
