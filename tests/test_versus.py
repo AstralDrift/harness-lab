@@ -141,8 +141,8 @@ class PiAdapter(TestCase):
 
     def adapter(self, command):
         class HarborPi:
-            def __init__(self, **kw):
-                self.sent = []
+            def __init__(self, context_window=None, max_tokens=None):
+                self.sent, self.options = [], types.SimpleNamespace(context_window=context_window, max_tokens=max_tokens)
 
             def _build_custom_models_json(self, access, model_id):
                 return access and {"providers": {"p": {"models": [{"id": model_id}]}}}
@@ -156,7 +156,7 @@ class PiAdapter(TestCase):
                 self.sent.append(command)
         names = ["harbor", "harbor.agents", "harbor.agents.installed", "harbor.agents.installed.pi"]
         mods = {n: types.ModuleType(n) for n in names}
-        mods[names[-1]].Pi = HarborPi
+        mods[names[-1]].Pi, mods[names[-1]].PiOptions = HarborPi, object
         with mock.patch.dict(sys.modules, mods):
             sys.modules.pop("pi_agent", None)
             import pi_agent
@@ -166,7 +166,7 @@ class PiAdapter(TestCase):
     def test_window_and_reply_limit(self):
         Pi = self.adapter("")
         model = lambda pi: pi._build_custom_models_json(True, "m")["providers"]["p"]["models"]
-        self.assertEqual(model(Pi(context_window="524288", max_tokens=9)), [{"id": "m", "contextWindow": 524288, "maxTokens": 9}])
+        self.assertEqual(model(Pi(context_window=524288, max_tokens=9)), [{"id": "m", "contextWindow": 524288, "maxTokens": 9}])
         self.assertEqual(model(Pi()), [{"id": "m"}])
         self.assertIsNone(Pi(max_tokens=9)._build_custom_models_json(None, "m"))
 

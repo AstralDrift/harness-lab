@@ -11,21 +11,26 @@ import tempfile
 from pathlib import Path
 
 from harbor.agents.installed.pi import Pi as HarborPi
+from harbor.agents.installed.pi import PiOptions
 
 TEXT = "/tmp/harbor-instruction"
 
 
+class Options(PiOptions):
+    context_window: int | None = None
+    max_tokens: int | None = None
+
+
 class Pi(HarborPi):
-    def __init__(self, *args, context_window=None, max_tokens=None, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.limits = {k: int(v) for k, v in (("contextWindow", context_window), ("maxTokens", max_tokens)) if v is not None}
-        self.quoted = None
+    options_model = Options
+    quoted = None
 
     def _build_custom_models_json(self, access, model_id):
         config = super()._build_custom_models_json(access, model_id)
+        limits = {"contextWindow": self.options.context_window, "maxTokens": self.options.max_tokens}
         for provider in (config or {"providers": {}})["providers"].values():
             for model in provider["models"]:
-                model.update(self.limits)
+                model.update({k: v for k, v in limits.items() if v is not None})
         return config
 
     async def run(self, instruction, environment, context):
