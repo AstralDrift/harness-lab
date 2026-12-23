@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -19,6 +20,8 @@ env = {k: v for k, v in os.environ.items() if k.startswith("AWL_") and k not in 
 # Stands in for Harbor. The trial's outcome comes from outcomes.json, keyed by job number.
 HARBOR = '''#!/usr/bin/env python3
 import json, os, pathlib, sys
+if "--version" in sys.argv:
+    sys.exit(print("0.24.0"))
 arg = dict(zip(sys.argv, sys.argv[1:]))
 job, task = arg["--job-name"], arg["-i"]
 with open("ran.jsonl", "a") as f:
@@ -41,6 +44,10 @@ class Lab(TestCase):
             (self.lab / d).mkdir(parents=True)
         for t in "xy":
             (self.lab / f"cache/terminal-bench-2-1/tasks/{t}/task.toml").touch()
+        self.data = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", "-C", str(self.lab / "cache/terminal-bench-2-1")]
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "tasks"]):
+            subprocess.run([*self.data, *args], check=True)
+        pin = subprocess.run([*self.data, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         (self.lab / "cache/gateway-net.yaml").touch()
         (self.lab / "awl/arena/harbor/awl_agent.py").write_text(ADAPTER)
         (self.lab / "bin/harbor").write_text(HARBOR)
@@ -53,7 +60,7 @@ class Lab(TestCase):
         self.exp["arms"][1]["env"] = {"AWL_THINK_MAX": "64"}
         env = dict(HLAB_PROXY="http://secret-address", HLAB_MODEL="m", HLAB_EFFORT="xhigh", AWL_REPO=str(self.lab / "awl"),
                    AWL_THINK_MAX="host", TESTS=str(Path(__file__).parent), PATH=f"{self.lab}/bin:{os.environ['PATH']}")
-        for p in (mock.patch.dict(os.environ, env), mock.patch.object(ab, "reach", return_value=None),
+        for p in (mock.patch.dict(os.environ, env), mock.patch.object(ab, "reach", return_value=None), mock.patch.object(ab, "DATASET", pin),
                   mock.patch.object(ab, "other_harbor", return_value=False)):
             p.start()
             self.addCleanup(p.stop)
@@ -95,6 +102,16 @@ class Check(Lab):
                      "job number taken: awl-verify-503-control.jsonl", "HLAB_MODEL is not set"):
             self.assertIn(text, err)
         self.assertNotIn("secret-address", err)
+
+    def test_harbor_and_the_dataset_are_the_pinned_ones(self):
+        task = self.lab / "cache/terminal-bench-2-1/tasks/x/task.toml"
+        task.write_text("changed")
+        self.assertIn("terminal-bench-2-1 has local changes", self.ab("check")[2])
+        subprocess.run([*self.data, "commit", "-qam", "changed"], check=True)
+        self.assertIn("terminal-bench-2-1 is not a checkout of", self.ab("check")[2])
+        (self.lab / "bin/harbor").write_text(HARBOR.replace("0.24.0", "0.25.0"))
+        self.assertIn("harbor is 0.25.0, not 0.24.0", self.ab("run")[2])
+        self.assertEqual(self.ran(), [])
 
     def test_env(self):
         binary = (self.lab / "old").read_bytes()

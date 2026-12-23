@@ -53,11 +53,12 @@ if target == "build":
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(AWL + "# " + repr(source) + "\\n")
 '''.replace("AWL +", repr(AWL) + " +")
-AB = '''"""The real ab.py, apart from the two checks that look at this machine."""
+AB = '''"""The real ab.py, apart from the three checks that look at this machine."""
 import os, sys
 import ab_real
 ab_real.other_harbor = lambda: os.path.exists(os.environ["CLIMB_TEST"] + "/busy")
 ab_real.reach = lambda model: None
+ab_real.unpinned = lambda lab: []
 sys.modules[__name__] = ab_real
 if __name__ == "__main__":
     sys.exit(ab_real.main())

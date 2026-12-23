@@ -9,6 +9,7 @@ from unittest import TestCase
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import ab
 import diffgate
 import ledger
 from score import read_list
@@ -100,6 +101,11 @@ class Repository(TestCase):
             text = p.read_text()
             if re.search(r"""add_argument\("[a-z]\w*",[^\n]*nargs="[?*]""", text):
                 self.assertNotIn(".parse_args(", text, p.name)
+
+    def test_the_pins_are_the_same_everywhere(self):
+        for name in ("PROTOCOL.md", "scripts/light.sh"):
+            for pin in (ab.HARBOR, ab.DATASET):
+                self.assertIn(pin, (ROOT / name).read_text(), name)
 
     def test_nothing_private(self):
         for name in git("ls-files", "-z").split("\0"):

@@ -34,6 +34,7 @@ COUNTS = ("calls", "tokens", "seconds", "prompt", "cached")
 IDENTITY = ("arm", "task", "sha256", "env", "model", "effort", "adapter_sha256")
 SCORED = ("scored", "timeout")
 MIN_PAIRS, MIN_TASKS = 6, 5  # the least evidence decide() accepts a change on
+HARBOR, DATASET = "0.24.0", "d49e28f1e4ddd13d289e85a5f312a66750951932"  # as in PROTOCOL.md and light.sh
 MAX_GAPS = 3  # consecutive infrastructure gaps before `run` stops instead of using up the schedule
 
 
@@ -123,6 +124,21 @@ def reach(model):
         return f"model endpoint not reachable ({type(e).__name__})"
 
 
+def unpinned(lab):
+    """How Harbor and the dataset differ from the pinned ones."""
+    out, data = [], lab / "cache/terminal-bench-2-1"
+    say = lambda *args: subprocess.run(args, capture_output=True, text=True).stdout.strip()
+    if not shutil.which("harbor"):
+        out.append("harbor is not on PATH")
+    elif (got := say("harbor", "--version")) != HARBOR:
+        out.append(f"harbor is {got or 'without a version'}, not {HARBOR}")
+    if not (data / ".git").exists() or (got := say("git", "-C", str(data), "rev-parse", "HEAD")) != DATASET:
+        out.append(f"cache/terminal-bench-2-1 is not a checkout of {DATASET[:12]}")
+    elif say("git", "-C", str(data), "status", "--porcelain"):
+        out.append("cache/terminal-bench-2-1 has local changes")
+    return out
+
+
 def check(exp, trials, state, lab, adapter):
     bad = []
     for k, want in (("HLAB_PROXY", None), ("HLAB_MODEL", exp["model"]), ("HLAB_EFFORT", exp["effort"])):
@@ -132,8 +148,7 @@ def check(exp, trials, state, lab, adapter):
             bad.append(f"{k} differs from the experiment's {want}")
     if os.environ.get("HLAB_PROXY") and (problem := reach(exp["model"])):
         bad.append(problem)
-    if not shutil.which("harbor"):
-        bad.append("harbor is not on PATH")
+    bad += unpinned(lab)
     if not (lab / "cache/gateway-net.yaml").is_file():
         bad.append("cache/gateway-net.yaml is missing (scripts/proxy-up.sh)")
     for arm in exp["arms"]:
