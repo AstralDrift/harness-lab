@@ -72,11 +72,11 @@ class PublicResults(TestCase):
         cell = board.read(rows)[QWEN]
         marks = board.field(board.standings(cell, [A]))
         self.assertEqual({h: [round(x, 1) for x in m.values()] for h, m in marks.items()},
-                         {"pi": [100.0, 62.5, 25.0], "goose": [33.3, 66.7, 100.0]})
+                         {"pi": [100.0, 77.5, 62.5, 25.0], "goose": [33.3, 53.3, 66.7, 100.0]})
         local = {"awl": dict(complete=True, score=1.0, cost=2.0, tasks=1, solves=1, trials=1),
                  "part": dict(complete=False, tasks=0)}
         text = board.detail_text("t", cell, [A], local)
-        self.assertIn("| LOCAL awl, other model | 100.0 | 2 | - | 100.0 (#1) | 75.0 (#1) | 50.0 (#2) |", text)
+        self.assertIn("| LOCAL awl, other model | 100.0 | 2 | - | 100.0 (#1) | 85.0 (#1) | 75.0 (#1) | 50.0 (#2) |", text)
         self.assertNotIn("LOCAL part", text)
         self.assertEqual(board.local_text(board.ladder({QWEN: cell}, [[A]]), local, ["a"]).splitlines()[1:],
                          ["- awl: 100.0% (1/1 trials, 2 units/trial). Clears no rung. Next: Qwen4-35B-A3B-FP8 high at 100.0.",
