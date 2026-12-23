@@ -303,7 +303,8 @@ class Steps(ClimbCase):
         self.ok("loop", "solo")
         self.assertEqual([(x["name"], x["verdict"]) for x in self.ledger()], [("climb-solo-001", "confirm"), ("climb-solo-001-second", "rejected")])
         self.assertEqual((self.last()["outcome"], self.state()["ref"], self.state()["rejected"], self.state()["first"]), ("rejected", self.state()["control"], 1, None))
-        self.assertEqual(len(self.state()["skip_jobs"]), 12)  # the candidate's trials of both experiments
+        skipped = self.state()["skip_jobs"]  # the candidate's trials of both experiments, not the reference's
+        self.assertEqual((len(skipped), {x.split("-", 3)[3] for x in skipped}), (12, {"c001"}))
 
     def test_second_tasks_stay_out_of_the_evidence(self):
         self.model.codes = [edit()]
@@ -325,6 +326,12 @@ class Steps(ClimbCase):
         self.ok("loop", "solo")
         self.assertIn("integrity: 6 passes mention the tests", self.last()["reason"])
         self.assertEqual((self.ledger()[0]["verdict"], self.ledger()[0]["rule_verdict"]), ("rejected", "confirm"))
+
+    def test_the_reference_may_touch_them(self):
+        self.outcomes(ref=["leaky", 9000])
+        self.model.codes = [edit()]
+        self.until("decide")
+        self.assertIn("a first success", self.ok("decide", "solo"))
 
     def test_ungraded_trials_repeat_once(self):
         self.outcomes(ref=["ungraded", 9000])
