@@ -442,6 +442,26 @@ class Resume(ClimbCase):
         self.ok("loop", "solo", "--wait", "0.2")
         self.assertEqual((len(self.ran()), self.last()["outcome"]), (24, "accepted"))
 
+    def test_another_climb_leaves_the_numbers_of_a_half_done_trial_alone(self):
+        self.model.codes = [edit(), edit(proposal=False)]
+        self.until("trial")
+        write(self.here / "hold", "")
+        p = self.start("trial", "solo")
+        self.wait_for(self.ran)
+        p.send_signal(signal.SIGKILL)
+        p.wait()
+        subprocess.run(["pkill", "-KILL", "-f", str(self.lab / "scripts/ab.py")], check=True)
+        subprocess.run(["pkill", "-KILL", "-f", str(self.here / "bin/harbor")], check=True)
+        (self.here / "hold").unlink()
+        self.ok("next", "hand")
+        self.ok("brief", "hand", "--file", "-", input=BRIEF)
+        self.ok("propose", "hand")
+        self.ok("gate", "hand")
+        self.ok("review", "hand", "--approve")
+        self.ok("trial", "hand")
+        self.ok("trial", "solo")
+        self.assertEqual(len({x.split()[0] for x in self.ran()}), 24)
+
 
 class DryRun(ClimbCase):
     def test_whole_step_changes_nothing(self):

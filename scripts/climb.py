@@ -805,6 +805,9 @@ def experiment(c, path, tasks, arms):
     """Write the experiment file. Its job range is chosen again as long as nothing of it has run."""
     if not (c.lab / "scorecard/filled" / f"ab-{path.stem}.json").exists():
         used = [int(m[1]) for d in ("jobs", "jobs/proxy") for p in (c.lab / d).glob("awl-verify-*") if (m := re.match(r"awl-verify-(\d+)-", p.name))]
+        for other in {*CLIMBS.glob("*/candidates/*/climb-*.json"), *CLIMBS.glob("*/confirm/climb-*.json")} - {path}:  # numbers another trial will still use
+            exp = json.loads(other.read_text())
+            used.append(exp["first_job"] + 2 * len(exp["tasks"]) - 1)
         first = max([c.conf["first_job"] - 1, *(n for n in used if n >= c.conf["first_job"])]) + 1
         write_json(path, dict(name=path.stem, model=c.conf["model"], effort=c.conf["effort"], first_job=first, tasks=tasks, arms=arms))
 
