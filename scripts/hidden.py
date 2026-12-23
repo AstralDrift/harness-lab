@@ -25,6 +25,7 @@ from pathlib import Path
 
 LEFT_OUT = "(left out: it holds, or may hold, something from the task's tests or solution)"
 BLIND = "(left out: {}, so nothing can be compared with the task's tests and solution)"
+NAME = "(name left out)"
 NO_TASK = "the task's own files are not in cache/"
 RUN = 12  # letters and digits in a row that a text may not share with a hidden file, unless they are a single word
 MOST = 1_000_000  # runs kept per folder. Of larger ones only every n-th is, and a longer piece is needed to be found
@@ -295,6 +296,10 @@ class Guard:
         if not (text or "").strip():
             return text or ""
         return self.blind if self.blind else LEFT_OUT if self.holds(text) or self.answered(text) else text
+
+    def name(self, text):
+        """The same for the name of a tool or a file, in a few words."""
+        return NAME if text and self.holds(text) else text
 
     def step(self, arguments, output):
         """The same for a tool call and what it gave. A call that names a hidden place hides both."""

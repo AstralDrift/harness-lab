@@ -316,6 +316,36 @@ class EveryPage(Against):
         self.assertIn("ls -la /app", text)
         self.assertIn("- pi x awl-verify-501-pi: 1\n", printed)
 
+    def test_the_names_of_tools_and_files_are_compared_too(self):
+        trial = next((self.lab / "jobs/awl-verify-501-pi").glob("*__*"))
+        for file in ("agent/copy/test_ledger_is_balanced.txt", "agent/test_outputs.py/part", "agent/notes.txt", "verifier/columns differ.png"):
+            (trial / file).parent.mkdir(parents=True, exist_ok=True)
+            (trial / file).write_text(file)
+        body = self.lab / "jobs/bodies/awl-verify-501-pi.jsonl"
+        lines = [json.loads(x) for x in body.read_text().splitlines()]
+        for i, c in enumerate(lines[:-1]):
+            c["reply"]["tool_calls"][0]["name"] = "bash" if i else "test_ledger_is_balanced"
+        body.write_text("".join(json.dumps(x) + "\n" for x in lines))
+        with contextlib.redirect_stdout(io.StringIO()):
+            records.main(["check", str(self.lab / "exp.json"), "--lab", str(self.lab)])
+        noted = (self.lab / "jobs/pages/t/records.json").read_text()
+        self.clean(noted, "records.json")
+        sums, at = json.loads(noted)["sha256"], str(trial.relative_to(self.lab))
+        self.assertIn(f"{at}/agent/notes.txt", sums)
+        self.assertIn(f"{at}/verifier/test-stdout.txt", sums)
+        for file in ("agent/copy/test_ledger_is_balanced.txt", "agent/test_outputs.py/part", "verifier/columns differ.png"):  # noted all the same
+            self.assertIn(records.ab.sha256(trial / file), sums.values())
+        self.made(records.main, "pages")
+        self.made(side.main)
+        for p in (self.lab / "jobs/pages").rglob("*.md"):
+            self.clean(p.read_text(), p.name)
+        self.assertIn(f"\n{hidden.NAME}, failed:\n", (self.lab / "jobs/pages/t/x-round1-awl-pi.md").read_text())
+
+    def test_nothing_to_compare_with_hides_the_names_as_well(self):
+        shutil.rmtree(self.lab / "cache/terminal-bench-2-1/tasks/x/tests")
+        self.made(records.main, "pages")
+        self.assertNotIn("bash", (self.lab / "jobs/pages/t/x-round1-awl-pi.md").read_text())
+
     def test_the_boards_pages_and_scores_hold_nothing_either(self):
         exp, rows = json.loads((self.lab / "exp.json").read_text()), self.state()
         self.assertEqual(exp["name"], "t")

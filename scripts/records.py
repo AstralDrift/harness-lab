@@ -6,7 +6,7 @@
 
 Both write to LAB/jobs/pages/NAME/, which git ignores, as it does all raw records. Everything is read from what the relay
 kept (scripts/record.py) and from the proxy's log, so it is the same for every harness. The grader's output is checked for and
-never quoted, and a text that holds something of the task's tests/ or solution/ is left out whole (scripts/hidden.py). A page is for learning how a harness works; no task's text, answer or test may go into awl or a prompt (PROTOCOL.md, rule 7).
+never quoted, and a text, or the name of a tool or a file, that holds something of the task's tests/ or solution/ is left out whole (scripts/hidden.py). A page is for learning how a harness works; no task's text, answer or test may go into awl or a prompt (PROTOCOL.md, rule 7).
 """
 import argparse
 import json
@@ -21,6 +21,7 @@ import record
 SESSION = {"awl": "agent/state/awl/sessions/*.jsonl", "pi": "agent/pi/sessions/*.jsonl", "pi-board": "agent/pi/sessions/*.jsonl", "oppi": "agent/pi/sessions/*.jsonl",
            "goose": "agent/goose/xdg-data/goose/sessions/sessions.db"}
 FILES = ("result.json", "config.json", "lock.json", "trial.log", "agent/trajectory.json", "verifier/reward.txt", "verifier/test-stdout.txt")
+KNOWN = {part for f in (*FILES, "verifier/ctrf.json", "verifier/reward.json", "agent/awl.log", "agent/pi.txt") for part in f.split("/")}  # names that say nothing of a task
 FAILED = re.compile(r"\[exit [1-9]\d*\]|exited with code [1-9]\d*|timed out after|Command timed out|\[timed? ?out|stop it with: kill", re.I)
 CHANGE = re.compile(r"write|edit|patch|create", re.I)
 DEARER = 2  # times the cost, for a page on a task both solved
@@ -46,6 +47,14 @@ def guard(row, lab):
 
 def logs(row, lab):
     return lab / "jobs/bodies" / f"{row['job']}.jsonl", lab / "jobs/proxy" / f"{row['job']}.jsonl"
+
+
+def noted(file, lab, shown):
+    """The file's path for records.json. Below the trial's folder the agent and the grader choose the names, so those go through the
+    trial's guard(). The grader's own are left out but for the known ones."""
+    parts = file.relative_to(lab).parts
+    top = 0 if parts[:2] in (("jobs", "bodies"), ("jobs", "proxy")) else 4 if parts[1] == "attempts" else 3
+    return "/".join(parts if not top else [*parts[:top], *(p if p in KNOWN else hidden.NAME if "verifier" in parts[top:top + i] else shown.name(p) for i, p in enumerate(parts[top:]))])
 
 
 def missing(row, lab):
@@ -103,8 +112,9 @@ def trace(row, lab):
              for c, p in zip(kept, counted) if start <= p["t0"] <= end]
     answers = {m.get("tool_call_id"): text_of(m.get("content")) for c in calls for m in c.get("new", []) if m.get("role") == "tool"}
     finish = start + (row.get("agent_s") or 0)
+    shown = guard(row, lab)
     for before, c, after in zip([{}, *calls], calls, [*calls[1:], None]):
-        c["tools"] = [dict(t, said=answers.get(t["id"], "")) for t in c["reply"].get("tool_calls") or []]
+        c["tools"] = [dict(t, name=shown.name(t["name"]) or "?", said=answers.get(t["id"], "")) for t in c["reply"].get("tool_calls") or []]
         c["failed"] = [t for t in c["tools"] if FAILED.search(t["said"][-400:])]
         c["gap"] = max(0, (after["t0"] if after else max(finish, c["t0"] + c["end_s"])) - c["t0"] - c["end_s"])
         c["rewritten"] = c is not calls[0] and "same" in c and c["same"] < len(before.get("messages", [])) - 2
@@ -266,15 +276,18 @@ def main(argv=None):
         out.mkdir(parents=True, exist_ok=True)
         if o.command == "check":
             lacks = {r["job"]: got for r in rows if (got := missing(r, lab))}
-            ran = [*rows, *(x for r in rows for x in ab.attempts(r))]  # the attempts that were run once more are records too
-            files = [f for r in ran for d in (lab / "jobs" / r["job"], lab / "jobs/attempts" / r["job"]) for f in d.rglob("*") if f.is_file() and not f.is_symlink()]
-            files += [f for r in ran for f in logs(r, lab) if f.is_file()]
-            sums = {}
-            for f in sorted(files):
+            ran = [(x, r) for r in rows for x in (r, *ab.attempts(r))]  # the attempts that were run once more are records too
+            files = {f: r for x, r in ran for d in (lab / "jobs" / x["job"], lab / "jobs/attempts" / x["job"]) for f in d.rglob("*") if f.is_file() and not f.is_symlink()}
+            files.update({f: r for x, r in ran for f in logs(x, lab) if f.is_file()})
+            sums, same = {}, {}
+            for f, r in sorted(files.items(), key=lambda x: x[0]):
+                name = noted(f, lab, guard(r, lab))
+                same[name] = same.get(name, 0) + 1
+                name += f" {same[name]}" if same[name] > 1 else ""  # several names left out in one folder
                 try:
-                    sums[str(f.relative_to(lab))] = ab.sha256(f)
+                    sums[name] = ab.sha256(f)
                 except PermissionError:
-                    sums[str(f.relative_to(lab))] = None
+                    sums[name] = None
             (out / "records.json").write_text(json.dumps(dict(missing=lacks, sha256=sums), indent=1) + "\n")
             for job, got in lacks.items():
                 print(f"{job}: {'; '.join(got)}")
