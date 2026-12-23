@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
-from multiprocessing import Pool
+from multiprocessing import get_context
 from pathlib import Path
 
 HERE = str(Path(__file__).resolve().parent)
@@ -45,7 +45,8 @@ def main():
         p.error("no such test")
     ran = skipped = failed = 0
     with tempfile.TemporaryDirectory() as tmp:  # a worker process never runs its exit handlers, so this removes what it leaves
-        with Pool(o.j, settle, (tmp,)) as pool:
+        # Forked, since Python 3.14's default leaves a socket file per run, and awl's sandbox has to mask every socket it finds.
+        with get_context("fork").Pool(o.j, settle, (tmp,)) as pool:
             for name, n, skips, good, text, seconds in pool.imap_unordered(one, todo):
                 ran, skipped, failed = ran + n, skipped + skips, failed + (not good)
                 if not good:

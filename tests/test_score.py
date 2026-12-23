@@ -221,6 +221,117 @@ class Score(unittest.TestCase):
         row = json.loads(self.cli(job, "--tasks", self.root / "tasks.txt", "--json"))["jobs"][0]
         self.assertEqual((row["mean"], row["tasks_scored"], row["gaps"]), (0, 1, ["b"]))
 
+    def log(self, job, *rows):
+        (self.root / (job.name + ".jsonl")).write_text("\n\n".join(json.dumps({"status": 200, "t0": score._ts(f"2026-12-19T{t}Z"), **row}) for t, row in rows))
+
+    def test_a_reply_counts_from_the_agents_first_second_to_its_last(self):
+        job = self.root / "wide10-glimmer-pi"
+        trial(job, "a", "a", reward=1)
+        self.edit(job, "a", agent_execution={"started_at": "2026-12-19T10:01:00Z", "finished_at": "2026-12-19T10:08:00Z"})
+        for at, found, late in (("10:00:59", {}, {}), ("10:01:00", {"a": 1}, {}), ("10:08:00", {"a": 1}, {}), ("10:08:01", {}, {"a": 1}), ("10:10:00", {}, {"a": 1})):
+            self.log(job, (at, {}))
+            s = score.load_job(job, proxy_dir=self.root)
+            self.assertEqual((s.task_scores(), s.late), (found, late), at)
+            self.assertEqual(s.exceptions, {} if found else {"ProxyUnavailable": 1}, at)
+        self.log(job, ("10:02:00", {}))
+        with open(self.root / (job.name + ".jsonl"), "a") as f:
+            f.write('\n{"status":200}\n')  # an older proxy wrote no times: counted, but in no window
+        s = score.load_job(job, proxy_dir=self.root)
+        self.assertEqual((s.task_scores(), s.late, len(s.proxy_rows), s.discarded_rows), ({"a": 1}, {}, 2, []))
+
+    def test_calls_at_the_edge_of_a_trial_are_its_own(self):
+        job = self.root / "wide10-pi"
+        for name, hour in (("a", 10), ("b", 12)):
+            trial(job, name, name, reward=1)
+            self.edit(job, name, started_at=f"2026-12-19T{hour}:00:00Z", finished_at=f"2026-12-19T{hour}:10:00Z")
+        self.log(job, *((t, {"completion_tokens": n}) for t, n in (("10:00:00", 1), ("10:10:00", 2), ("10:10:01", 4), ("11:59:59", None), ("12:00:00", 16), ("12:10:00", 32))))
+        s = score.load_job(job, proxy_dir=self.root)
+        self.assertEqual(([r["completion_tokens"] for r in s.discarded_rows], s.tokens()["completion"], s.late), ([4, None], 51, {}))
+        self.assertEqual(s.wall_s(), 2 * 3600 + 600)
+        row = json.loads(self.cli(job, "--json"))["jobs"][0]
+        self.assertEqual(row["wall_s"], 7800)
+
+    def test_the_reasons_for_gaps_are_counted(self):
+        job = self.root / "wide10-pi"
+        for name in "ab":
+            trial(job, name, name, reward=0)
+            (job / name / "verifier").mkdir()
+            (job / name / "verifier/test-stdout.txt").write_text("curl: (28) SSL connection timeout\n")
+        trial(job, "c", "c", exc="RuntimeError")
+        trial(job, "d", "d")
+        s = score.load_job(job)
+        self.assertEqual(s.exceptions, {"VerifierSetupFailed": 2, "RuntimeError": 1})
+        self.assertEqual((s.unscored["c"], s.unscored["d"]), (["RuntimeError"], ["no verdict"]))
+        self.log(job, ("10:00:00", {"cut": True}))
+        s = score.load_job(job, proxy_dir=self.root)
+        self.assertEqual(s.exceptions, {"ProxyUnavailable": 2, "RuntimeError": 1})
+        self.assertEqual((s.unscored["c"], s.unscored["d"]), (["RuntimeError"], ["no verdict"]))
+
+    def test_partial_solves_and_builds(self):
+        job = self.root / "wide10-pi"
+        for name, reward, version in (("a__1", 0.99, "1"), ("a__2", 1, "2"), ("b__1", 1, "2")):
+            trial(job, name, name[0], reward=reward, version=version, tokens=(10, 1))
+        s = score.load_job(job)
+        self.assertEqual((s.task_scores(), s.versions, s.tokens()["prompt"]), ({"a": 0.5, "b": 1}, {"1": 1, "2": 2}, 30))
+        self.assertEqual(s.reliability(), {"tasks": 0, "mean": None, "all": None, "any": None, "version": "2"})
+        self.assertEqual((s.mean(["b", "elsewhere"]), s.mean(["elsewhere"])), (1, None))
+
+    def test_the_verdict_against_a_reference(self):
+        """Every resample of equal differences is that difference, so the interval is a point."""
+        same = lambda x: dict.fromkeys("abcd", x)
+        for a, b, verdict in ((1, 0, "ahead"), (0, 1, "behind"), (1, 1, "tie")):
+            got = score.paired_bootstrap(same(a), same(b))
+            self.assertEqual((got["tasks"], got["diff"], got["lo"], got["hi"], got["verdict"]), (4, a - b, a - b, a - b, verdict))
+        # One win in three tasks: 8 resamples of 27 hold none of it, 1 of 27 holds only it.
+        got = score.paired_bootstrap({"a": 1, "b": 0, "c": 0}, dict.fromkeys("abc", 0))
+        self.assertEqual((got["lo"], got["hi"], got["verdict"]), (0, 1, "tie"))
+        # Ten tasks, five won: the 2.5% points of a binomial with n = 10 and p = 0.5.
+        got = score.paired_bootstrap({t: t < "f" for t in "abcdefghij"}, dict.fromkeys("abcdefghij", 0))
+        self.assertEqual((got["lo"], got["hi"], got["verdict"]), (0.2, 0.8, "ahead"))
+
+    def test_the_reference_need_not_come_first(self):
+        jobs = [self.root / f"wide10-{x}" for x in ("awl", "goose", "pi")]
+        for job, reward in zip(jobs, (1, 1, 0)):
+            trial(job, "a", "a", reward=reward)
+        rows = json.loads(self.cli(*jobs, "--ref", jobs[2], "--json"))["jobs"]
+        self.assertEqual([r.get("vs_ref", {}).get("diff") for r in rows], [1, 1, None])
+
+    def test_replies_without_token_counts_add_nothing(self):
+        job = self.root / "wide10-pi"
+        trial(job, "a", "a", reward=1)
+        self.edit(job, "a", agent_result={"n_input_tokens": 9, "n_output_tokens": None, "n_cache_tokens": 5})
+        self.assertEqual(score.load_job(job).tokens(), {"prompt": 9, "completion": 0, "cached": 5, "source": "harbor"})
+        self.log(job, ("10:00:00", {"prompt_tokens": None, "completion_tokens": None}), ("10:01:00", {}))
+        self.assertEqual(score.load_job(job, proxy_dir=self.root).tokens(), {"prompt": 0, "completion": 0, "cached": 0, "source": "proxy"})
+
+    def test_the_printed_table(self):
+        jobs = [self.root / "wide10-pi", self.root / "wide10-awl"]
+        for job, rewards in zip(jobs, ((1, 0, 0, 0), (1, 1, 1, 1))):
+            for t, reward in zip("abcd", rewards):
+                trial(job, t, t, reward=reward, tokens=(10, 1))
+        trial(jobs[1], "e", "e", exc="RuntimeError")
+        out = self.cli(*jobs, "--ref", jobs[0])
+        head, line, pi, awl = (x.split("|")[1:-1] for x in out.splitlines() if x.startswith("|"))
+        self.assertEqual({len(x) for x in (head, line, pi, awl)}, {17})
+        self.assertEqual([x.strip() for x in pi], ["wide10-pi", "pi", "4", "0", "25.0", "25.0", "-", "0", "-", "-", "40", "4", "harbor", "0", "None", "600", "-"])
+        self.assertEqual([x.strip() for x in awl][:7], ["wide10-awl", "pi", "4", "1", "100.0", "100.0", "-"])
+        self.assertRegex(awl[-1], r"^ \+75\.0 \[\+25\.0, \+100\.0\] ahead $")
+        self.assertIn("wide10-awl: exceptions {'RuntimeError': 1}; gaps ['e']", out)
+        for text in ("wide10-pi: exceptions", "discarded attempts", "calls after the agent", "CPU policy"):
+            self.assertNotIn(text, out)
+        (self.root / "tasks.txt").write_text("a\nb\n")
+        self.assertIn("| True |", self.cli(jobs[0], "--tasks", self.root / "tasks.txt"))
+
+    def test_mixed_cpu_policies_within_both_jobs_get_no_verdict(self):
+        jobs = [self.root / "wide10-pi", self.root / "wide10-awl"]
+        for policies, verdict in ((("auto", "ignore"), "not comparable (CPU policy)"), (("auto", "auto"), "tie")):
+            for job in jobs:
+                for t, policy in zip("ab", policies):
+                    if not (job / t).exists():
+                        trial(job, t, t, reward=1)
+                    self.edit(job, t, config={"environment": {"cpu_enforcement_policy": policy}})
+            self.assertEqual(json.loads(self.cli(*jobs, "--ref", jobs[0], "--json"))["jobs"][1]["vs_ref"]["verdict"], verdict)
+
 
 if __name__ == "__main__":
     unittest.main()
