@@ -208,6 +208,11 @@ scripts/local-llm.sh causes NAME LIST AWL_RUN
 scripts/local-llm.sh full NAME BINARY COMMIT
 scripts/local-llm.sh full NAME --harness pi
 scripts/local-llm.sh full NAME BINARY COMMIT --harness awl pi
+# DeepSWE: 8 tasks to check the setup, never a score, then all 113
+scripts/board_setup.py prepare
+scripts/board_setup.py images all
+scripts/local-llm.sh sample NAME BINARY COMMIT
+scripts/local-llm.sh deepswe NAME BINARY COMMIT
 ```
 
 `WRITE_ONLY=1` in front writes the experiment, prints its rules and stops, so that they can be read before the first trial. `touch jobs/stop-NAME` ends a run after the current task. BINARY is a clean build of COMMIT, and `AWL_REPO` (default `~/Dev/awl`) the checkout that holds COMMIT and awl's Harbor adapter. The job numbers are the next free ones, or start at `--first-job N`.
@@ -235,6 +240,8 @@ scripts/local-llm.sh full NAME BINARY COMMIT --harness awl pi
 **The model server.** Pi's published 73.9% came from another server than ours, so a gap to it need not come from the harness. What ours runs is read from the engine's own arguments when a run starts: the model file, the speculative draft model, the key-value cache types, the context and the sampling. It is in the experiment's rules and at the end of `scores.md`, and `python3 scripts/server.py show jobs/pages/NAME/server.txt` prints it. It is not repeated here, because it can change between runs. `scripts/local-llm.sh` starts only with UD-Q4_K_XL, temperature 1.0, top_p 0.95 and top_k 64, and does not go on with an experiment on a server with other settings.
 
 The board publishes its runner ([harbor-hf-jobs](https://github.com/NielsRogge/harbor-hf-jobs), read at d6dac67). For this row it starts llama.cpp b13119 with the UD-Q4_K_XL file of unsloth/Muse-Glimmer-1.5-30B-GGUF, 262,144 tokens for each of four slots, temperature 1.0 and top_p 0.95. It names no top_k, no draft model and no key-value cache type. What its server really ran with for these three is not known to us. A draft model changes the speed, and with it what fits into a time limit. A smaller cache type or another top_k can change the replies.
+
+**DeepSWE's version.** The board runs v1.0 with repairs of its own, all 113 tasks, and so does this lab. A score on v1.1 or on the 108 tasks that other boards count is on another task set and is not the same measure.
 
 **Git history.** On a DeepSWE task, commits later than the task's base commit are removed from `/app/.git` before the agent starts, for every harness, as the board's runner does. On a Terminal-Bench task the repository stays as the task ships it, because the board's runner removes nothing there.
 

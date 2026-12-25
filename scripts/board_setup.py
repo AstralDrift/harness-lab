@@ -3,7 +3,7 @@
 and its runner (github.com/NielsRogge/harbor-hf-jobs) describe it on 2026-12-23. No model requests.
 
   scripts/board_setup.py prepare              cache/deep-swe-v1: DeepSWE v1.0 with the board's fixes, checked against a pinned commit
-  scripts/board_setup.py images [TASK ...]    pull the tasks' images (default: tasks/deepswe-sample.txt)
+  scripts/board_setup.py images [all|TASK ...]  pull the tasks' images (default: tasks/deepswe-sample.txt)
 
 An experiment file with "setup": "local-llm" runs under it (scripts/versus.py --setup local-llm). What is the same and what
 is not is in README.md, "Against the public local model board".
@@ -29,7 +29,7 @@ PUBLIC = dict(name="Pi 1.10.0 on Glimmer 1.5 UD-Q4_K_XL, public", deepswe=(73, 1
 
 SWE_URL = "https://github.com/datacurve-ai/deep-swe"
 SWE_TAG = "c33fa70"  # v1.0.0: every file equals datacurve/deep-swe at 6d6f134 on Hugging Face, by blob hash
-SWE = ROOT / "cache/deep-swe-v1"
+SWE = Path(os.environ.get("HLAB_SWE") or ROOT / "cache/deep-swe-v1")
 SWE_PIN = "9dab38da37ab6e0208b70b19b50214b4b911510d"  # what prepare() makes of it, the same on every machine
 NETWORK = (("[verifier]\n", '[verifier]\nnetwork_mode = "public"\n'), ("[agent]\n", '[agent]\nnetwork_mode = "no-network"\n'),
            ("allow_internet = false\n", 'network_mode = "public"\n'))
@@ -166,7 +166,7 @@ def main(argv):
         print(f"{SWE} at {got}")
         return got != SWE_PIN
     if argv[:1] == ["images"]:
-        for task in argv[1:] or tasks(ROOT, "sample"):
+        for task in tasks(ROOT, "swe") if argv[1:] == ["all"] else argv[1:] or tasks(ROOT, "sample"):
             image = tomllib.loads((SWE / "tasks" / task / "task.toml").read_text())["environment"]["docker_image"]
             subprocess.run(["docker", "pull", "-q", image], check=True)
         return 0

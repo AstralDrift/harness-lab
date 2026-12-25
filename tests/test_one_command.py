@@ -1,4 +1,4 @@
-"""scripts/local-llm.sh from the command to the pages, in its three modes. Harbor, Docker and awl are made up; the rest is real."""
+"""scripts/local-llm.sh from the command to the pages, in its modes. Harbor, Docker and awl are made up; the rest is real."""
 import json
 import os
 import re
@@ -152,8 +152,20 @@ class OneCommand(Lab):
         (self.lab / "jobs/stop-both").touch()
         self.assertIn("stopped between two tasks", self.one("full", "both", *self.build, "--harness", "awl", "pi", code=1))
 
+    def test_deepswe(self):
+        swe = self.lab / "swe"
+        self.assertIn("found 88 Terminal-Bench and 0 DeepSWE tasks", self.one("deepswe", "none", *self.build, HLAB_SWE=str(swe), WRITE_ONLY="1", code=2))
+        for t in [f"s{i}" for i in range(105)] + board_setup.read(board_setup.LISTS["sample"]):
+            (swe / "tasks" / t).mkdir(parents=True)
+            (swe / "tasks" / t / "task.toml").write_text("")
+        for name, mode, count, purpose in (("few", "sample", 8, "shakedown"), ("all", "deepswe", 113, None)):
+            self.assertIn("- Setup: the public local model board's", self.one(mode, name, *self.build, HLAB_SWE=str(swe), WRITE_ONLY="1"))
+            exp = self.written(name)
+            self.assertEqual((len(set(exp["tasks"])), exp.get("purpose"), [a["label"] for a in exp["arms"]]), (count, purpose, ["awl"]))
+        self.assertEqual(self.ran(), [])
+
     def test_what_is_refused(self):
-        for args in ([], ["shakedown", "a"], ["causes", "a", "list"], ["else", "a"]):
+        for args in ([], ["shakedown", "a"], ["causes", "a", "list"], ["sample", "a"], ["else", "a"]):
             self.assertIn("scripts/local-llm.sh shakedown NAME BINARY COMMIT", self.one(*args, code=2))
         engine = (self.lab / "bin/docker").read_text()
         (self.lab / "bin/docker").write_text(re.sub("--top-k 64", "--top-k 40", engine))
