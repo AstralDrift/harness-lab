@@ -2,9 +2,11 @@
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -25,6 +27,7 @@ ab.shutil.disk_usage = lambda path: types.SimpleNamespace(free=1e11)
 sys.exit(ab.main())
 '''
 DOCKER = '''#!/bin/sh
+echo "$*" >>"${0%/*}/../docker.log"
 case "$*" in
   "ps --format {{.Names}}") echo local-engine;;
   *"join .Args"*) echo "--temp 1.0 --top-p 0.95 --top-k 64 -ctk q8_0 --api-key sk-very-secret -m /models/UD-Q4_K_XL.gguf";;
@@ -74,8 +77,9 @@ class OneCommand(Lab):
             subprocess.run([*git, *args], check=True)
         commit = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         (self.lab / "build").write_text(f"#!/bin/sh\necho 'awl 9.9 ({commit[:7]})'\n")
-        for name, text in (("bin/harbor", HARBOR), ("bin/docker", DOCKER)):
+        for name, text in (("bin/harbor", HARBOR), ("bin/docker", DOCKER), ("bin/pgrep", '#!/bin/sh\ntest -e "$LAB/harbor-alive"\n')):  # not the runs of other tests
             (self.lab / name).write_text(text)
+            (self.lab / name).chmod(0o755)
         (self.lab / "build").chmod(0o755)
         (self.lab / "ab.py").write_text(AB.format(scripts=str(ROOT / "scripts")))
         relay = record.server("http://127.0.0.1:9", self.lab, 0, "127.0.0.1")
@@ -163,6 +167,41 @@ class OneCommand(Lab):
             exp = self.written(name)
             self.assertEqual((len(set(exp["tasks"])), exp.get("purpose"), [a["label"] for a in exp["arms"]]), (count, purpose, ["awl"]))
         self.assertEqual(self.ran(), [])
+
+    def removed(self):
+        """The containers that were taken down, and the log starts anew."""
+        log = self.lab / "docker.log"
+        lines = log.read_text().splitlines()
+        log.unlink()
+        return [x.removeprefix("rm -f ") for x in lines[max((i for i, x in enumerate(lines) if not x.startswith("rm ")), default=-1) + 1:]]
+
+    def test_the_proxy_and_the_relay_go_however_it_ends(self):
+        relay = "hlab-proxy-public-record"
+        self.one("shakedown", "a", *self.build, HLAB_ENV="", HOME=str(self.lab), code=2)  # no key file, so no proxy
+        self.assertEqual(self.removed(), [relay, "hlab-proxy-public"])
+        (self.lab / "jobs/stop-a").touch()
+        self.assertIn("stopped between two tasks", self.one("shakedown", "a", *self.build, code=1))
+        self.assertLess((self.lab / "docker.log").stat().st_mtime_ns, (self.lab / "jobs/pages/a/scores.md").stat().st_mtime_ns)  # before the pages
+        self.assertEqual(self.removed(), [relay])  # the proxy was given, so it is not this script's
+        (self.lab / "jobs/stop-a").unlink()
+        harbor = self.lab / "bin/harbor"
+        harbor.write_text(harbor.read_text().replace("import json, os, pathlib, sys\n", "import json, os, pathlib, sys, time\n").replace("calls = [", "time.sleep(60)\ncalls = [", 1))
+        p = subprocess.Popen([str(ROOT / "scripts/local-llm.sh"), "shakedown", "a", *self.build], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        end = time.monotonic() + 30
+        while not self.ran() and time.monotonic() < end:
+            time.sleep(0.05)
+        os.killpg(p.pid, signal.SIGTERM)  # as systemd stops a unit
+        p.wait(30)
+        self.assertEqual((len(self.ran()), self.removed()), (1, [relay]))
+
+    def test_a_refused_start_takes_nothing_from_a_run_of_another_checkout(self):
+        docker = self.lab / "bin/docker"
+        docker.write_text(docker.read_text().replace("echo local-engine;;", "echo local-engine; echo hlab-proxy-public-record;;"))
+        (self.lab / "harbor-alive").touch()
+        text = self.one("shakedown", "a", *self.build, code=2)
+        self.assertIn("record-up: a Harbor job is running, and the relay may be serving it", text)
+        self.assertIn("the proxy and the relay were left running", text)
+        self.assertEqual(self.removed(), [])
 
     def test_what_is_refused(self):
         for args in ([], ["shakedown", "a"], ["causes", "a", "list"], ["sample", "a"], ["else", "a"]):

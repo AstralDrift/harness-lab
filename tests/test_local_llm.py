@@ -20,7 +20,7 @@ import records
 import side
 import test_versus
 import versus
-from test_ab import Lab
+from test_ab import ADAPTER, Lab, on_wait
 
 REACH, ANSWERS = getattr(ab, "reach"), getattr(ab, "answers", None)  # the real ones: the lab's setUp puts stand-ins there
 TOML = '[environment]\ncpus = {}\nmemory_mb = {}\n'
@@ -70,6 +70,14 @@ class Setup(Prepared):
         self.assertEqual(self.ab("run")[0], 0)
         self.assertEqual(len(self.ran()), 6)
 
+    def test_a_timeout_that_was_not_graded_is_run_once_more_and_one_that_was_is_not(self):
+        (self.lab / "outcomes.json").write_text(json.dumps({"500-awl": "timeout-noverdict", "501-pi": "timeout"}))
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl", "500-awl-again", "501-pi", "502-pi", "503-awl"])
+        awl, pi = self.state()[:2]
+        self.assertEqual((awl["status"], awl["passed"], awl["first"]["reason"]), ("scored", 1, "no verifier result (AgentTimeoutError)"))
+        self.assertEqual((pi["status"], pi["passed"]), ("timeout", 0))
+
     def test_the_stop_file_ends_it_between_two_tasks(self):
         stop = self.lab / f"jobs/stop-{self.exp['name']}"
         stop.touch()
@@ -78,6 +86,16 @@ class Setup(Prepared):
         stop.unlink()
         self.assertEqual(self.ab("run")[0], 0)
         self.assertEqual(len(self.ran()), 4)
+
+    def test_the_stop_file_is_looked_at_before_a_second_try(self):
+        (self.lab / "outcomes.json").write_text(json.dumps({"500-awl": "noverdict"}))
+        stop, harbor = self.lab / f"jobs/stop-{self.exp['name']}", self.lab / "bin/harbor"
+        harbor.write_text(harbor.read_text() + f'if job.endswith("500-awl"):\n    pathlib.Path({str(stop)!r}).touch()\n')
+        self.assertIn("stopped before awl-verify-500-awl-again because of", self.ab("run")[2])
+        self.assertEqual([r[0] for r in self.ran()], ["awl-verify-500-awl"])
+        stop.unlink()
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl", "500-awl-again", "501-pi", "502-pi", "503-awl"])
 
     def test_one_harness_is_enough_here_and_nowhere_else(self):
         for arms in (self.exp["arms"][:1], self.exp["arms"][1:]):
@@ -255,8 +273,7 @@ class DeadEngine(Prepared):
         threading.Thread(target=s.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(s.server_close)
         self.addCleanup(s.shutdown)
-        for p in (mock.patch.object(ab, "reach", REACH), mock.patch.object(ab, "answers", ANSWERS, create=True), mock.patch.object(ab, "ENGINE_WAIT", 0.3, create=True),
-                  mock.patch.object(ab, "ENGINE_ASK", 0.05, create=True), mock.patch.dict(os.environ, HLAB_PROXY=f"http://127.0.0.1:{s.server_port}", no_proxy="127.0.0.1")):
+        for p in (mock.patch.object(ab, "reach", REACH), mock.patch.object(ab, "answers", ANSWERS, create=True), mock.patch.dict(os.environ, HLAB_PROXY=f"http://127.0.0.1:{s.server_port}", no_proxy="127.0.0.1")):
             p.start()
             self.addCleanup(p.stop)
         # The engine dies in the first attempt at x, and whatever runs without it fails.
@@ -269,21 +286,45 @@ fake_trials.trial(pathlib.Path("jobs"), job, task, "pass" if up else "fail", cal
 """))
 
     def test_the_second_try_waits_for_the_engine_and_is_not_wasted(self):
-        code, out, err = self.ab("run")
+        stop = self.lab / f"jobs/stop-{self.exp['name']}"
+        with on_wait(stop.touch):
+            code, out, err = self.ab("run")
         self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl"])  # and no JOB-again against a dead engine
         self.assertEqual(code, 1)
-        self.assertIn("awl-verify-500-awl-again was not started and has lost no try; run again to go on", err)
-        self.assertIn("waiting for the model server before awl-verify-500-awl-again", out)
+        self.assertIn("stopped while it waited before awl-verify-500-awl-again", err)
+        self.assertIn("waiting before awl-verify-500-awl-again: the model server does not answer (status 502). ", out)
         self.assertNotIn("127.0.0.1", out + err)
         self.assertIn("To be run again when the run goes on: awl-verify-500-awl x", self.ab("report")[1])
-        self.assertEqual(self.ab("run")[0], 1)  # still away: nothing is lost by asking again
-        self.assertEqual(len(self.ran()), 1)
-        (self.lab / "engine").touch()
-        self.assertEqual(self.ab("run")[0], 0)
+        stop.unlink()
+        naps = []
+
+        def nap():  # the engine is back after twenty minutes
+            naps.append(10)
+            if len(naps) == 120:
+                (self.lab / "engine").touch()
+        with on_wait(nap):
+            self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual(len(naps), 120)
         self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl", "500-awl-again", "501-pi", "502-pi", "503-awl"])
         self.assertEqual([r["passed"] for r in self.state()], [1, 1, 1, 1])
         path, asked = json.loads((self.lab / "asked").read_text().splitlines()[0])
         self.assertEqual((path, asked["max_tokens"], set(asked)), ("/run/ab-check/v1/chat/completions", 1, {"model", "messages", "max_tokens"}))
+
+    def test_while_the_engine_is_away_another_harbor_run_and_the_disk_are_seen(self):
+        for there, free, want in ((3, 100, (0, 3, 4)), (1, 5, (1, 1, 0))):  # naps until the other run has ended, GB free after the wait, (code, naps, more tasks run)
+            with self.subTest(free=free):
+                self.doCleanups()
+                self.setUp()
+                naps = []
+
+                def nap():  # the engine comes back at once
+                    naps.append(1)
+                    (self.lab / "engine").touch()
+                    (self.lab / "free").write_text(str(free))
+                with on_wait(nap), mock.patch.object(ab, "other_harbor", lambda: 0 < len(naps) < there):
+                    code, _, err = self.ab("run")
+                self.assertEqual((code, len(naps), len(self.ran()) - 1), want)
+                self.assertEqual("only 5 GB free on the disk" in err, free == 5)
 
     def test_a_check_sends_no_completion(self):
         self.assertEqual(self.ab("check")[0], 0)
@@ -377,11 +418,11 @@ class FullDiskOfAwls(Lab):
 class Stopped(Prepared):
     """The runner is killed while a trial runs."""
 
-    def killed(self, job, name=None):
-        """As the runner's own kill leaves it: the attempt is written down and has begun, and there is no result."""
+    def killed(self, job, leaves='pathlib.Path("jobs", job).mkdir()'):
+        """As the runner's own kill leaves it: the attempt is written down and has begun, and there is no result, or what `leaves` writes."""
         (self.lab / "bin/harbor").write_text(self.harbor.replace("fake_trials.trial(", f"""
 if job == {job!r}:
-    pathlib.Path("jobs", job).mkdir()
+    {leaves}
     os._exit(9)
 fake_trials.trial(""", 1))
         launch = ab.launch
@@ -430,6 +471,19 @@ fake_trials.trial(""", 1))
         self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl", "501-pi", "501-pi-again", "501-pi-again-2", "502-pi", "503-awl"])
         self.assertEqual(self.state()[1]["status"], "scored")
 
+    def test_a_kill_during_the_grading_or_while_the_result_is_written_uses_up_no_try(self):
+        whole = 'fake_trials.trial(pathlib.Path("jobs"), job, task, "timeout-noverdict")'
+        for leaves in (whole, whole + '; next(pathlib.Path("jobs", job).glob("*__*/result.json")).write_text("{")'):
+            with self.subTest(leaves):
+                self.doCleanups()
+                self.setUp()
+                (self.lab / "outcomes.json").write_text(json.dumps({"500-awl-again": "noverdict"}))
+                self.killed("awl-verify-500-awl", leaves)
+                self.assertEqual(self.ab("run")[0], 0)
+                self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl", "500-awl-again", "500-awl-again-2", "501-pi", "502-pi", "503-awl"])
+                row = self.state()[0]
+                self.assertEqual((row["status"], row["passed"], row["first"]["reason"]), ("scored", 1, ab.STOPPED))
+
     def test_a_second_try_from_before_this_rule_stays_as_it_was_recorded(self):
         (self.lab / "outcomes.json").write_text(json.dumps({"500-awl": "noverdict", "500-awl-again": "noverdict"}))
         self.assertEqual(self.ab("run")[0], 0)
@@ -476,6 +530,20 @@ class Unfinished(Prepared):
         text = index.score_text(rows, {"tb": ["a", "b"]}, planned={"a": 2, "b": 2})
         self.assertIn("solved 2 of 2 finished of 4 planned attempts", text)
         self.assertNotIn("|", text)
+
+
+class Pages(Prepared):
+    def test_a_page_that_cannot_be_made_does_not_cost_the_rest(self):
+        self.exp["purpose"] = "shakedown"
+        (self.lab / "outcomes.json").write_text(json.dumps({"500-awl": "fail"}))
+        self.assertEqual(self.ab("run")[0], 0)
+        (self.lab / "jobs/bodies").mkdir()
+        (self.lab / "jobs/bodies/awl-verify-500-awl.jsonl").touch()  # the proxy counted two calls
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = index.main([str(self.lab / "exp.json"), "--lab", str(self.lab)])
+        self.assertEqual(code, 1)
+        self.assertIn("No page for x (jobs/pages/t/x-awl-verify-500-awl.md): awl-verify-500-awl: requests and proxy log differ", out.getvalue())
+        self.assertIn("Solved: y. Not solved: x. No verdict: none.", out.getvalue())
 
 
 class Watched(Setup):
@@ -542,16 +610,19 @@ class SameFile(Setup):
 
 
 class Leftovers(TestCase):
-    def test_only_this_experiments_containers_go(self):
-        said = "aaa t__1__env /lab/jobs/awl-verify-500-awl/t__1/agent \nbbb t__1__env \nccc other__2__env /lab/jobs/awl-verify-50-awl/o__2/agent \nddd  /home \n"
+    def test_only_the_containers_of_this_labs_trials_go(self):
+        said = ("aaa t__1__env /lab/jobs/awl-verify-500-awl/t__1/agent \nbbb t__1__env \nccc other__2__env /lab/jobs/awl-verify-50-awl/o__2/agent \nddd  /home \n"
+                "eee  /lab/jobs/proxy \nfff far__3__env /lab2/jobs/awl-verify-1-awl/f__3/agent \nggg near__4__env /lab/jobs/wide10-glimmer-awl/n__4/agent \n")
         sent = []
 
         def run(cmd, **_):
             sent.append(cmd)
-            return types.SimpleNamespace(stdout="aaa bbb ccc ddd" if cmd[1] == "ps" else said)
-        with mock.patch.object(ab.subprocess, "run", run), contextlib.redirect_stdout(io.StringIO()):
-            ab.clear_leftovers([dict(job="awl-verify-500-awl")], Path("/lab/jobs"))
-        self.assertEqual([c[-1] for c in sent if c[1] == "rm"], ["aaa", "bbb"])
+            return types.SimpleNamespace(stdout="aaa bbb ccc ddd eee fff ggg" if cmd[1] == "ps" else said)
+        with mock.patch.object(ab.subprocess, "run", run), contextlib.redirect_stdout(io.StringIO()) as out:
+            ab.clear_leftovers(Path("/lab/jobs"))
+        self.assertEqual([c[-1] for c in sent if c[1] == "rm"], ["aaa", "bbb", "ccc"])
+        self.assertEqual(out.getvalue().splitlines()[1:], ["left by a trial that was killed, removed: container bbb of awl-verify-500-awl",
+                                                           "left by a trial that was killed, removed: container ccc of awl-verify-50-awl"])
 
 
 class Order(TestCase):
@@ -578,6 +649,29 @@ class Rules(TestCase):
             self.assertIn("A task not solved while less than 2 GB were free there is spoiled too, for every harness", text(88, who, None))
         self.assertNotIn("not run again", text(88, ["awl", "pi"], None))
         self.assertNotIn("60 pairs", text(88, ["awl", "pi"], None))
+        self.assertIn("Settings: each harness is told the same window", text(88, ["awl"], None))
+        self.assertIn("also a service it left running for the grader. The board's runner stops only the process group of its agent's command. "
+                      "So on Terminal-Bench this can cost awl a task on which its time ran out. Pi is not stopped: Harbor leaves it running", text(88, ["awl", "pi"], None))
+        self.assertIn("The board's Pi could not, and it reached the web only over HTTP and HTTPS through a filter. How many tasks that touches is not known.", text(88, ["awl"], None))
+        self.assertIn("It leaves such a task out, unless the time had run out: that is a miss there at once, and here when the second attempt's time runs out without a verdict too. The board also grades an attempt that ends on a reply the server cannot parse", text(88, ["awl"], None))
+        self.assertNotIn("Pi is not stopped", text(88, ["awl"], None))
+        self.assertNotIn("DeepSWE: v1.0", text(88, ["awl"], None))
+
+    def test_what_is_written_down_for_deepswe(self):
+        tasks = ["made-up", "testem-per-launcher-reports", "updo-policy-alerting"]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(board_setup, "SWE", Path(tmp)):
+            for t in tasks:
+                (Path(tmp) / "tasks" / t).mkdir(parents=True)
+            score, sample = (" ".join(versus.board_rules([*tasks, "x"], 1, ["awl"], purpose)["text"]) for purpose in (None, "shakedown"))
+            alone = " ".join(versus.board_rules(tasks, 1, ["awl"])["text"])
+        self.assertIn("DeepSWE: v1.0, commit c33fa70 of https://github.com/datacurve-ai/deep-swe, with the board's changes to it (9dab38d, made by scripts/board_setup.py): "
+                      "the agent is offline but for the model, the grader is online", score)
+        self.assertIn("without that: narwhals-rolling-window-suite, skrub-duration-encoding, langchain-request-coalescing. "
+                      "The grader looks at the files as the agent leaves them, so nothing has to be committed.", score)
+        self.assertIn("2 of these 3 tasks may be touched by that (tasks/deepswe-localhost.txt), and scores.md gives the score without them too.", score)
+        self.assertIn("2 of these 3 tasks may be touched by that (tasks/deepswe-localhost.txt). ", sample)
+        self.assertIn("the later commits themselves where git gc works", score)
+        self.assertEqual((score.count("Localhost on Terminal-Bench"), alone.count("Localhost on Terminal-Bench")), (1, 0))
 
     def test_awl_settings_are_all_listed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -613,9 +707,9 @@ class Scores(TestCase):
     def test_the_published_row(self):
         near = lambda got, want: [self.assertAlmostEqual(a, b, delta=0.06) for a, b in zip(got, want)]
         tb, swe = index.published("tb"), index.published("swe")
-        near(tb, (73.86, 64.5, 83.2))
-        near(swe, (64.6, 55.4, 72.8))
-        near(index.index(tb, swe), (69.25, 62.7, 75.4))
+        near(index.index(tb, swe), (71.4, 66.1, 76.8))  # as the board has it
+        near(index.interval("swe", [1] * 75 + [0] * 37), (67.0, 57.8, 75.0))  # its first attempt, by itself
+        self.assertEqual([round(index.chance(k, n), 1) for k in ("tb", "swe") for n in (1, 3)], [8.7, 6.5, 8.9, 6.3])
 
     def text(self, solved, n=88):
         known = board_setup.read(board_setup.LISTS["wide20"])
@@ -627,7 +721,12 @@ class Scores(TestCase):
         text = self.text(68)
         self.assertIn("| Terminal-Bench 2.1, 88 tasks | 77.3 |", text)
         self.assertIn("of these, the 68 awl was not developed with | 70.6 |", text)
-        self.assertIn("too close to call", text)
+        self.assertIn("awl here minus Pi published +2.3 points, both counted the board's way. The intervals overlap. "
+                      "Pi's figure is the mean of 2 attempts at each task (74.7, 75.0), ours of 1. "
+                      "Two equally good harnesses lie up to 9 points apart by luck alone on these tasks, so this is too close to call.", text)
+        self.assertIn("The rest is the luck of Pi's 2 attempts, which stays.", text)
+        self.assertIn("- Terminal-Bench 2.1: awl could use localhost inside the container and the board's Pi could not, and that Pi reached the web only over HTTP and HTTPS through a filter. "
+                      "How many tasks that touches is not known.", text)
         self.assertIn("more than luck explains", self.text(80))
         self.assertIn("No score before all have run", self.text(20, 20))
 
@@ -636,14 +735,34 @@ class Scores(TestCase):
         tasks = [f"n{i}" for i in range(88)]
         said = lambda known: index.score_text(rows, {"tb": tasks}, known=known)
         self.assertIn("of these, the 44 awl had never been run on | 100.0 |", said({t: int(i < 44) for i, t in enumerate(tasks)}))
-        self.assertIn("only 5 tasks that awl had never been run on, 5 solved", said({t: int(i < 83) for i, t in enumerate(tasks)}))
-        self.assertIn("there is no task that awl had never been run on", said(dict.fromkeys(tasks, 2)))
+        self.assertIn("only 5 tasks awl had never been run on, 5 solved", said({t: int(i < 83) for i, t in enumerate(tasks)}))
+        self.assertIn("there is no task awl had never been run on", said(dict.fromkeys(tasks, 2)))
 
     def test_a_task_without_a_verdict_is_not_solved(self):
         rows = [dict(task=f"n{i}", status="infra" if i < 4 else "scored", passed=None if i < 4 else 1) for i in range(88)]
         text = index.score_text(rows, {"tb": [f"n{i}" for i in range(88)]})
-        self.assertIn("| 95.5 |", text)
-        self.assertIn("only 84 tasks have a verdict", text)
+        self.assertIn("| Terminal-Bench 2.1, 88 tasks | 95.5 | 91.0 to 99.9 | 100.0 | 100.0 to 100.0 | 75.0 | 66.8 to 83.2 |", text)
+        self.assertIn("+25.0 points, both counted the board's way, and +20.5 by the strict score", text)
+        self.assertIn("84 of 88 tasks have a verdict. The first score counts the others as not solved. "
+                      "The second leaves them out as the board does, but for a time limit, which is a miss there too. "
+                      "The board also grades an attempt that ends on a reply its server cannot parse, and here that is left out, so the second score may be a little too high. "
+                      "The board shows no score under 85.", text)
+        rows[0]["reason"] = "no verifier result (AgentTimeoutError)"  # a miss on the board too
+        self.assertIn("| 95.5 | 91.0 to 99.9 | 98.8 | 96.5 to 100.0 |", index.score_text(rows, {"tb": [f"n{i}" for i in range(88)]}))
+
+    def test_deepswe_has_a_wilson_interval_for_one_attempt_and_a_t_interval_for_more(self):
+        tasks = [f"n{i}" for i in range(113)]
+        rows = [dict(task=t, status="scored", passed=int(i < 75)) for i, t in enumerate(tasks)]
+        self.assertIn("| DeepSWE v1.0, 113 tasks | 66.4 | 57.3 to 74.4 | 66.4 | 57.3 to 74.4 | 67.8 | 61.0 to 74.7 |", index.score_text(rows, {"swe": tasks}))
+        self.assertIn("| DeepSWE v1.0, 113 tasks | 66.4 | 57.5 to 75.2 |", index.score_text(rows * 2, {"swe": tasks}, planned=dict.fromkeys(tasks, 2)))
+
+    def test_deepswe_is_also_scored_without_the_tasks_that_localhost_touches(self):
+        self.assertEqual((len(index.LOCALHOST), len(set(index.LOCALHOST))), (19, 19))
+        tasks = index.LOCALHOST + [f"n{i}" for i in range(94)]
+        text = index.score_text([dict(task=t, status="scored", passed=int(t in index.LOCALHOST or t < "n5")) for t in tasks], {"swe": tasks})
+        self.assertIn("| DeepSWE v1.0, 113 tasks | 56.6 |", text)
+        self.assertIn("| of these, the 94 not on the localhost list | 47.9 |", text)
+        self.assertIn("19 tasks may be touched by that (tasks/deepswe-localhost.txt), so the score is given without them too.", text)
 
     def test_a_cause_that_was_filled_in_stays(self):
         row = dict(task="t", job="j", status="infra", passed=None, reason="r", calls=3, tokens=5, agent_s=60, failed_tests=["a"])
@@ -651,6 +770,7 @@ class Scores(TestCase):
         self.assertIn("| t | j | no verdict: r | 3 | 0 | 5 | 1.0 | 1 | ? |", first)
         again = index.failures_text([row], Path("/"), first.replace("| ? |", "| looped on a build |"))
         self.assertIn("| 1 | looped on a build |", again)
+        self.assertIn("| 1.0 | ? | ? |", index.failures_text([dict(row, failed_tests=[])], Path("/")))  # no list of tests is not zero tests
 
 
 class Nudges(TestCase):
@@ -693,6 +813,15 @@ class Write(Lab):
         exp = json.loads((self.lab / "scorecard/filled/why.json").read_text())
         self.assertEqual((exp["purpose"], exp["effort"], exp["arms"]), ("causes", "default", [dict(label="pi", agent="pi-board", env={})]))
         self.assertIn("jobs 700 to 701", text)
+
+    def test_an_old_adapter_is_refused_before_anything_is_written(self):
+        file = self.lab / "awl/arena/harbor/awl_agent.py"
+        file.write_text(ADAPTER.replace("'p=$(cat /instruction) && awl -p \"$p\"'", 'f"awl -p {instruction}"'))
+        (self.lab / "failed.txt").write_text("y\nx\n")
+        code, text = self.call("why", "--setup", "local-llm", "--harness", "pi", "--tasks", str(self.lab / "failed.txt"))
+        self.assertEqual((code, text), (1, "versus: the awl adapter puts the task text on the shell's command line; take one that passes it in a file (awl's main does). "
+                                           "Set AWL_REPO to a newer awl checkout\n"))
+        self.assertEqual((list(self.lab.glob("scorecard/filled/*")), (self.lab / "jobs/claims").exists()), ([], False))
 
     def test_refusals(self):
         for args, why in ((["a", "--setup", "local-llm", "--set", "tb"], "awl needs the first two"), (["a", "--setup", "local-llm", "--harness", "pi"], "--set or --tasks"),

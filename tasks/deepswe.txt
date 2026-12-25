@@ -1,4 +1,7 @@
 # DeepSWE v1.1
+# This file is about v1.1 alone. scripts/local-llm.sh runs v1.0, as the public local model board does (README.md, "DeepSWE's version"): all
+# 113 tasks, 5400 s for the agent times 2.5, and graded online, in the agent's own container, on the files as the agent leaves them. So the
+# lines below on dropped tasks, commits, graders and time do not hold there.
 # Git: https://github.com/datacurve-ai/deep-swe
 # Commit: 0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea
 # Task directory in that repo: tasks

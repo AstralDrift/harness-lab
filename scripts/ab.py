@@ -10,12 +10,12 @@ harness ("agent": "pi", "oppi" or "goose"), and then there may be more than two.
 
 README.md, "Paired experiments", has the file format. State: scorecard/filled/ab-NAME.json.
 
-Trial status: scored (a verdict), timeout (Harbor's agent timeout; a pass only if the verifier still
-passed, as in score.py), infra (no verdict, a non-200 or missing proxy call, wrong effort, a pass without a trajectory; left out),
+Trial status: scored (a verdict), timeout (a verdict after Harbor's agent timeout; a pass only if the verifier still
+passed), infra (no verdict, a non-200 or missing proxy call, wrong effort, a pass without a trajectory; left out),
 pending (no trial result yet). An infra trial keeps its job number and is never rerun, except in an experiment with rules, where a
 trial that the model server or the machine (a full disk too) spoiled is run once more as JOB-again (ended_by_server(), again()). An attempt during which
 this script was stopped uses up no try: the next is JOB-again, then JOB-again-2 and so on, and all of them are reported. With --jobs a
-non-200 call is a note, not a gap, as in score.py: those harnesses may have retried it. The same holds for every arm,
+non-200 call is a note, not a gap, and a timeout without a verdict is a miss, as in score.py: those harnesses may have retried the call. The first holds for every arm,
 awl's too, of an experiment with another harness in it.
 """
 import argparse
@@ -62,7 +62,7 @@ AGENTS = {"pi": ("Pi 1.2.0", ["-a", "pi_agent:Pi", *PI], ["pi_agent.py"]),
 HERE = Path(__file__).resolve().parent
 LOOK = 0.5  # seconds between two looks at the running trial's folder
 TRIES = 2  # for every harness, when the model server or the machine spoils an attempt
-ENGINE_WAIT, ENGINE_ASK = 600, 10  # seconds to wait for a model server that does not answer, and between two questions
+WAIT_ASK, WAIT_SAY = 10, 3600  # seconds between two looks while the model slot is not to be had, and between two lines that say so
 STOPPED = "this script was stopped during the attempt, which uses up no try"
 ROOM, FULL = 10, 2  # GB free on the disks of jobs/ and of Docker: a try starts with at least ROOM, and a failure with less than FULL is the disk's
 MAX_GAPS = 3  # consecutive infrastructure gaps before `run` stops instead of using up the schedule
@@ -225,16 +225,29 @@ def answers(model):
         return f"the model server does not answer ({type(e).__name__})"
 
 
-def wait_for_engine(model, job):
-    """No attempt is started, and so none is lost, while the model server is away."""
-    end, told = time.monotonic() + ENGINE_WAIT, False
-    while problem := answers(model):
-        if time.monotonic() >= end:
-            raise Refused(f"{problem}, and did not for {ENGINE_WAIT / 60:.0f} minutes. {job} was not started and has lost no try; run again to go on")
-        if not told:
-            print(f"waiting for the model server before {job}: {problem}", flush=True)
-        told = True
-        time.sleep(ENGINE_ASK)
+def away(model):
+    """Why the model server cannot be used now, or None. Waiting for it helps only as long as the proxy and the relay are there."""
+    if (problem := answers(model)) and (gone := reach(model)):
+        raise Refused(f"{gone}: the proxy or the relay is gone; run again to go on")
+    return problem
+
+
+def halt(exp, jobs, where):
+    """The stop file ends a run where nothing is lost."""
+    if (jobs / f"stop-{exp['name']}").exists():
+        raise Refused(f"stopped {where} because of jobs/stop-{exp['name']}; remove that file and run again to go on")
+
+
+def wait(problem, job, exp, jobs):
+    """No attempt is started, and so none is lost, while problem() gives a reason against it. Whether there was one."""
+    told = said = None
+    while why := problem():
+        halt(exp, jobs, f"while it waited before {job}")
+        if why != said or time.monotonic() - told >= WAIT_SAY:
+            told, said = time.monotonic(), why
+            print(f"{time.strftime('%F %R')} waiting before {job}: {why}. jobs/stop-{exp['name']} ends the wait", flush=True)
+        time.sleep(WAIT_ASK)
+    return told is not None
 
 
 @lru_cache(maxsize=1)
@@ -309,6 +322,14 @@ def adapter_problem(adapter):
                 and any(holds(x) for x in [*n.args, *(k.value for k in n.keywords)]):
             return "the awl adapter puts the task text on the shell's command line; take one that passes it in a file (awl's main does)"
     return None
+
+
+NEWER = ". Set AWL_REPO to a newer awl checkout"
+
+
+def awl_repo():
+    """The awl checkout whose adapter runs awl in a trial."""
+    return Path(os.environ.get("AWL_REPO") or Path.home() / "Dev/awl").resolve()
 
 
 def numbers(exp):
@@ -394,7 +415,7 @@ def check(exp, trials, state, lab, adapter):
         if os.environ.get("HLAB_CTX") != str(board_setup.WINDOW):
             bad.append(f"HLAB_CTX is not the setup's {board_setup.WINDOW} (README.md, Against the public local model board)")
     if why := adapter_problem(adapter):
-        bad.append(why)
+        bad.append(why + NEWER)
     if not (lab / "cache/gateway-net.yaml").is_file():
         bad.append("cache/gateway-net.yaml is missing (scripts/proxy-up.sh)")
     if mixed(exp["arms"]) and not re.fullmatch(r"[1-9]\d*", os.environ.get("HLAB_CTX", "")):
@@ -533,7 +554,7 @@ def measure(result, logged, effort=None, strict=True, faults=()):
         if effort == board_setup.EFFORT and any({"reasoning_effort", "reasoning", "temperature", "top_p", "top_k"} & set(c["sent"]) for c in calls) or \
                 effort not in (None, "", board_setup.EFFORT) and any(c["sent"].get("reasoning_effort") != effort for c in calls):
             raise ValueError("a call went out at another effort")
-        if reward is None and exc != "AgentTimeoutError":
+        if reward is None and (strict or exc != "AgentTimeoutError"):  # Harbor grades after its timeout too
             raise Spoiled(f"no verifier result ({exc or 'no exception'})")
         if reward is not None and reward < 1 and verifier_never_ran(result.parent):
             raise Spoiled("the verifier did not run")
@@ -731,18 +752,21 @@ def thrown_away(row, jobs):
     return dict(job=row["job"], reason=STOPPED if row.get("stopped") else row["reason"], **(dict(stopped=True) if row.get("stopped") else {}), calls=len(calls), prompt=total("prompt_tokens"), cached=total("cached_tokens"), tokens=total("completion_tokens"), load=row.get("load"))
 
 
-def clear_leftovers(trials, jobs):
-    """Remove the containers of this experiment's own trials that a hard kill left running: they would go on asking the model."""
+def clear_leftovers(jobs):
+    """Remove the containers that a hard kill left of any trial in jobs/, also another experiment's: they would go on asking the model.
+    Only for a run that holds the model slot while no Harbor runs."""
     ids = subprocess.run(["docker", "ps", "-q"], capture_output=True, text=True).stdout.split()
     if not ids:
         return
     said = subprocess.run(["docker", "inspect", *ids, "--format", '{{.Id}} {{index .Config.Labels "com.docker.compose.project"}} {{range .Mounts}}{{.Source}} {{end}}'], capture_output=True, text=True).stdout
-    ours = {str(p) for t in trials for p in [jobs / t["job"], *jobs.glob(t["job"] + "-again*")]}
-    lines = [x.split(" ") for x in said.splitlines()]
-    projects = {x[1] for x in lines if x[1] and any(str(Path(*Path(m).parts[:len(jobs.parts) + 1])) in ours for m in x[2:] if m)}
+    lines, left = [x.split(" ") for x in said.splitlines()], {}
+    for one, project, *mounts in lines:
+        for m in mounts:
+            if m.startswith(f"{jobs}/awl-verify-"):
+                left[project or one] = m.removeprefix(f"{jobs}/").split("/")[0]
     for one, project, *_ in lines:
-        if project in projects:
-            print(f"left by a trial that was killed, removed: container {one[:12]} of {project}", flush=True)
+        if job := left.get(project or one):
+            print(f"left by a trial that was killed, removed: container {one[:12]} of {job}", flush=True)
             subprocess.run(["docker", "rm", "-f", one], capture_output=True)
 
 
@@ -763,9 +787,11 @@ def is_open(row):
 
 
 def cut_short(row, jobs):
-    """Whether an attempt that this script did not see the end of came to none: it left no result, or one that says it was cancelled."""
+    """Whether an attempt that this script did not see the end of came to none: it left no result, half of one, one without a verdict
+    (Harbor names the first exception, so a stop during the grading may read as the agent's timeout), or one that says it was cancelled."""
     return fair(row) and row["status"] == "infra" and row.get("spoiled", False) and (
-        row.get("exception") in ("CancelledError", "KeyboardInterrupt") or not any((jobs / row["job"]).glob("*__*/result.json")))
+        row.get("exception") in ("CancelledError", "KeyboardInterrupt") or row["reason"] == "unreadable result.json"
+        or row["reason"].startswith("no verifier result") or not any((jobs / row["job"]).glob("*__*/result.json")))
 
 
 def next_attempt(t, row, jobs):
@@ -790,18 +816,16 @@ def run(exp, trials, state_path, lab, repo, only=None):
         state = read_state(state_path)  # under the lock, so no other run is writing it
         claim(exp, lab)
         if not other_harbor():
-            clear_leftovers(trials, jobs)
+            clear_leftovers(jobs)
         for t in trials:
             job = t["job"]
             if only is not None and t["pair"] not in only:
                 if t["pair"] < only[0] and not state.get(job, {}).get("closed"):
                     raise Refused(f"{job} of an earlier round has not run")
                 continue
-            if t["pair"] != before and (jobs / f"stop-{exp['name']}").exists():
-                raise Refused(f"stopped between two tasks because of jobs/stop-{exp['name']}; remove that file and run again to go on")
+            if t["pair"] != before:
+                halt(exp, jobs, "between two tasks")
             before = t["pair"]
-            if other_harbor():
-                raise Refused("another harbor run is using the model slot")
             row = state.get(job)
             if row and (row.get("closed") or (jobs / row["job"]).exists() or (jobs / "proxy" / (row["job"] + ".jsonl")).exists()):
                 seen = row.get("closed")
@@ -820,10 +844,14 @@ def run(exp, trials, state_path, lab, repo, only=None):
             row = state.get(job)
             while row is None or not row.get("closed") or again(t, row):
                 one = next_attempt(t, row, jobs)
-                if one["job"] != job and (problem := reach(exp["model"]) or no_room(lab)):
-                    raise Refused(f"{problem}; run again to give {job} its next try")
-                if fair(t):
-                    wait_for_engine(exp["model"], one["job"])
+                if one["job"] != job:
+                    halt(exp, jobs, f"before {one['job']}")
+                    if problem := reach(exp["model"]) or no_room(lab):
+                        raise Refused(f"{problem}; run again to give {job} its next try")
+                if wait(lambda: "another harbor run is using the model slot" if other_harbor() else away(exp["model"]) if fair(t) else None, one["job"], exp, jobs):
+                    clear_leftovers(jobs)
+                    if problem := no_room(lab):  # it was looked at before the wait, which may have taken days
+                        raise Refused(f"{problem}; run again to go on")
                 state[job] = one
                 kept = jobs / ".room"  # given up after the try, so that a full disk still takes the line that says so
                 kept.write_bytes(os.urandom(1_000_000))
@@ -1303,7 +1331,7 @@ def main(argv=None):
                 raise Refused(f"there is no round {o.round}")
         state_path = lab / "scorecard/filled" / f"ab-{exp['name']}.json"
         state = read_state(state_path)
-        repo = Path(os.environ.get("AWL_REPO") or Path.home() / "Dev/awl").resolve()
+        repo = awl_repo()
         adapter = repo / "arena/harbor/awl_agent.py"
         trials = plan(exp, adapter_of({k: exp[k] for k in ("setup",) if k in exp}, repo))
         if bad := check(exp, trials, state, lab, adapter.read_text()):

@@ -14,9 +14,9 @@
 # Further options go to scripts/versus.py (--awl-repo DIR, --first-job N, --rounds N). WRITE_ONLY=1 writes the experiment with its
 # rules and stops there, to be read first.
 # It waits for the systemd user units in AFTER and for the model slot, starts a proxy of its own (hlab-proxy-public) and the relay,
-# and runs what is missing. The record check, pages, scores and report go to LAB/jobs/pages/NAME/, the side-by-side pages to
+# runs what is missing, and takes both down again. The record check, pages, scores and report go to LAB/jobs/pages/NAME/, the side-by-side pages to
 # LAB/jobs/pages/side/AWL_RUN-NAME/. The same command goes on after an interruption. `touch LAB/jobs/stop-NAME` ends it after the
-# current task's trials, without loss; remove the file to go on.
+# current task's trials, without loss, and also a wait for the model server or for another Harbor run; remove the file to go on.
 # LAB: the harness-lab checkout with jobs/ and cache/ (default: this one). WEIGHTS: part of the served model file's name.
 set -u
 cd "$(dirname "$0")/.." || exit 2
@@ -60,6 +60,20 @@ until flock -n "$LAB/jobs/wide10.lock" true; do
   [ -n "${told:-}" ] || echo "waiting for the batch that owns the model slot"
   told=1; sleep 10
 done
+# However it ends, its proxy and relay go: they sit on the model server's Docker network, and the server cannot be started again before
+# they have left it. Harbor keeps the model slot until it has cleared up after itself. If another batch has it, or a Harbor run of another
+# checkout is alive, that one may use them: their names are the same everywhere on the machine.
+own=
+down() {
+  exec 9>>"$LAB/jobs/wide10.lock"
+  if flock -w 240 9 && ! pgrep -f "bin/harbor run" >/dev/null; then
+    scripts/record-up.sh --down
+    [ -z "$own" ] || scripts/proxy-up.sh --down
+  else
+    echo "local-llm: the model slot is in use, so the proxy and the relay were left running" >&2
+  fi
+  exec 9>&-
+}
 mkdir -p "$pages"
 if [ -n "$WEIGHTS" ]; then
   now=$LAB/cache/server-$name.txt before=/dev/null
@@ -70,8 +84,9 @@ if [ -n "$WEIGHTS" ]; then
   python3 scripts/server.py same "$now" "$exp" "$before" || exit 2
   cp "$now" "$pages/server.txt"
 fi
+trap down EXIT
 if [ -z "${HLAB_ENV:-}" ]; then
-  HLAB_ENV=$LAB/cache/public.env
+  HLAB_ENV=$LAB/cache/public.env own=1
   HLAB_CTX=262144 HLAB_LAB=$LAB scripts/proxy-up.sh default >"$HLAB_ENV" || { cat "$HLAB_ENV" >&2; exit 2; }
 fi
 HLAB_ENV=$HLAB_ENV scripts/record-up.sh "$LAB" >"$LAB/cache/recorded-$name.env" || exit 2
@@ -80,6 +95,8 @@ set -a
 . "$LAB/cache/recorded-$name.env"
 set +a
 python3 -u "$AB" run "$exp" --lab "$LAB"; code=$?
+down # now and not after the pages: a run that waits for the slot starts its own under the same names
+trap - EXIT
 bad=0
 python3 scripts/records.py check "$exp" --lab "$LAB" || bad=1
 python3 scripts/records.py pages "$exp" --lab "$LAB" || bad=1

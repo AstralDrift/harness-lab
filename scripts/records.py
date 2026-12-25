@@ -249,7 +249,7 @@ def page(pair, lab, price):
     for name, f in (("Ended", lambda r, c: ending(r, c)), ("Calls", lambda r, c: r["calls"]), ("Failed commands", lambda r, c: sum(len(x["failed"]) for x in c)),
                     ("Output tokens", lambda r, c: r["tokens"]), ("Cost", lambda r, c: f"{sum(ab.cost(r, price)):.0f}"),
                     ("Reply time", lambda r, c: clock(r["seconds"])), ("Agent time", lambda r, c: clock(r.get("agent_s") or 0)),
-                    ("Largest prompt", lambda r, c: r["peak_prompt"]), ("Failing tests", lambda r, c: len(r["failed_tests"])),
+                    ("Largest prompt", lambda r, c: r["peak_prompt"]), ("Failing tests", lambda r, c: len(r["failed_tests"]) or ("0" if r["passed"] else "?")),
                     ("Everything", lambda r, c: f"`jobs/{r['job']}/`, `jobs/bodies/{r['job']}.jsonl`")):
         out.append(f"| {name} | {f(won, traces[won['arm']])} | {f(lost, traces[lost['arm']])} |")
     for r in (won, lost):

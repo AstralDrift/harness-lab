@@ -154,9 +154,12 @@ class Score(unittest.TestCase):
             (job / name / "verifier/test-stdout.txt").write_text(stdout)
             if report:
                 (job / name / "verifier/ctrf.json").write_text("{}")
+        trial(job, "e", "datacurve/e", reward=0)  # DeepSWE's graders never write that report
+        (job / "e/verifier").mkdir()
+        (job / "e/verifier/test-stdout.txt").write_text(broken)
         s = score.load_job(job)
         self.assertEqual(s.gaps(), ["a"])
-        self.assertEqual(s.task_scores(), {"b": 0, "c": 0, "d": 0})
+        self.assertEqual(s.task_scores(), {"b": 0, "c": 0, "d": 0, "e": 0})
         self.assertEqual(s.unscored["a"], ["verifier did not run"])
 
     def test_timeout_during_one_endless_reply_is_a_failure(self):
