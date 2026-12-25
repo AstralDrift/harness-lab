@@ -23,6 +23,7 @@ from pathlib import Path
 
 import ab
 import board_setup
+import index
 import server
 from score import read_list
 
@@ -30,12 +31,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 SECOND = ("Second try: Harbor repeats nothing. An attempt is spoiled when the last request before the agent ended got no answer from the model server (status 5xx, 408, 429 or none, or a reply "
-          "broken off), when the relay that keeps the records was gone at the end, when no request was sent, when the container or the agent did not start, or when the grader gave no verdict. The proxy's and the relay's records decide this, for every harness "
+          "broken off), when the relay that keeps the records was gone at the end, when no request was sent, when the container or the agent did not start, or when the grader gave no verdict, also after a timeout. The proxy's and the relay's records decide this, for every harness "
           "by the same rule, before anybody looks at the verdict or the exit code. A spoiled attempt is run once more, and the last one counts. Its records are kept, and its calls and cost are reported apart. "
           "A failed call that the harness got over spoils nothing, and neither does a request that was refused as wrong. "
           "Before every attempt the model server itself is asked for one token. While it does not answer, or another Harbor run is on the machine, no attempt starts, and the run waits. "
           f"No attempt starts with less than {ab.ROOM} GB free on the disks of the records and of Docker. A task not solved while less than {ab.FULL} GB were free there is spoiled too, for every harness; "
-          "this rule alone looks at the verdict, and a task solved in spite of it stays solved. "
+          "a task solved in spite of it stays solved. On Terminal-Bench a task not solved is spoiled too when the grader's output names a failed download and its test report is missing, since then no test ran. "
+          "These two rules alone look at the verdict. "
           "An attempt during which the runner itself was stopped uses up no try of either harness: it is run again, kept, and named in the report. "
           "Two kinds of gap are the harness's own and get no second try: a request that named an effort other than the experiment's, and a pass that left no trajectory to check.")
 LOAD = f"Load: the machine's load and free memory are recorded for every trial. Busy means {ab.BUSY}. Trials on a busy machine are named in the report and stay in it."
@@ -89,16 +91,35 @@ def rules(tasks, rounds, others):
         "10 points 3 in 10, 15 points 2 in 3, 20 points 9 in 10. So too close to call does not mean equal."])
 
 
+def swe_rules(tasks, scored):
+    """What holds for the DeepSWE tasks among these."""
+    swe = [t for t in tasks if board_setup.is_swe(t)]
+    if not swe:
+        return []
+    touched = sum(t in index.LOCALHOST for t in swe)
+    return [f"DeepSWE: v1.0, commit {board_setup.SWE_TAG} of {board_setup.SWE_URL}, with the board's changes to it ({board_setup.SWE_PIN[:7]}, made by scripts/board_setup.py): the agent is offline but for the model, "
+            f"the grader is online, and the grading of three tasks is repaired whose own reference solution fails without that: {', '.join(board_setup.FIXES)}. "
+            "The grader looks at the files as the agent leaves them, so nothing has to be committed.",
+            "Localhost: here an agent can reach a server that it starts in its container. The board's Pi could not, since the board blocks TCP to localhost while the agent works. "
+            f"{touched} of these {len(swe)} tasks may be touched by that (tasks/deepswe-localhost.txt)" + (", and scores.md gives the score without them too." if scored else ".")]
+
+
 def board_rules(tasks, rounds, harnesses, purpose=None, known=None, settings=(), engine=None):
     """The same under the public board's setup, where a task mostly comes once. scripts/index.py gives the scores.
     `engine`: the file with the model server's arguments."""
     out = [f"Setup: the public local model board's ({board_setup.NAME}, scripts/board_setup.py): {board_setup.WINDOW} tokens of context, replies of up to {board_setup.REPLY}, "
            "no effort or sampling named in any request, 2.5 times each task's time limits.",
            server.rule(engine),
-           "Git history: on a DeepSWE task every commit later than the task's base commit is removed from /app/.git before the agent starts, for every harness, as the board's runner does it. "
+           *swe_rules(tasks, not purpose),
+           "Git history: on a DeepSWE task every remote, branch and tag later than the task's base commit is removed from /app/.git before the agent starts, and the later commits themselves where git gc works, "
+           "for every harness, as the board's runner does it. "
            "A Terminal-Bench task keeps its /app/.git as it ships, for every harness, since the board's runner removes nothing there.",
            f"Order: shuffled once with the seed {board_setup.SEED}, the tasks awl was developed with dealt evenly over {board_setup.PARTS} equal stretches.",
-           "Settings: both are told the same window and the same longest reply. Each otherwise keeps its shipped defaults, but for what is named here.", *settings]
+           "Settings: each harness is told the same window and the same longest reply, and otherwise keeps its shipped defaults, but for what is named here.", *settings,
+           "A reply that the model server cannot parse: the board continues Pi's session, up to 5 times. Here nobody does that, and an attempt that ends on such a reply is spoiled and run once more."]
+    if "awl" in harnesses:
+        out.append("Time limit: awl and everything it started in the container is stopped before the grader runs, as the board's runner stops its agent."
+                   + (" Pi is not: Harbor leaves it running, and the report counts its late calls." if "pi" in harnesses else ""))
     known, used = known or {}, [t for t in tasks if (known or {}).get(t)]
     out.append(f"Earlier use, by the trials saved in this lab: awl was run {sum(known.get(t, 0) for t in used)} times before on {len(used)} of these {len(tasks)} tasks, {sum(known.get(t, 0) for t in tasks if t in board_setup.worked_on())} of them on the "
                f"{sum(t in board_setup.worked_on() for t in tasks)} it was developed with. The report names each count, and a full run also gives the results on the tasks awl never saw, by themselves.")
@@ -115,8 +136,8 @@ def board_rules(tasks, rounds, harnesses, purpose=None, known=None, settings=(),
             f"{n} pairs on {len(tasks)} tasks: too close to call does not mean equal.", LOAD])
     return dict(rounds=rounds, text=out + [
         f"Tasks: the {len(tasks)} in this file, all of them, {rounds} attempt{'s' * (rounds > 1)} each. Builds and settings stay as they are here until the end.",
-        SECOND, "If that attempt is spoiled too, the task counts as not solved in a score.", LOAD,
-        "Stop: after the last task, whatever the results so far. Only a fault of the setup stops it earlier (three gaps in a row), and then it goes on where it stopped."])
+        SECOND, "If that attempt is spoiled too, the task counts as not solved in the strict score. The board leaves such a task out of its count, and scores.md gives that score as well.", LOAD,
+        "Stop: after the last task, whatever the results so far. A fault of the setup (three gaps in a row, a full disk, a lost proxy) or the file jobs/stop-NAME ends it earlier, and then it goes on where it stopped."])
 
 
 def next_job(lab):

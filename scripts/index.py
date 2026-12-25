@@ -24,6 +24,7 @@ TITLE = {"tb": "Terminal-Bench 2.1", "swe": "DeepSWE v1.0"}
 # Pi 1.10.0 on Glimmer 1.5 UD-Q4_K_XL: the row muse15-q4 of index.json in the Space OpenEvals/local-llm-leaderboard, revision 4be7a6f4 of
 # 2026-12-25. The score with its 95% interval, and that of each attempt. A task counts with its mean over the attempts that were graded.
 PUBLISHED = {"tb": dict(score=(75.0, 66.8, 83.2), attempts=(74.7, 75.0)), "swe": dict(score=(67.8, 61.0, 74.7), attempts=(67.0, 69.0, 67.6))}
+LOCALHOST = board_setup.read(board_setup.ROOT / "tasks/deepswe-localhost.txt")
 # Variance of one attempt at a task, p(1-p): the mean over the 25 harnesses of the harness board's Qwen4 column, three attempts each.
 LUCK = {"tb": 0.116, "swe": 0.173}
 
@@ -103,7 +104,7 @@ def score_text(rows, wanted, arm="awl", known=None, planned=None):
         strict, board = mine[kind] = scores(kind, by)
         pi, attempts = published(kind), PUBLISHED[kind]["attempts"]
         out.append(f"| {TITLE[kind]}, {len(tasks)} tasks | {cells(strict)} | {cells(board)} | {cells(pi)} |")
-        for skip, what in ((board_setup.worked_on(), "awl was not developed with"), *([] if known is None else [({*board_setup.worked_on(), *(t for t, n in known.items() if n)}, "awl had never been run on")])):
+        for skip, what in (*([(LOCALHOST, "localhost does not touch")] if kind == "swe" else []), (board_setup.worked_on(), "awl was not developed with"), *([] if known is None else [({*board_setup.worked_on(), *(t for t, n in known.items() if n)}, "awl had never been run on")])):
             fresh = {t: rs for t, rs in by.items() if t not in skip}
             if not fresh:
                 lines.append(f"- {TITLE[kind]}: there is no task that {what}.")
@@ -111,6 +112,9 @@ def score_text(rows, wanted, arm="awl", known=None, planned=None):
                 lines.append(f"- {TITLE[kind]}: only {len(fresh)} tasks that {what}, {sum(sum(r['passed'] or 0 for r in rs) / len(rs) for rs in fresh.values()):g} solved. Too few for a score of their own.")
             elif len(fresh) < len(tasks):
                 out.append(f"| of these, the {len(fresh)} {what} | {' | '.join(map(cells, scores(kind, fresh)))} | not published | |")
+        if touched := len(by.keys() & set(LOCALHOST)):
+            lines.append(f"- {TITLE[kind]}: {arm} could use localhost inside the container and the board's Pi could not. {touched} tasks may be touched by that (tasks/deepswe-localhost.txt), "
+                         "so the score is given without them too. The board publishes no results per task, so there is no such figure for Pi.")
         got = board or strict
         apart = [x[0] - pi[0] for x in (got, strict)]
         overlap = got[1] <= pi[2] and pi[1] <= got[2]

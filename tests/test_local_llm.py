@@ -619,6 +619,24 @@ class Rules(TestCase):
             self.assertIn("A task not solved while less than 2 GB were free there is spoiled too, for every harness", text(88, who, None))
         self.assertNotIn("not run again", text(88, ["awl", "pi"], None))
         self.assertNotIn("60 pairs", text(88, ["awl", "pi"], None))
+        self.assertIn("Settings: each harness is told the same window", text(88, ["awl"], None))
+        self.assertIn("as the board's runner stops its agent. Pi is not: Harbor leaves it running", text(88, ["awl", "pi"], None))
+        self.assertNotIn("Pi is not", text(88, ["awl"], None))
+        self.assertNotIn("DeepSWE: v1.0", text(88, ["awl"], None))
+
+    def test_what_is_written_down_for_deepswe(self):
+        tasks = ["made-up", "testem-per-launcher-reports", "updo-policy-alerting"]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(board_setup, "SWE", Path(tmp)):
+            for t in tasks:
+                (Path(tmp) / "tasks" / t).mkdir(parents=True)
+            score, sample = (" ".join(versus.board_rules([*tasks, "x"], 1, ["awl"], purpose)["text"]) for purpose in (None, "shakedown"))
+        self.assertIn("DeepSWE: v1.0, commit c33fa70 of https://github.com/datacurve-ai/deep-swe, with the board's changes to it (9dab38d, made by scripts/board_setup.py): "
+                      "the agent is offline but for the model, the grader is online", score)
+        self.assertIn("without that: narwhals-rolling-window-suite, skrub-duration-encoding, langchain-request-coalescing. "
+                      "The grader looks at the files as the agent leaves them, so nothing has to be committed.", score)
+        self.assertIn("2 of these 3 tasks may be touched by that (tasks/deepswe-localhost.txt), and scores.md gives the score without them too.", score)
+        self.assertIn("2 of these 3 tasks may be touched by that (tasks/deepswe-localhost.txt). ", sample)
+        self.assertIn("the later commits themselves where git gc works", score)
 
     def test_awl_settings_are_all_listed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -697,6 +715,14 @@ class Scores(TestCase):
         rows = [dict(task=t, status="scored", passed=int(i < 75)) for i, t in enumerate(tasks)]
         self.assertIn("| DeepSWE v1.0, 113 tasks | 66.4 | 57.3 to 74.4 | 66.4 | 57.3 to 74.4 | 67.8 | 61.0 to 74.7 |", index.score_text(rows, {"swe": tasks}))
         self.assertIn("| DeepSWE v1.0, 113 tasks | 66.4 | 57.5 to 75.2 |", index.score_text(rows * 2, {"swe": tasks}, planned=dict.fromkeys(tasks, 2)))
+
+    def test_deepswe_is_also_scored_without_the_tasks_that_localhost_touches(self):
+        self.assertEqual((len(index.LOCALHOST), len(set(index.LOCALHOST))), (19, 19))
+        tasks = index.LOCALHOST + [f"n{i}" for i in range(94)]
+        text = index.score_text([dict(task=t, status="scored", passed=int(t in index.LOCALHOST or t < "n5")) for t in tasks], {"swe": tasks})
+        self.assertIn("| DeepSWE v1.0, 113 tasks | 56.6 |", text)
+        self.assertIn("| of these, the 94 localhost does not touch | 47.9 |", text)
+        self.assertIn("19 tasks may be touched by that (tasks/deepswe-localhost.txt), so the score is given without them too.", text)
 
     def test_a_cause_that_was_filled_in_stays(self):
         row = dict(task="t", job="j", status="infra", passed=None, reason="r", calls=3, tokens=5, agent_s=60, failed_tests=["a"])

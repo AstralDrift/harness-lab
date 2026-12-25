@@ -1,0 +1,25 @@
+# DeepSWE v1.0: tasks that a sandbox without localhost may touch.
+# The public local model board blocks TCP to localhost while the agent works, but for the way to the model, and Harbor here does not. So awl can
+# start a server and talk to it, and the board's Pi could not. The board publishes no list of the tasks for which that matters. These are the
+# nearest thing: the 22 of its set `legacy-grading` (harbor_hf/benchmarks/deep_swe.yaml in github.com/NielsRogge/harbor-hf-jobs, read at
+# 20ac2ff on 2026-12-25), whose own reference solution failed while the grader ran in such a sandbox, less the three that failed for another reason
+# and are repaired (FIXES in scripts/board_setup.py). scripts/index.py also gives the score without them.
+aiomonitor-task-snapshots-diff
+anko-default-function-arguments
+effect-sse-httpapi-streaming
+eicrud-keyset-pagination-cursor
+go-genai-streamed-function-args
+goreleaser-retry-publish-auditing
+gql-incremental-graphql-delivery
+httpx-deterministic-cookie-store
+httpx-multipart-response-parsing
+httpx-streaming-json-iteration
+ofetch-per-origin-circuit-breaker
+pest-character-class-coalescing
+prometheus-transactional-reload-status
+pwntools-tube-multiplexing
+quill-shared-toolbar-focus
+scriggo-method-declarations
+testem-bail-on-test-failure
+testem-per-launcher-reports
+updo-policy-alerting
