@@ -191,6 +191,8 @@ def main(argv=None):
         p.error("BINARY, COMMIT and --env are for awl, and awl needs the first two")
     o.against, o.rounds = [x for x in who if x != "awl"], o.rounds or (1 if o.setup else 3)
     try:
+        if why := ab.adapter_problem((ab.awl_repo() / "arena/harbor/awl_agent.py").read_text()):
+            raise ab.Refused(why + ab.NEWER)  # before anything is written: ab.py would refuse to run it
         run = lambda *args: subprocess.run(args, capture_output=True, text=True).stdout.strip()
         awl = []
         if "awl" in who:

@@ -324,6 +324,14 @@ def adapter_problem(adapter):
     return None
 
 
+NEWER = ". Set AWL_REPO to a newer awl checkout"
+
+
+def awl_repo():
+    """The awl checkout whose adapter runs awl in a trial."""
+    return Path(os.environ.get("AWL_REPO") or Path.home() / "Dev/awl").resolve()
+
+
 def numbers(exp):
     return range(exp["first_job"], exp["first_job"] + len(exp["tasks"]) * len(exp["arms"]))
 
@@ -407,7 +415,7 @@ def check(exp, trials, state, lab, adapter):
         if os.environ.get("HLAB_CTX") != str(board_setup.WINDOW):
             bad.append(f"HLAB_CTX is not the setup's {board_setup.WINDOW} (README.md, Against the public local model board)")
     if why := adapter_problem(adapter):
-        bad.append(why)
+        bad.append(why + NEWER)
     if not (lab / "cache/gateway-net.yaml").is_file():
         bad.append("cache/gateway-net.yaml is missing (scripts/proxy-up.sh)")
     if mixed(exp["arms"]) and not re.fullmatch(r"[1-9]\d*", os.environ.get("HLAB_CTX", "")):
@@ -1323,7 +1331,7 @@ def main(argv=None):
                 raise Refused(f"there is no round {o.round}")
         state_path = lab / "scorecard/filled" / f"ab-{exp['name']}.json"
         state = read_state(state_path)
-        repo = Path(os.environ.get("AWL_REPO") or Path.home() / "Dev/awl").resolve()
+        repo = awl_repo()
         adapter = repo / "arena/harbor/awl_agent.py"
         trials = plan(exp, adapter_of({k: exp[k] for k in ("setup",) if k in exp}, repo))
         if bad := check(exp, trials, state, lab, adapter.read_text()):

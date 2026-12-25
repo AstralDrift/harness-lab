@@ -20,7 +20,7 @@ import records
 import side
 import test_versus
 import versus
-from test_ab import Lab
+from test_ab import ADAPTER, Lab
 
 REACH, ANSWERS = getattr(ab, "reach"), getattr(ab, "answers", None)  # the real ones: the lab's setUp puts stand-ins there
 TOML = '[environment]\ncpus = {}\nmemory_mb = {}\n'
@@ -734,6 +734,15 @@ class Write(Lab):
         exp = json.loads((self.lab / "scorecard/filled/why.json").read_text())
         self.assertEqual((exp["purpose"], exp["effort"], exp["arms"]), ("causes", "default", [dict(label="pi", agent="pi-board", env={})]))
         self.assertIn("jobs 700 to 701", text)
+
+    def test_an_old_adapter_is_refused_before_anything_is_written(self):
+        file = self.lab / "awl/arena/harbor/awl_agent.py"
+        file.write_text(ADAPTER.replace("'p=$(cat /instruction) && awl -p \"$p\"'", 'f"awl -p {instruction}"'))
+        (self.lab / "failed.txt").write_text("y\nx\n")
+        code, text = self.call("why", "--setup", "local-llm", "--harness", "pi", "--tasks", str(self.lab / "failed.txt"))
+        self.assertEqual((code, text), (1, "versus: the awl adapter puts the task text on the shell's command line; take one that passes it in a file (awl's main does). "
+                                           "Set AWL_REPO to a newer awl checkout\n"))
+        self.assertEqual((list(self.lab.glob("scorecard/filled/*")), (self.lab / "jobs/claims").exists()), ([], False))
 
     def test_refusals(self):
         for args, why in ((["a", "--setup", "local-llm", "--set", "tb"], "awl needs the first two"), (["a", "--setup", "local-llm", "--harness", "pi"], "--set or --tasks"),
