@@ -653,7 +653,7 @@ class Rules(TestCase):
         self.assertIn("also a service it left running for the grader. The board's runner stops only the process group of its agent's command. "
                       "So on Terminal-Bench this can cost awl a task on which its time ran out. Pi is not stopped: Harbor leaves it running", text(88, ["awl", "pi"], None))
         self.assertIn("The board's Pi could not, and it reached the web only over HTTP and HTTPS through a filter. How many tasks that touches is not known.", text(88, ["awl"], None))
-        self.assertIn("It leaves such a task out, unless the time had run out: that is a miss there. The board also grades an attempt that ends on a reply the server cannot parse", text(88, ["awl"], None))
+        self.assertIn("It leaves such a task out, unless the time had run out: that is a miss there at once, and here when the second attempt's time runs out without a verdict too. The board also grades an attempt that ends on a reply the server cannot parse", text(88, ["awl"], None))
         self.assertNotIn("Pi is not stopped", text(88, ["awl"], None))
         self.assertNotIn("DeepSWE: v1.0", text(88, ["awl"], None))
 
