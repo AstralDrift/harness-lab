@@ -6,6 +6,10 @@
 #                                                                           a score, and a page per task beside awl's finished run AWL_RUN
 #   scripts/local-llm.sh full NAME BINARY COMMIT [--harness awl pi]         all 88 tasks, awl alone or paired with Pi
 #   scripts/local-llm.sh full NAME --harness pi                             all 88 tasks, Pi alone
+#   scripts/local-llm.sh sample NAME BINARY COMMIT                          awl alone on 8 tasks of DeepSWE, to check the setup. No score
+#   scripts/local-llm.sh deepswe NAME BINARY COMMIT [--harness awl pi]      all 113 tasks of DeepSWE, awl alone or paired with Pi
+#
+# sample and deepswe need scripts/board_setup.py prepare first, and the tasks' images (scripts/board_setup.py images).
 #
 # Further options go to scripts/versus.py (--awl-repo DIR, --first-job N, --rounds N). WRITE_ONLY=1 writes the experiment with its
 # rules and stops there, to be read first.
@@ -16,7 +20,7 @@
 # LAB: the harness-lab checkout with jobs/ and cache/ (default: this one). WEIGHTS: part of the served model file's name.
 set -u
 cd "$(dirname "$0")/.." || exit 2
-usage() { sed -n '4,8s/^# \{0,3\}//p' scripts/local-llm.sh >&2; exit 2; }
+usage() { sed -n '4,10s/^# \{0,3\}//p' scripts/local-llm.sh >&2; exit 2; }
 [ $# -ge 2 ] || usage
 mode=$1 name=$2; shift 2
 export LAB=${LAB:-$PWD} HLAB_PROXY_NAME=${HLAB_PROXY_NAME:-hlab-proxy-public} PYTHONDONTWRITEBYTECODE=1
@@ -26,6 +30,8 @@ case $mode in
   shakedown) [ $# -ge 2 ] || usage; what=(--set wide20 --harness awl);;
   causes) [ $# -ge 2 ] || usage; awl_run=$2 what=(--tasks "$1" --harness pi --beside "$2"); shift 2;;
   full) what=(--set tb);;
+  sample) [ $# -ge 2 ] || usage; what=(--set sample --harness awl);;
+  deepswe) what=(--set swe);;
   *) usage;;
 esac
 # The engine's own arguments, the files it has mounted, and where. No key is written down.
