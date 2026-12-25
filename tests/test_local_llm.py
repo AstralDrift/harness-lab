@@ -20,7 +20,7 @@ import records
 import side
 import test_versus
 import versus
-from test_ab import ADAPTER, Lab
+from test_ab import ADAPTER, Lab, on_wait
 
 REACH, ANSWERS = getattr(ab, "reach"), getattr(ab, "answers", None)  # the real ones: the lab's setUp puts stand-ins there
 TOML = '[environment]\ncpus = {}\nmemory_mb = {}\n'
@@ -287,7 +287,7 @@ fake_trials.trial(pathlib.Path("jobs"), job, task, "pass" if up else "fail", cal
 
     def test_the_second_try_waits_for_the_engine_and_is_not_wasted(self):
         stop = self.lab / f"jobs/stop-{self.exp['name']}"
-        with mock.patch.object(ab.time, "sleep", lambda _: stop.touch()):
+        with on_wait(stop.touch):
             code, out, err = self.ab("run")
         self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl"])  # and no JOB-again against a dead engine
         self.assertEqual(code, 1)
@@ -298,13 +298,13 @@ fake_trials.trial(pathlib.Path("jobs"), job, task, "pass" if up else "fail", cal
         stop.unlink()
         naps = []
 
-        def nap(seconds):  # the engine is back after two hours
-            naps.append(seconds)
-            if len(naps) == 720:
+        def nap():  # the engine is back after twenty minutes
+            naps.append(10)
+            if len(naps) == 120:
                 (self.lab / "engine").touch()
-        with mock.patch.object(ab.time, "sleep", nap):
+        with on_wait(nap):
             self.assertEqual(self.ab("run")[0], 0)
-        self.assertEqual(naps, [10] * 720)
+        self.assertEqual(len(naps), 120)
         self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl", "500-awl-again", "501-pi", "502-pi", "503-awl"])
         self.assertEqual([r["passed"] for r in self.state()], [1, 1, 1, 1])
         path, asked = json.loads((self.lab / "asked").read_text().splitlines()[0])

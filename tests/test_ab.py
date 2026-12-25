@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import types
 from pathlib import Path
 from unittest import TestCase, mock
@@ -56,6 +57,12 @@ if kind == "retried":  # as Harbor does it: the failed attempt's folder goes, an
     pathlib.Path("jobs", job, "result.json").write_text(json.dumps({"stats": {"n_retries": 2}}))
 fake_trials.trial(pathlib.Path("jobs"), job, task, kind)
 '''
+
+
+def on_wait(act):
+    """act() in place of every sleep of ab.wait(). subprocess sleeps too, for much shorter, while it waits for a program with a time limit."""
+    real = time.sleep
+    return mock.patch.object(ab.time, "sleep", lambda s: act() if s == 10 else real(s))
 
 
 class Lab(TestCase):
@@ -355,15 +362,15 @@ class Run(Lab):
 
     def test_another_harbor_run_is_waited_for(self):
         naps = []
-        with mock.patch.object(ab.time, "sleep", naps.append), mock.patch.object(ab, "other_harbor", lambda: len(naps) < 2):
+        with on_wait(lambda: naps.append(1)), mock.patch.object(ab, "other_harbor", lambda: len(naps) < 2):
             code, out, err = self.ab("run")
-        self.assertEqual((code, err, len(self.ran()), naps), (0, "", 6, [10, 10]))
+        self.assertEqual((code, err, len(self.ran()), len(naps)), (0, "", 6, 2))
         self.assertEqual(out.count("waiting before awl-verify-500-old: another harbor run is using the model slot\n"), 1)
         self.assertEqual((self.lab / "docker.log").read_text().splitlines().count("ps -q"), 1)  # leftovers are looked for once the other has ended
 
     def test_the_stop_file_ends_a_wait(self):
         stop = self.lab / "jobs/stop-t"
-        with mock.patch.object(ab.time, "sleep", lambda _: stop.touch()), mock.patch.object(ab, "other_harbor", return_value=True):
+        with on_wait(stop.touch), mock.patch.object(ab, "other_harbor", return_value=True):
             self.assertEqual(self.ab("run")[2], "ab: stopped while it waited before awl-verify-500-old because of jobs/stop-t; remove that file and run again to go on\n")
         self.assertEqual(self.ran(), [])
 

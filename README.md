@@ -239,7 +239,7 @@ StandardOutput=append:%h/deepswe.log
 
 | Result | Place |
 | --- | --- |
-| scores, or for the first two modes what was solved | `jobs/pages/NAME/scores.md` |
+| scores, or for `shakedown`, `causes` and `sample` what was solved | `jobs/pages/NAME/scores.md` |
 | rules, costs, pairs, gaps, second tries, busy machine | `jobs/pages/NAME/report.md` |
 | unsolved tasks, with a column for the cause | `jobs/pages/NAME/failures.md` |
 | both runs of a task side by side | `jobs/pages/side/AWL_RUN-NAME/TASK.md` |
