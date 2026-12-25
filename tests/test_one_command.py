@@ -14,7 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import board_setup
 import record
+import release_check
 from test_ab import ADAPTER, Lab
+from test_release_check import made_up
 
 AB = '''"""The real ab.py, apart from the checks that look at this machine and its model server."""
 import sys, types
@@ -22,7 +24,7 @@ sys.path.insert(0, {scripts!r})
 import ab
 ab.other_harbor = lambda: False
 ab.reach = ab.answers = lambda model: None
-ab.unpinned = lambda lab: []
+ab.unpinned = lambda *a, **k: []
 ab.shutil.disk_usage = lambda path: types.SimpleNamespace(free=1e11)
 sys.exit(ab.main())
 '''
@@ -168,6 +170,61 @@ class OneCommand(Lab):
             self.assertEqual((len(set(exp["tasks"])), exp.get("purpose"), [a["label"] for a in exp["arms"]]), (count, purpose, ["awl"]))
         self.assertEqual(self.ran(), [])
 
+    def test_a_run_ends_by_itself_after_some_tasks_and_goes_on(self):
+        swe = self.lab / "swe"
+        for t in [f"s{i}" for i in range(105)] + board_setup.read(board_setup.LISTS["sample"]):
+            (swe / "tasks" / t).mkdir(parents=True)
+            (swe / "tasks" / t / "task.toml").write_text("[environment]\ncpus = 1\n")
+        subprocess.run(["git", "init", "-q", str(swe)], check=True)
+        (self.lab / "cache/gateway-net.yaml").write_text("networks:\n  gw:\n    name: net\n")
+        (self.lab / "ab.py").write_text((self.lab / "ab.py").read_text().replace("sys.exit(", "ab.board_setup.unpinned = lambda names: []\nsys.exit("))
+        go = lambda code=1, **env: self.one("deepswe", "all", *self.build, HLAB_SWE=str(swe), code=code, **env)
+        self.assertIn("stopped between two tasks because of STOP_AFTER: 2 are finished; run again without it to go on", go(STOP_AFTER="2"))
+        self.assertEqual(len(self.ran()), 2)
+        self.assertIn("solved 1 of 2 finished of 113 planned", (self.lab / "jobs/pages/all/scores.md").read_text())
+        go(STOP_AFTER="2")  # the same number again: nothing more runs
+        self.assertEqual(len(self.ran()), 2)
+        self.assertIn("5 are finished", go(STOP_AFTER="5"))
+        self.assertEqual(len(self.ran()), 5)
+        self.assertIn("STOP_AFTER is a number of tasks", go(STOP_AFTER="two"))
+        (self.lab / "bin/harbor").write_text(HARBOR.replace("awl = arg", "(jobs / 'stop-all').touch() if job.endswith('-7-awl') else None\nawl = arg"))
+        self.assertIn("because of jobs/stop-all", go())  # without it the run goes on
+        self.assertEqual(len(self.ran()), 7)
+
+    def test_the_release_check(self):
+        pins, places = made_up(self.lab)
+        self.write_ab(pins)
+        env = {f"HLAB_{k}": str(v) for k, v in places.items()}
+        (self.lab / "cache/gateway-net.yaml").write_text("networks:\n  gw:\n    name: net\n")
+        commit = subprocess.run(["git", "-C", str(self.lab / "awl"), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.assertIn(f"nothing is drawn for {commit}", self.one("check", "rel", *self.build, code=2, **env))
+        self.assertFalse((self.lab / "scorecard/filled/rel.json").exists())
+        draw = release_check.make(self.lab, commit)
+        self.one("check", "rel", *self.build, **env)
+        exp, tasks = self.written("rel"), release_check.tasks(draw)
+        self.assertEqual((sorted(exp["tasks"]), exp["purpose"], [a["label"] for a in exp["arms"]], exp["setup"]), (sorted(tasks), "check", ["awl"], "local-llm"))
+        self.assertEqual(sorted(t for _, t in self.ran()), sorted(tasks))
+        pages = self.lab / "jobs/pages/rel"
+        scores, report = (pages / "scores.md").read_text(), (pages / "report.md").read_text()
+        lost = exp["tasks"][0]  # awl fails its first task
+        for title, part in (("Terminal-Bench 4.1", tasks[:4]), ("SWE-bench Multilingual 1.0", tasks[4:])):
+            self.assertIn(f"## {title}, awl: {len(part) - (lost in part)} of {len(part)} solved", scores)
+        self.assertIn(f"| {lost} | no |", scores)
+        self.assertTrue(report.startswith("**A release check, not a score."))
+        for text in (scores, report):
+            for word in ("Terminal-Bench 2.1", "DeepSWE", r"Pi\b", "%", "[Vv]erdict yet", "Overall", "public board", "interval "):
+                self.assertNotRegex(text.replace("No rate, no interval and", ""), word)
+        self.assertIn("goes on", self.one("check", "rel", *self.build, **env))
+        self.assertEqual(len(self.ran()), 14)
+        draw["oracle"][tasks[0]] = "fails"
+        with self.assertRaisesRegex(release_check.ab.Refused, "the model has run on these tasks"):
+            release_check.replace(self.lab, draw, tasks[0], "why")
+
+    def write_ab(self, pins):
+        """The stand-in for ab.py that takes the made-up datasets for the pinned ones."""
+        (self.lab / "ab.py").write_text((self.lab / "ab.py").read_text().replace("sys.exit(", "".join(
+            f"ab.board_setup.DATASETS[{k!r}] = ab.board_setup.DATASETS[{k!r}]._replace(pin={x.pin!r})\n" for k, x in pins.items()) + "sys.exit("))
+
     def removed(self):
         """The containers that were taken down, and the log starts anew."""
         log = self.lab / "docker.log"
@@ -204,7 +261,7 @@ class OneCommand(Lab):
         self.assertEqual(self.removed(), [])
 
     def test_what_is_refused(self):
-        for args in ([], ["shakedown", "a"], ["causes", "a", "list"], ["sample", "a"], ["else", "a"]):
+        for args in ([], ["shakedown", "a"], ["causes", "a", "list"], ["sample", "a"], ["check", "a"], ["else", "a"]):
             self.assertIn("scripts/local-llm.sh shakedown NAME BINARY COMMIT", self.one(*args, code=2))
         engine = (self.lab / "bin/docker").read_text()
         (self.lab / "bin/docker").write_text(re.sub("--top-k 64", "--top-k 40", engine))

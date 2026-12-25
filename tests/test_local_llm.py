@@ -147,14 +147,14 @@ class History(Prepared):
 
     def test_only_deepswe_loses_its_history_as_on_the_board(self):
         self.assertEqual(self.installed("keep"), ["own install"])
-        self.assertEqual(self.installed("strip"), ["own install", board_setup.STRIP])
+        self.assertEqual(self.installed("/testbed"), ["own install", board_setup.STRIP.replace("@REPO@", "/testbed")])
         (self.lab / "bin/harbor").write_text((self.lab / "bin/harbor").read_text().replace(
             'with open("ran.jsonl"', 'open("history", "a").write(os.environ["HLAB_HISTORY"] + " ")\nwith open("ran.jsonl"'))
         self.assertEqual(self.ab("run")[0], 0)
         self.assertEqual((self.lab / "history").read_text(), "keep " * 4)  # Terminal-Bench, awl and Pi alike
         with mock.patch.object(board_setup, "SWE", self.lab / "swe"):
             (self.lab / "swe/tasks/made-up").mkdir(parents=True)
-            self.assertEqual([board_setup.history(t) for t in ("made-up", "x")], ["strip", "keep"])
+            self.assertEqual([board_setup.history(self.lab, t) for t in ("made-up", "x")], ["/app", "keep"])
         rules = " ".join(versus.board_rules(["x"], 1, ["awl"])["text"])
         self.assertIn("A Terminal-Bench task keeps its /app/.git as it ships", rules)
 

@@ -6,7 +6,8 @@
 Terminal-Bench 2.1 has 88 tasks and a t interval, DeepSWE v1.0 has 113 and a Wilson interval, or a t interval with several attempts. The
 index is their mean. A score is given twice: strictly, where a task that is still without a verdict after one more try is not solved, and
 the board's way, which leaves it out. With several attempts a task counts with their mean.
-The same is given without the tasks awl was developed with. An experiment on tasks picked by hand gets no score.
+The same is given without the tasks awl was developed with. An experiment on tasks picked by hand gets no score. Neither does a release
+check, which says how many tasks of each dataset were solved, and which.
 It also writes LAB/jobs/pages/NAME/failures.md (the causes you fill in stay) and a page for each task that was not solved.
 """
 import argparse
@@ -20,7 +21,7 @@ import records
 import server
 
 FLOOR = {"tb": 85, "swe": 110}  # tasks with a verdict that the board asks for
-TITLE = {"tb": "Terminal-Bench 2.1", "swe": "DeepSWE v1.0"}
+TITLE = {k: x.title for k, x in board_setup.DATASETS.items()}
 # Pi 1.10.0 on Glimmer 1.5 UD-Q4_K_XL: the row muse15-q4 of index.json in the Space OpenEvals/local-llm-leaderboard, revision 4be7a6f4 of
 # 2026-12-25. The score with its 95% interval, and that of each attempt. A task counts with its mean over the attempts that were graded.
 PUBLISHED = {"tb": dict(score=(75.0, 66.8, 83.2), attempts=(74.7, 75.0)), "swe": dict(score=(67.8, 61.0, 74.7), attempts=(67.0, 69.0, 67.6))}
@@ -148,10 +149,24 @@ def effort_text(rows, kind, arm="awl"):
     out = [f"## Tokens and time, {arm}, {TITLE[kind]}", "", f"Means over {len(done)} tasks with a verdict: {mean(lambda r: r['tokens']):.0f} output tokens, "
            f"{mean(lambda r: r['prompt']):.0f} prompt tokens in {mean(lambda r: r['calls']):.0f} calls, {mean(lambda r: r['agent_s']) / 60:.1f} agent minutes, "
            f"of which {mean(lambda r: r['seconds']) / 60:.1f} in the model."
-           + (" Pi's first published attempt: 49553 output tokens and 28.6 agent minutes a task, with four tasks at a time on an H200." if kind == "swe" else " The board publishes neither for this benchmark."),
+           + (" Pi's first published attempt: 49553 output tokens and 28.6 agent minutes a task, with four tasks at a time on an H200." if kind == "swe" else " The board publishes neither for this benchmark." if kind == "tb" else ""),
            "", "Slowest:", "", "| Task | Agent min | In the model, min | Output tok | Calls | Solved |", "|---|---:|---:|---:|---:|---|"]
     for r in sorted(done, key=lambda r: -r["agent_s"])[:10]:
         out.append(f"| {r['task']} | {r['agent_s'] / 60:.1f} | {r['seconds'] / 60:.1f} | {r['tokens']} | {r['calls']} | {'yes' if r['passed'] else 'no'} |")
+    return "\n".join(out)
+
+
+def check_text(rows, kind, tasks, arm="awl"):
+    """What a release check found on one dataset."""
+    by = {r["task"]: r for r in rows}
+    got = [by.get(t) for t in tasks]
+    out = [f"## {TITLE[kind]}, {arm}: {sum(bool(r and r['passed']) for r in got)} of {len(tasks)} solved", "", "| Task | Solved | Agent min | In the model, min | Output tok | Calls |", "|---|---|---:|---:|---:|---:|"]
+    for t, r in zip(tasks, got):
+        if r is None or ab.is_open(r):
+            out.append(f"| {t} | not run yet | | | | |")
+            continue
+        solved = ("yes" if r["passed"] else "no" + (", its time ran out" if r["status"] == "timeout" else "")) if r["status"] in ab.SCORED else f"no verdict: {(r['reason'] or '').replace('|', '/')}"
+        out.append(f"| {t} | {solved} | {(r.get('agent_s') or 0) / 60:.1f} | {r['seconds'] / 60:.1f} | {r['tokens']} | {r['calls']} |")
     return "\n".join(out)
 
 
@@ -215,7 +230,13 @@ def main(argv=None):
             raise ab.Refused("the experiments ran different builds or settings, so they make no common score")
         for arm in builds:
             mine = [r for r in rows if r["arm"] == arm]
-            kinds = {"tb": [r for r in mine if not board_setup.is_swe(r["task"])], "swe": [r for r in mine if board_setup.is_swe(r["task"])]}
+            kinds = {k: [r for r in mine if board_setup.kind(r["task"]) == k] for k in board_setup.DATASETS}
+            if purpose == "check":
+                print(f"**{ab.PURPOSES[purpose]}**\n")
+                for k in kinds:
+                    if tasks := [t for t in planned[arm] if board_setup.kind(t) == k]:
+                        print(check_text(kinds[k], k, tasks, arm) + "\n")
+                continue
             if purpose:
                 print(f"## {arm}\n\n**{ab.PURPOSES[purpose]}**\n\nSolved: "
                       + (", ".join(r["task"] for r in mine if r["passed"]) or "none") + ". Not solved: " + (", ".join(r["task"] for r in mine if r["passed"] == 0) or "none")
@@ -225,7 +246,7 @@ def main(argv=None):
             for kind, rs in kinds.items():
                 if rs and (text := effort_text(rs, kind, arm)):
                     print(text + "\n")
-        print(server.section(engines) + "\n")
+        print(server.section(engines, purpose != "check") + "\n")
         print("\n".join(histories) + "\n\n" + ab.notes(rows))
         return int(lost)
     except (ab.Refused, OSError, ValueError) as e:

@@ -77,17 +77,17 @@ def told(text):
     return "; ".join(out)
 
 
-def rule(file=None):
-    """The line for an experiment's rules. `file`: the saved arguments, if there are any."""
+def rule(file=None, compare=True):
+    """The line for an experiment's rules. `file`: the saved arguments, if there are any. `compare`: with what is known of the board's server."""
     text = Path(file).read_text() if file else ""
-    return (RULE + told(text) + ". It is the same for every harness." if text.strip() else UNREAD) + " " + BOARD
+    return (RULE + told(text) + ". It is the same for every harness." if text.strip() else UNREAD) + (" " + BOARD if compare else "")
 
 
-def section(files):
+def section(files, compare=True):
     """For scores.md. files: {experiment's name: its server.txt}."""
     said = {name: told(f.read_text()) if f.is_file() and f.read_text().strip() else None for name, f in files.items()}
     lines = [f"- Here ({name}): " + (f"{x}. Read from the engine's own arguments." if x else "the engine's arguments were not recorded, so its settings are not known.") for name, x in said.items()]
-    return "\n".join(["## The model server", "", *lines, "- " + BOARD])
+    return "\n".join(["## The model server", "", *lines, *(["- " + BOARD] if compare else [])])
 
 
 def digits(text):
