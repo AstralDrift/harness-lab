@@ -54,7 +54,8 @@ exit 1
 class Awl(board_setup.NoHistory, AwlAgent):
     async def run(self, instruction, environment, context):
         """At its time limit awl is stopped with everything it started. Harbor ends only its own `docker exec` client there, and the grader
-        starts at once in the same container: awl went on asking the model and changing files under it. The board's runner stops its agent."""
+        starts at once in the same container: awl went on asking the model and changing files under it. The board's runner
+        stops its agent too, but only the process group of the agent's command."""
         try:
             await super().run(instruction, environment, context)
         except asyncio.CancelledError:

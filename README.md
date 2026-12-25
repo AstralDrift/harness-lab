@@ -217,7 +217,7 @@ scripts/local-llm.sh deepswe NAME BINARY COMMIT
 
 `WRITE_ONLY=1` in front writes the experiment, prints its rules and stops, so that they can be read before the first trial. `touch jobs/stop-NAME` ends a run after the current task. BINARY is a clean build of COMMIT, and `AWL_REPO` (default `~/Dev/awl`) the checkout that holds COMMIT and awl's Harbor adapter. The job numbers are the next free ones, or start at `--first-job N`.
 
-**For days.** A full run takes days, and one started in a terminal ends with that terminal. Let systemd hold it instead, in `~/.config/systemd/user/deepswe.service`:
+**For days.** A DeepSWE run takes days, and a run started in a terminal ends with that terminal. Let systemd hold it instead, in `~/.config/systemd/user/deepswe.service`:
 
 ```ini
 [Service]
@@ -256,7 +256,7 @@ StandardOutput=append:%h/deepswe.log
 | time | 2.5 times each task's limits, 3 times for building its container |
 | machine | 2 CPUs for a task that asks for up to 2, else 8, and 16 for two tasks. At least 8 GB of memory |
 | trials at once | one |
-| at the time limit | awl and everything it started in the container is stopped before the grader runs, as the board's runner stops its agent. Pi in a paired run is not: Harbor leaves it running, and `report.md` counts its late calls |
+| at the time limit | awl and everything it started in the container is stopped before the grader runs, also a service it left running for the grader. The board's runner stops only the process group of its agent's command, so on Terminal-Bench this can cost awl a task on which its time ran out. Pi in a paired run is not stopped: Harbor leaves it running, and `report.md` counts its late calls |
 
 **The model server.** Pi's published scores came from another server than ours, so a gap to them need not come from the harness. What ours runs is read from the engine's own arguments when a run starts: the model file, the speculative draft model, the key-value cache types, the context and the sampling. It is in the experiment's rules and at the end of `scores.md`, and `python3 scripts/server.py show jobs/pages/NAME/server.txt` prints it. It is not repeated here, because it can change between runs. `scripts/local-llm.sh` starts only with UD-Q4_K_XL, temperature 1.0, top_p 0.95 and top_k 64, and does not go on with an experiment on a server with other settings.
 
@@ -283,8 +283,9 @@ Otherwise each keeps its shipped defaults, and `ab.py` refuses an experiment tha
 - The shakedown says that the setup works, and which tasks to look at. awl was developed with those 20 tasks.
 - Pi on picked tasks helps to find causes. The tasks were picked because awl failed them, so Pi can only look better there.
 - One run next to Pi's published scores is not a paired comparison. Those are 75.0% on Terminal-Bench 2.1, the mean of two attempts at each task, and 67.8% on DeepSWE (95% interval 61.0 to 74.7), the mean of three. Ours is one attempt, and the board gives no results per task. Two equally good harnesses can lie about 9 points apart by luck.
-- The board leaves a task without a verdict out of its count. `scores.md` gives two scores: a strict one, where such a task is not solved, and one counted the board's way.
-- On DeepSWE awl can start a server in its container and reach it on localhost. The board's Pi could not: its sandbox blocks TCP to localhost while the agent works. [19 tasks](tasks/deepswe-localhost.txt) may be touched by that, and `scores.md` gives awl's score without them too.
+- The board leaves a task without a verdict out of its count, but counts a time limit as a miss. `scores.md` gives two scores: a strict one, where every task without a verdict is not solved, and one counted the board's way. The second may be a little too high: the board also grades an attempt that ends on a reply its server cannot parse, and here a task on which that happens twice is left out.
+- Here awl can start a server in its container and reach it on localhost. The board's Pi could not, on either benchmark: its sandbox blocks TCP to localhost while the agent works. On DeepSWE [19 tasks](tasks/deepswe-localhost.txt) may be touched by that, and `scores.md` gives awl's score without them too. On Terminal-Bench the number is not known, and there the board's Pi also reached the web only over HTTP and HTTPS through a filter.
+- The board scans passing DeepSWE trials for code that fetches the fix while the grader is online. This lab does not.
 - This is not the board's machine. It gives a task 16 GB of memory at least and runs four at a time. It also blocks the addresses where the benchmark's own sources lie, and here they are open: `records.py check` names every trial that asked for them.
 - Nothing here holds for another model, other weights or another effort.
 

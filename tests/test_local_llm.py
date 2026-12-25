@@ -650,8 +650,11 @@ class Rules(TestCase):
         self.assertNotIn("not run again", text(88, ["awl", "pi"], None))
         self.assertNotIn("60 pairs", text(88, ["awl", "pi"], None))
         self.assertIn("Settings: each harness is told the same window", text(88, ["awl"], None))
-        self.assertIn("as the board's runner stops its agent. Pi is not: Harbor leaves it running", text(88, ["awl", "pi"], None))
-        self.assertNotIn("Pi is not", text(88, ["awl"], None))
+        self.assertIn("also a service it left running for the grader. The board's runner stops only the process group of its agent's command. "
+                      "So on Terminal-Bench this can cost awl a task on which its time ran out. Pi is not stopped: Harbor leaves it running", text(88, ["awl", "pi"], None))
+        self.assertIn("The board's Pi could not, and it reached the web only over HTTP and HTTPS through a filter. How many tasks that touches is not known.", text(88, ["awl"], None))
+        self.assertIn("It leaves such a task out, unless the time had run out: that is a miss there. The board also grades an attempt that ends on a reply the server cannot parse", text(88, ["awl"], None))
+        self.assertNotIn("Pi is not stopped", text(88, ["awl"], None))
         self.assertNotIn("DeepSWE: v1.0", text(88, ["awl"], None))
 
     def test_what_is_written_down_for_deepswe(self):
@@ -660,6 +663,7 @@ class Rules(TestCase):
             for t in tasks:
                 (Path(tmp) / "tasks" / t).mkdir(parents=True)
             score, sample = (" ".join(versus.board_rules([*tasks, "x"], 1, ["awl"], purpose)["text"]) for purpose in (None, "shakedown"))
+            alone = " ".join(versus.board_rules(tasks, 1, ["awl"])["text"])
         self.assertIn("DeepSWE: v1.0, commit c33fa70 of https://github.com/datacurve-ai/deep-swe, with the board's changes to it (9dab38d, made by scripts/board_setup.py): "
                       "the agent is offline but for the model, the grader is online", score)
         self.assertIn("without that: narwhals-rolling-window-suite, skrub-duration-encoding, langchain-request-coalescing. "
@@ -667,6 +671,7 @@ class Rules(TestCase):
         self.assertIn("2 of these 3 tasks may be touched by that (tasks/deepswe-localhost.txt), and scores.md gives the score without them too.", score)
         self.assertIn("2 of these 3 tasks may be touched by that (tasks/deepswe-localhost.txt). ", sample)
         self.assertIn("the later commits themselves where git gc works", score)
+        self.assertEqual((score.count("Localhost on Terminal-Bench"), alone.count("Localhost on Terminal-Bench")), (1, 0))
 
     def test_awl_settings_are_all_listed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -720,6 +725,8 @@ class Scores(TestCase):
                       "Pi's figure is the mean of 2 attempts at each task (74.7, 75.0), ours of 1. "
                       "Two equally good harnesses lie up to 9 points apart by luck alone on these tasks, so this is too close to call.", text)
         self.assertIn("The rest is the luck of Pi's 2 attempts, which stays.", text)
+        self.assertIn("- Terminal-Bench 2.1: awl could use localhost inside the container and the board's Pi could not, and that Pi reached the web only over HTTP and HTTPS through a filter. "
+                      "How many tasks that touches is not known.", text)
         self.assertIn("more than luck explains", self.text(80))
         self.assertIn("No score before all have run", self.text(20, 20))
 
@@ -728,15 +735,18 @@ class Scores(TestCase):
         tasks = [f"n{i}" for i in range(88)]
         said = lambda known: index.score_text(rows, {"tb": tasks}, known=known)
         self.assertIn("of these, the 44 awl had never been run on | 100.0 |", said({t: int(i < 44) for i, t in enumerate(tasks)}))
-        self.assertIn("only 5 tasks that awl had never been run on, 5 solved", said({t: int(i < 83) for i, t in enumerate(tasks)}))
-        self.assertIn("there is no task that awl had never been run on", said(dict.fromkeys(tasks, 2)))
+        self.assertIn("only 5 tasks awl had never been run on, 5 solved", said({t: int(i < 83) for i, t in enumerate(tasks)}))
+        self.assertIn("there is no task awl had never been run on", said(dict.fromkeys(tasks, 2)))
 
     def test_a_task_without_a_verdict_is_not_solved(self):
         rows = [dict(task=f"n{i}", status="infra" if i < 4 else "scored", passed=None if i < 4 else 1) for i in range(88)]
         text = index.score_text(rows, {"tb": [f"n{i}" for i in range(88)]})
         self.assertIn("| Terminal-Bench 2.1, 88 tasks | 95.5 | 91.0 to 99.9 | 100.0 | 100.0 to 100.0 | 75.0 | 66.8 to 83.2 |", text)
         self.assertIn("+25.0 points, both counted the board's way, and +20.5 by the strict score", text)
-        self.assertIn("84 of 88 tasks have a verdict. The first score counts the others as not solved, and the board leaves such a task out. It shows no score under 85.", text)
+        self.assertIn("84 of 88 tasks have a verdict. The first score counts the others as not solved. "
+                      "The second leaves them out as the board does, but for a time limit, which is a miss there too. "
+                      "The board also grades an attempt that ends on a reply its server cannot parse, and here that is left out, so the second score may be a little too high. "
+                      "The board shows no score under 85.", text)
         rows[0]["reason"] = "no verifier result (AgentTimeoutError)"  # a miss on the board too
         self.assertIn("| 95.5 | 91.0 to 99.9 | 98.8 | 96.5 to 100.0 |", index.score_text(rows, {"tb": [f"n{i}" for i in range(88)]}))
 
@@ -751,7 +761,7 @@ class Scores(TestCase):
         tasks = index.LOCALHOST + [f"n{i}" for i in range(94)]
         text = index.score_text([dict(task=t, status="scored", passed=int(t in index.LOCALHOST or t < "n5")) for t in tasks], {"swe": tasks})
         self.assertIn("| DeepSWE v1.0, 113 tasks | 56.6 |", text)
-        self.assertIn("| of these, the 94 localhost does not touch | 47.9 |", text)
+        self.assertIn("| of these, the 94 not on the localhost list | 47.9 |", text)
         self.assertIn("19 tasks may be touched by that (tasks/deepswe-localhost.txt), so the score is given without them too.", text)
 
     def test_a_cause_that_was_filled_in_stays(self):

@@ -111,6 +111,8 @@ def board_rules(tasks, rounds, harnesses, purpose=None, known=None, settings=(),
            "no effort or sampling named in any request, 2.5 times each task's time limits.",
            server.rule(engine),
            *swe_rules(tasks, not purpose),
+           *(["Localhost on Terminal-Bench: here an agent can reach a server that it starts in its container. The board's Pi could not, and it reached the web only over HTTP and HTTPS through a filter. "
+              "How many tasks that touches is not known."] if not all(map(board_setup.is_swe, tasks)) else []),
            "Git history: on a DeepSWE task every remote, branch and tag later than the task's base commit is removed from /app/.git before the agent starts, and the later commits themselves where git gc works, "
            "for every harness, as the board's runner does it. "
            "A Terminal-Bench task keeps its /app/.git as it ships, for every harness, since the board's runner removes nothing there.",
@@ -118,8 +120,9 @@ def board_rules(tasks, rounds, harnesses, purpose=None, known=None, settings=(),
            "Settings: each harness is told the same window and the same longest reply, and otherwise keeps its shipped defaults, but for what is named here.", *settings,
            "A reply that the model server cannot parse: the board continues Pi's session, up to 5 times. Here nobody does that, and an attempt that ends on such a reply is spoiled and run once more."]
     if "awl" in harnesses:
-        out.append("Time limit: awl and everything it started in the container is stopped before the grader runs, as the board's runner stops its agent."
-                   + (" Pi is not: Harbor leaves it running, and the report counts its late calls." if "pi" in harnesses else ""))
+        out.append("Time limit: awl and everything it started in the container is stopped before the grader runs, also a service it left running for the grader. "
+                   "The board's runner stops only the process group of its agent's command. So on Terminal-Bench this can cost awl a task on which its time ran out."
+                   + (" Pi is not stopped: Harbor leaves it running, and the report counts its late calls." if "pi" in harnesses else ""))
     known, used = known or {}, [t for t in tasks if (known or {}).get(t)]
     out.append(f"Earlier use, by the trials saved in this lab: awl was run {sum(known.get(t, 0) for t in used)} times before on {len(used)} of these {len(tasks)} tasks, {sum(known.get(t, 0) for t in tasks if t in board_setup.worked_on())} of them on the "
                f"{sum(t in board_setup.worked_on() for t in tasks)} it was developed with. The report names each count, and a full run also gives the results on the tasks awl never saw, by themselves.")
@@ -136,7 +139,8 @@ def board_rules(tasks, rounds, harnesses, purpose=None, known=None, settings=(),
             f"{n} pairs on {len(tasks)} tasks: too close to call does not mean equal.", LOAD])
     return dict(rounds=rounds, text=out + [
         f"Tasks: the {len(tasks)} in this file, all of them, {rounds} attempt{'s' * (rounds > 1)} each. Builds and settings stay as they are here until the end.",
-        SECOND, "If that attempt is spoiled too, the task counts as not solved in the strict score. The board leaves such a task out of its count, and scores.md gives that score as well.", LOAD,
+        SECOND, "If that attempt is spoiled too, the task counts as not solved in the strict score. scores.md also gives a score counted the board's way. It leaves such a task out, unless the time had run out: that is a miss there. "
+        "The board also grades an attempt that ends on a reply the server cannot parse, so that score may be a little too high.", LOAD,
         "Stop: after the last task, whatever the results so far. A fault of the setup (three gaps in a row, a full disk, a lost proxy) or the file jobs/stop-NAME ends it earlier, and then it goes on where it stopped."])
 
 

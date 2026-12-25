@@ -73,7 +73,8 @@ def cells(x):
 
 
 def graded(rs):
-    """What the board has of a task: its attempts with a verdict. A time limit without one is a miss there, and any other is left out."""
+    """What the board has of a task: its attempts with a verdict. A time limit without one is a miss there, and any other is left out.
+    (It also grades an attempt that ended on a reply its server could not parse. Here that is spoiled, and left out: score_text() says so.)"""
     return [r["passed"] or 0 for r in rs if r["status"] in ab.SCORED or r.get("reason") == "no verifier result (AgentTimeoutError)"]
 
 
@@ -104,16 +105,19 @@ def score_text(rows, wanted, arm="awl", known=None, planned=None):
         strict, board = mine[kind] = scores(kind, by)
         pi, attempts = published(kind), PUBLISHED[kind]["attempts"]
         out.append(f"| {TITLE[kind]}, {len(tasks)} tasks | {cells(strict)} | {cells(board)} | {cells(pi)} |")
-        for skip, what in (*([(LOCALHOST, "localhost does not touch")] if kind == "swe" else []), (board_setup.worked_on(), "awl was not developed with"), *([] if known is None else [({*board_setup.worked_on(), *(t for t, n in known.items() if n)}, "awl had never been run on")])):
+        for skip, what in (*([(LOCALHOST, "not on the localhost list")] if kind == "swe" else []), (board_setup.worked_on(), "awl was not developed with"), *([] if known is None else [({*board_setup.worked_on(), *(t for t, n in known.items() if n)}, "awl had never been run on")])):
             fresh = {t: rs for t, rs in by.items() if t not in skip}
             if not fresh:
-                lines.append(f"- {TITLE[kind]}: there is no task that {what}.")
+                lines.append(f"- {TITLE[kind]}: there is no task {what}.")
             elif len(fresh) < 10:
-                lines.append(f"- {TITLE[kind]}: only {len(fresh)} tasks that {what}, {sum(sum(r['passed'] or 0 for r in rs) / len(rs) for rs in fresh.values()):g} solved. Too few for a score of their own.")
+                lines.append(f"- {TITLE[kind]}: only {len(fresh)} tasks {what}, {sum(sum(r['passed'] or 0 for r in rs) / len(rs) for rs in fresh.values()):g} solved. Too few for a score of their own.")
             elif len(fresh) < len(tasks):
                 out.append(f"| of these, the {len(fresh)} {what} | {' | '.join(map(cells, scores(kind, fresh)))} | not published | |")
-        if touched := len(by.keys() & set(LOCALHOST)):
-            lines.append(f"- {TITLE[kind]}: {arm} could use localhost inside the container and the board's Pi could not. {touched} tasks may be touched by that (tasks/deepswe-localhost.txt), "
+        could = f"- {TITLE[kind]}: {arm} could use localhost inside the container and the board's Pi could not"
+        if kind == "tb":
+            lines.append(could + ", and that Pi reached the web only over HTTP and HTTPS through a filter. How many tasks that touches is not known.")
+        elif touched := len(by.keys() & set(LOCALHOST)):
+            lines.append(f"{could}. {touched} tasks may be touched by that (tasks/deepswe-localhost.txt), "
                          "so the score is given without them too. The board publishes no results per task, so there is no such figure for Pi.")
         got = board or strict
         apart = [x[0] - pi[0] for x in (got, strict)]
@@ -127,8 +131,9 @@ def score_text(rows, wanted, arm="awl", known=None, planned=None):
         if runs == 1:
             lines.append(f"- One more run here would narrow that to {chance(kind, 2):.0f} points, two more to {chance(kind, 3):.0f}. The rest is the luck of Pi's {len(attempts)} attempts, which stays.")
         if judged < len(tasks):
-            lines.append(f"- {TITLE[kind]}: {judged} of {len(tasks)} tasks have a verdict. The first score counts the others as not solved, and the board leaves such a task out."
-                         + (f" It shows no score under {FLOOR[kind]}." if judged < FLOOR[kind] else ""))
+            lines.append(f"- {TITLE[kind]}: {judged} of {len(tasks)} tasks have a verdict. The first score counts the others as not solved. The second leaves them out as the board does, but for a time limit, which is a miss there too. "
+                         "The board also grades an attempt that ends on a reply its server cannot parse, and here that is left out, so the second score may be a little too high."
+                         + (f" The board shows no score under {FLOOR[kind]}." if judged < FLOOR[kind] else ""))
     if len(mine) == 2:
         both = [index(tb, swe) if tb and swe else None for tb, swe in zip(mine["tb"], mine["swe"])]
         out.append(f"| Index, the mean of both | {' | '.join(map(cells, both))} | {cells(index(published('tb'), published('swe')))} |")
