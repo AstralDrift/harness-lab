@@ -37,9 +37,9 @@ def cpu_policy(environment):
     return policy if cpus is None else f"{policy}, {cpus} CPUs"
 
 
-# SWE-bench Multilingual's grader is a Python program that uv runs. Neither its own crash nor uv's failure is a verdict (Harbor issue 3631), and
-# both are written down as reward 0. No task here is in Python, so such a line is never the task's own.
-CRASHED = re.compile(r'^\s*File "[^"\n]*/site-packages/(?:modal|swebench)/|\buvx?: (?:command )?not found|^\s*(?:error:|×) (?:Failed to (?:fetch|download|install)|Request failed)', re.M)
+# SWE-bench Multilingual's grader is a Python program, parser.py, that uv runs. Neither its own crash nor uv's failure is a verdict (Harbor issue
+# 3631), and both are written down as reward 0. No task here is in Python, so such a line is never the task's own.
+CRASHED = re.compile(r'^\s*File "[^"\n]*/site-packages/(?:modal|swebench)/|^Traceback \(most recent call last\):\n  File "[^"\n]*parser\.py", line|^ModuleNotFoundError: No module named \'swebench|\buvx?: (?:command )?not found|^\s*(?:error:|×) (?:Failed to (?:fetch|download|install)|Request failed)', re.M)
 SETUP_FAILURE = re.compile(r"curl: \(\d+\)|failed to download|Could not resolve host|Temporary failure|Failed to fetch")
 
 

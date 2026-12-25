@@ -292,7 +292,8 @@ class Grader(TestCase):
                 (trial / "result.json").write_text(json.dumps(dict(task_name=name)))
                 (trial / "verifier/test-stdout.txt").write_text(text)
                 return score.verifier_never_ran(trial)
-            for text in (SWEBENCH_CRASH, "test.sh: line 3: uv: command not found\n", "error: Failed to fetch: `https://pypi.org/simple/swebench/`\n"):
+            for text in (SWEBENCH_CRASH, "test.sh: line 3: uv: command not found\n", "Traceback (most recent call last):\n  File \"/x/parser.py\", line 9, in <module>\nKeyError: 1\n", "ModuleNotFoundError: No module named 'swebench'\n",
+                         "error: Failed to fetch: `https://pypi.org/simple/swebench/`\n"):
                 self.assertTrue(never("jqlang__jq-2650", text), text)
             for text in ("3 tests failed\n", "curl: (7) Failed to connect\n", "Traceback (most recent call last):\n  File \"tests/run-tests.py\", line 3\n",
                          "/x/site-packages/swebench/harness/run_evaluation.py:270: SyntaxWarning: 'return' in a 'finally' block\n"):
