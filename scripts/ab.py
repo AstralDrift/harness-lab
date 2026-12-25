@@ -245,7 +245,7 @@ def wait(problem, job, exp, jobs):
         halt(exp, jobs, f"while it waited before {job}")
         if why != said or time.monotonic() - told >= WAIT_SAY:
             told, said = time.monotonic(), why
-            print(f"{time.strftime('%F %R')} waiting before {job}: {why}. jobs/stop-{exp['name']} ends the wait and frees the server's network", flush=True)
+            print(f"{time.strftime('%F %R')} waiting before {job}: {why}. jobs/stop-{exp['name']} ends the wait", flush=True)
         time.sleep(WAIT_ASK)
     return told is not None
 

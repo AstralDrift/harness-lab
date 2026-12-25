@@ -292,7 +292,7 @@ fake_trials.trial(pathlib.Path("jobs"), job, task, "pass" if up else "fail", cal
         self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl"])  # and no JOB-again against a dead engine
         self.assertEqual(code, 1)
         self.assertIn("stopped while it waited before awl-verify-500-awl-again", err)
-        self.assertIn("waiting before awl-verify-500-awl-again: the model server does not answer (status 502)\n", out)
+        self.assertIn("waiting before awl-verify-500-awl-again: the model server does not answer (status 502). ", out)
         self.assertNotIn("127.0.0.1", out + err)
         self.assertIn("To be run again when the run goes on: awl-verify-500-awl x", self.ab("report")[1])
         stop.unlink()

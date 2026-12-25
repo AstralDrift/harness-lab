@@ -139,7 +139,7 @@ def board_rules(tasks, rounds, harnesses, purpose=None, known=None, settings=(),
             f"{n} pairs on {len(tasks)} tasks: too close to call does not mean equal.", LOAD])
     return dict(rounds=rounds, text=out + [
         f"Tasks: the {len(tasks)} in this file, all of them, {rounds} attempt{'s' * (rounds > 1)} each. Builds and settings stay as they are here until the end.",
-        SECOND, "If that attempt is spoiled too, the task counts as not solved in the strict score. scores.md also gives a score counted the board's way. It leaves such a task out, unless the time had run out: that is a miss there at once, and here only when the second attempt has no verdict either. "
+        SECOND, "If that attempt is spoiled too, the task counts as not solved in the strict score. scores.md also gives a score counted the board's way. It leaves such a task out, unless the time had run out: that is a miss there at once, and here when the second attempt's time runs out without a verdict too. "
         "The board also grades an attempt that ends on a reply the server cannot parse, so that score may be a little too high.", LOAD,
         "Stop: after the last task, whatever the results so far. A fault of the setup (three gaps in a row, a full disk, a lost proxy) or the file jobs/stop-NAME ends it earlier, and then it goes on where it stopped."])
 

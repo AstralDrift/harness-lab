@@ -365,7 +365,7 @@ class Run(Lab):
         with on_wait(lambda: naps.append(1)), mock.patch.object(ab, "other_harbor", lambda: len(naps) < 2):
             code, out, err = self.ab("run")
         self.assertEqual((code, err, len(self.ran()), len(naps)), (0, "", 6, 2))
-        self.assertEqual(out.count("waiting before awl-verify-500-old: another harbor run is using the model slot\n"), 1)
+        self.assertEqual(out.count("waiting before awl-verify-500-old: another harbor run is using the model slot. "), 1)
         self.assertEqual((self.lab / "docker.log").read_text().splitlines().count("ps -q"), 1)  # leftovers are looked for once the other has ended
 
     def test_the_stop_file_ends_a_wait(self):
@@ -384,7 +384,7 @@ class Wait(TestCase):
             self.assertFalse(ab.wait(lambda: None, "JOB", dict(name="t"), Path("/nowhere")))
         self.assertEqual((waited, clock[-1]), (True, 9000))
         self.assertEqual([x.split(" ", 2)[2] for x in out.getvalue().splitlines()], [
-            f"waiting before JOB: {x}. jobs/stop-t ends the wait and frees the server's network" for x in ("another run", "no answer", "no answer", "no answer")])
+            f"waiting before JOB: {x}. jobs/stop-t ends the wait" for x in ("another run", "no answer", "no answer", "no answer")])
 
     def test_a_dead_proxy_is_not_waited_for(self):
         with mock.patch.object(ab, "answers", return_value="no answer"), mock.patch.object(ab, "reach", return_value=None) as reach:
