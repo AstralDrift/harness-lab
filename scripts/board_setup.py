@@ -264,6 +264,7 @@ def harbor_args(lab, task, proxy_ip=None):
         return [*args, "--extra-docker-compose", str(gateway)]
     net = re.search(r"^    name: (\S+)$", gateway.read_text(), re.M)[1]  # offline but for the proxy
     file = ROOT / "cache/offline-net.yaml"
+    file.parent.mkdir(exist_ok=True)
     file.write_text((ROOT / "compose/offline-net.yaml.in").read_text().replace("@NET@", net))
     return [*args, "--extra-docker-compose", str(file), *(["--allow-agent-host", proxy_ip] if proxy_ip else [])]
 
