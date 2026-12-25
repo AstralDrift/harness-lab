@@ -61,13 +61,18 @@ until flock -n "$LAB/jobs/wide10.lock" true; do
   told=1; sleep 10
 done
 # However it ends, its proxy and relay go: they sit on the model server's Docker network, and the server cannot be started again before
-# they have left it. Harbor keeps the model slot until it has cleared up after itself. If another batch has it, that batch may use them.
+# they have left it. Harbor keeps the model slot until it has cleared up after itself. If another batch has it, or a Harbor run of another
+# checkout is alive, that one may use them: their names are the same everywhere on the machine.
 own=
-# shellcheck disable=SC2329 # the trap calls it
 down() {
-  # shellcheck disable=SC2016 # $1 is the inner shell's
-  flock -w 240 "$LAB/jobs/wide10.lock" sh -c 'scripts/record-up.sh --down; [ -z "$1" ] || scripts/proxy-up.sh --down' sh "$own" ||
+  exec 9>>"$LAB/jobs/wide10.lock"
+  if flock -w 240 9 && ! pgrep -f "bin/harbor run" >/dev/null; then
+    scripts/record-up.sh --down
+    [ -z "$own" ] || scripts/proxy-up.sh --down
+  else
     echo "local-llm: the model slot is in use, so the proxy and the relay were left running" >&2
+  fi
+  exec 9>&-
 }
 mkdir -p "$pages"
 if [ -n "$WEIGHTS" ]; then
@@ -90,6 +95,8 @@ set -a
 . "$LAB/cache/recorded-$name.env"
 set +a
 python3 -u "$AB" run "$exp" --lab "$LAB"; code=$?
+down # now and not after the pages: a run that waits for the slot starts its own under the same names
+trap - EXIT
 bad=0
 python3 scripts/records.py check "$exp" --lab "$LAB" || bad=1
 python3 scripts/records.py pages "$exp" --lab "$LAB" || bad=1
