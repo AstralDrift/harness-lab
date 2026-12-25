@@ -161,12 +161,12 @@ def failures_text(rows, lab, before=""):
             continue
         try:
             calls = records.trace(r, lab) if "window" in r else []
-        except (ab.Refused, OSError):
+        except Exception:  # whatever is wrong with one record, the others and the score stay
             calls = []
         key = r["task"], r["job"]
         end = records.ending(r, calls) if r["status"] in ab.SCORED else f"no verdict: {r['reason']}"
         out.append(f"| {r['task']} | {r['job']} | {end.replace('|', '/')} | {r['calls']} | {sum(len(c['failed']) for c in calls)} | {r['tokens']} | {(r.get('agent_s') or 0) / 60:.1f} | "
-                   f"{len(r['failed_tests'])} | {old.get(key) or '?'} |")
+                   f"{len(r['failed_tests']) or '?'} | {old.get(key) or '?'} |")
     return "\n".join(out) + "\n"
 
 
@@ -175,7 +175,7 @@ def main(argv=None):
     p.add_argument("experiments", nargs="+", type=Path)
     p.add_argument("--lab", type=Path, default=Path(__file__).resolve().parents[1])
     o = p.parse_args(argv)
-    lab, rows, builds, purpose, known, planned, histories, engines = o.lab.resolve(), [], {}, None, {}, {}, [], {}
+    lab, rows, builds, purpose, known, planned, histories, engines, lost = o.lab.resolve(), [], {}, None, {}, {}, [], {}, False
     try:
         for file in o.experiments:
             exp, got = ab.measured(file, lab)
@@ -199,7 +199,12 @@ def main(argv=None):
             file.write_text(failures_text(got, lab, file.read_text() if file.is_file() else ""))
             for r in got:
                 if r["status"] in ab.SCORED and not r["passed"] and records.logs(r, lab)[0].is_file():
-                    (pages / f"{r['task']}-{r['job']}.md").write_text("\n".join([f"# {r['task']}, not solved", "", *records.story(r, records.trace(r, lab), records.guard(r, lab))]) + "\n")
+                    page = pages / f"{r['task']}-{r['job']}.md"
+                    try:
+                        page.write_text("\n".join([f"# {r['task']}, not solved", "", *records.story(r, records.trace(r, lab), records.guard(r, lab))]) + "\n")
+                    except Exception as e:  # as in failures_text()
+                        lost = True
+                        print(f"No page for {r['task']} ({page.relative_to(lab)}): {e if isinstance(e, ab.Refused) else type(e).__name__}\n")
             print(f"Not solved, with causes to fill in: {file.relative_to(lab)}\n")
         if any(len(b) != 1 for b in builds.values()):
             raise ab.Refused("the experiments ran different builds or settings, so they make no common score")
@@ -217,7 +222,7 @@ def main(argv=None):
                     print(text + "\n")
         print(server.section(engines) + "\n")
         print("\n".join(histories) + "\n\n" + ab.notes(rows))
-        return 0
+        return int(lost)
     except (ab.Refused, OSError, ValueError) as e:
         print(f"index: {e}", file=sys.stderr)
         return 1

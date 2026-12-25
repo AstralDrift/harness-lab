@@ -516,6 +516,20 @@ class Unfinished(Prepared):
         self.assertNotIn("|", text)
 
 
+class Pages(Prepared):
+    def test_a_page_that_cannot_be_made_does_not_cost_the_rest(self):
+        self.exp["purpose"] = "shakedown"
+        (self.lab / "outcomes.json").write_text(json.dumps({"500-awl": "fail"}))
+        self.assertEqual(self.ab("run")[0], 0)
+        (self.lab / "jobs/bodies").mkdir()
+        (self.lab / "jobs/bodies/awl-verify-500-awl.jsonl").touch()  # the proxy counted two calls
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = index.main([str(self.lab / "exp.json"), "--lab", str(self.lab)])
+        self.assertEqual(code, 1)
+        self.assertIn("No page for x (jobs/pages/t/x-awl-verify-500-awl.md): awl-verify-500-awl: requests and proxy log differ", out.getvalue())
+        self.assertIn("Solved: y. Not solved: x. No verdict: none.", out.getvalue())
+
+
 class Watched(Setup):
     def test_the_load_is_kept_and_a_busy_machine_named(self):
         quiet = dict(start=3.0, end=4.0, mean=5.0, peak=30.0, least_free_gb=6.0)
@@ -730,6 +744,7 @@ class Scores(TestCase):
         self.assertIn("| t | j | no verdict: r | 3 | 0 | 5 | 1.0 | 1 | ? |", first)
         again = index.failures_text([row], Path("/"), first.replace("| ? |", "| looped on a build |"))
         self.assertIn("| 1 | looped on a build |", again)
+        self.assertIn("| 1.0 | ? | ? |", index.failures_text([dict(row, failed_tests=[])], Path("/")))  # no list of tests is not zero tests
 
 
 class Nudges(TestCase):
