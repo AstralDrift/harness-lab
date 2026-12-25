@@ -217,6 +217,26 @@ scripts/local-llm.sh deepswe NAME BINARY COMMIT
 
 `WRITE_ONLY=1` in front writes the experiment, prints its rules and stops, so that they can be read before the first trial. `touch jobs/stop-NAME` ends a run after the current task. BINARY is a clean build of COMMIT, and `AWL_REPO` (default `~/Dev/awl`) the checkout that holds COMMIT and awl's Harbor adapter. The job numbers are the next free ones, or start at `--first-job N`.
 
+**For days.** A full run takes days, and one started in a terminal ends with that terminal. Let systemd hold it instead, in `~/.config/systemd/user/deepswe.service`:
+
+```ini
+[Service]
+Slice=background.slice
+OOMPolicy=continue
+TimeoutStopSec=300
+WorkingDirectory=%h/harness-lab
+Environment=AWL_REPO=%h/awl PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/harness-lab/scripts/local-llm.sh deepswe NAME BINARY COMMIT
+StandardOutput=append:%h/deepswe.log
+```
+
+- Start, and go on after any end: `systemctl --user daemon-reload`, then `systemctl --user start deepswe`. Finished tasks are not run again. The unit does not start by itself after a reboot: start the model first, with the same settings, then the unit.
+- Pause: `touch jobs/stop-NAME`. The run ends after the current task, usually within the hour, at worst after some hours, since one DeepSWE task may take 3.75 hours and its grading 1.25 more. To go on, remove the file and start the unit.
+- At once: `systemctl --user stop deepswe`. That loses the current attempt and nothing else. It uses up no try and runs again.
+- While it runs, no other program should use the model. It has one slot, and the time awl waits for it counts against the task's limit.
+- If the model server has gone, the run waits. To start the server anew and not only its container, end the run with the stop file first: the proxy and the relay sit on the server's Docker network until then.
+- Only after some 25 of the 113 tasks can an end be foretold. The slow tasks were left out of the 8 of `sample`, so their time is a lower bound.
+
 | Result | Place |
 | --- | --- |
 | scores, or for the first two modes what was solved | `jobs/pages/NAME/scores.md` |

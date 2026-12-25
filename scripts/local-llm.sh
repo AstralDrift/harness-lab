@@ -63,8 +63,9 @@ done
 # However it ends, its proxy and relay go: they sit on the model server's Docker network, and the server cannot be started again before
 # they have left it. Harbor keeps the model slot until it has cleared up after itself. If another batch has it, that batch may use them.
 own=
+# shellcheck disable=SC2329 # the trap calls it
 down() {
-  # shellcheck disable=SC2016
+  # shellcheck disable=SC2016 # $1 is the inner shell's
   flock -w 240 "$LAB/jobs/wide10.lock" sh -c 'scripts/record-up.sh --down; [ -z "$1" ] || scripts/proxy-up.sh --down' sh "$own" ||
     echo "local-llm: the model slot is in use, so the proxy and the relay were left running" >&2
 }
