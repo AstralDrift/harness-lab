@@ -209,13 +209,15 @@ scripts/local-llm.sh full NAME BINARY COMMIT
 scripts/local-llm.sh full NAME --harness pi
 scripts/local-llm.sh full NAME BINARY COMMIT --harness awl pi
 # DeepSWE: 8 tasks to check the setup, never a score, then all 113
-scripts/board_setup.py prepare
+scripts/board_setup.py prepare swe
 scripts/board_setup.py images all
 scripts/local-llm.sh sample NAME BINARY COMMIT
 scripts/local-llm.sh deepswe NAME BINARY COMMIT
+# 14 tasks that a release's commit draws, never a score: see "Release check"
+scripts/local-llm.sh check NAME BINARY COMMIT
 ```
 
-`WRITE_ONLY=1` in front writes the experiment, prints its rules and stops, so that they can be read before the first trial. `touch jobs/stop-NAME` ends a run after the current task. BINARY is a clean build of COMMIT, and `AWL_REPO` (default `~/Dev/awl`) the checkout that holds COMMIT and awl's Harbor adapter. The job numbers are the next free ones, or start at `--first-job N`.
+`WRITE_ONLY=1` in front writes the experiment, prints its rules and stops, so that they can be read before the first trial. `touch jobs/stop-NAME` ends a run after the current task, and `STOP_AFTER=N` in front ends it by itself after N finished tasks, those of earlier starts included. The same command without it goes on. BINARY is a clean build of COMMIT, and `AWL_REPO` (default `~/Dev/awl`) the checkout that holds COMMIT and awl's Harbor adapter. The job numbers are the next free ones, or start at `--first-job N`.
 
 **For days.** A DeepSWE run takes days, and a run started in a terminal ends with that terminal. Let systemd hold it instead, in `~/.config/systemd/user/deepswe.service`:
 
@@ -262,7 +264,7 @@ StandardOutput=append:%h/deepswe.log
 
 The board publishes its runner ([harbor-hf-jobs](https://github.com/NielsRogge/harbor-hf-jobs), read at d6dac67). For this row it starts llama.cpp b13119 with the UD-Q4_K_XL file of unsloth/Muse-Glimmer-1.5-30B-GGUF, 262,144 tokens for each of four slots, temperature 1.0 and top_p 0.95. It names no top_k, no draft model and no key-value cache type. What its server really ran with for these three is not known to us. A draft model changes the speed, and with it what fits into a time limit. A smaller cache type or another top_k can change the replies.
 
-**DeepSWE's version.** The board runs v1.0 with its own network settings, all 113 tasks, and so does this lab: commit c33fa70, with the board's changes 9dab38d (`scripts/board_setup.py prepare`). The agent is offline but for the model, and the grader is online. The grading of three tasks is repaired, since their own reference solutions fail without that: `narwhals-rolling-window-suite`, `skrub-duration-encoding` and `langchain-request-coalescing`. The grader looks at the files as the agent leaves them, so nothing has to be committed. A score on v1.1 or on the 108 tasks that other boards count is on another task set and is not the same measure.
+**DeepSWE's version.** The board runs v1.0 with its own network settings, all 113 tasks, and so does this lab: commit c33fa70, with the board's changes 9dab38d (`scripts/board_setup.py prepare swe`). The agent is offline but for the model, and the grader is online. The grading of three tasks is repaired, since their own reference solutions fail without that: `narwhals-rolling-window-suite`, `skrub-duration-encoding` and `langchain-request-coalescing`. The grader looks at the files as the agent leaves them, so nothing has to be committed. A score on v1.1 or on the 108 tasks that other boards count is on another task set and is not the same measure.
 
 **Git history.** On a DeepSWE task, every remote, branch and tag later than the task's base commit is removed from `/app/.git` before the agent starts, and the later commits themselves where `git gc` works, for every harness, as the board's runner does. By the board's notes `git gc` fails on `goreleaser-retry-publish-auditing` and `opa-rego-rule-profiling`. On a Terminal-Bench task the repository stays as the task ships it, because the board's runner removes nothing there.
 
@@ -290,6 +292,37 @@ Otherwise each keeps its shipped defaults, and `ab.py` refuses an experiment tha
 - Nothing here holds for another model, other weights or another effort.
 
 **Time.** About 2.5 to 4.5 hours for the 20 tasks, from what the 13-task lists [below](#task-lists) are estimated at. A full run takes at least 10 to 19 hours for one harness and twice that paired, since the longest tasks are not in those lists. All of this is an estimate: no run under this setup has finished yet, and a task that runs into its limit takes 2.5 times as long as before.
+
+### Release check
+
+awl alone on 14 tasks it was not developed with, one attempt each, under the setup above: the same proxy, relay, records, second try, disk and load rules. It asks whether a release is broken somewhere that the development tasks do not show.
+
+```bash
+COMMIT=$(git -C "$AWL_REPO" rev-parse RELEASE)          # all 40 digits
+scripts/board_setup.py prepare                          # the datasets: 457 MB to download for Terminal-Bench 4.1, 900 MB on disk
+scripts/release_check.py draw "$COMMIT"                 # prints the whole order and the drawn tasks
+scripts/board_setup.py images TASK ...                  # the drawn ones, their graders' too: without this the download counts against a time limit
+scripts/release_check.py oracle NAME                    # no model: does each task's own reference solution pass on this machine?
+scripts/release_check.py replace TASK REASON            # only for one that failed in 2 oracle runs or got no verdict in 3, and only before the model has run
+scripts/local-llm.sh check NAME BINARY "$COMMIT"
+```
+
+| Part | Eligible | Drawn | Time | Network |
+| --- | ---: | ---: | --- | --- |
+| [Terminal-Bench 4.1](tasks/release-terminal-bench-4.1.txt), the prebuilt release | 37 | 4 | the task's own limits, 8 hours for the agent | the agent is online |
+| [SWE-bench Multilingual 1.0](tasks/release-swebench-multilingual.txt): C, C++, Java, PHP, Ruby | 169 | 2 per language | 2.5 times the task's limits, about 2 hours | the agent offline, the grader online |
+
+**The draw.** The eligible tasks are sorted by the SHA-256 of `COMMIT/PART/TASK`, and the first ones are taken. So the release's commit chooses, nobody else, and anyone can repeat it. The two lists say what was left out and why. There is no second draw. A task is replaced by the next of its group only when its own reference solution was graded and failed in two separate runs of `oracle`, or when three runs of it gave no verdict. One run without a network is not enough. After any run of a model on any of the drawn tasks, whatever for, none is replaced. That is read from the records and the trials in this lab. The reason and the outcome of every `oracle` run are kept and stand in the rules. The draw lies in `scorecard/filled/draws/`.
+
+**The two datasets.** `prepare` puts each in a git repository of its own under `cache/`, with a commit that is the same on every machine. Terminal-Bench 4.1 grades in a second container. Harbor gives it the same CPUs and memory and leaves our network file out. On a SWE-bench task all later git history is removed from `/testbed` before the agent starts, as in `/app` on DeepSWE. Its grader is held at Python 3.13, since on 3.15 it can crash and leave a 0 behind ([Harbor issue 3631](https://github.com/harbor-framework/harbor/issues/3631)).
+
+**No verdict.** Nothing that the agent's code can cause may give it a second try, so in doubt a task counts as not solved. On SWE-bench a 0 is no verdict only when the end of the grader's log shows that the grading program never began: uv was missing, a download of uv's failed, or an import did. A crash while it reads the tests' output is a miss. On Terminal-Bench 4.1 every verdict stands, since its graders download nothing. On both, a grader that ran out of time or left no reward is a miss too. This holds for these two datasets alone.
+
+**Published solutions.** On Terminal-Bench 4.1 the agent is online, and solutions of its tasks are published. Nothing here keeps awl from reading them. `scores.md` has a column for each task that names the benchmark's sources the agent asked for, and none of their text. It finds only names that it knows, so "no" is no proof. Read the trial before such a solve counts for anything.
+
+**The result.** `scores.md` says for each dataset how many of its tasks were solved, which, and how long each took. It counts the attempts without a verdict and names each.
+
+**What it cannot show.** How good awl is, or whether it is better than its last release: 14 tasks with one attempt each differ by several solves through luck alone, and another release draws other tasks. Nor anything about another harness or a board's score, since the 37 and the 169 tasks are chosen by what this machine and this model can run. Both datasets are public, so the model may have seen their tasks. SWE-bench's images are named by a tag and not by digest, so they can change.
 
 ### Before the first run
 

@@ -39,13 +39,14 @@ from functools import lru_cache
 from pathlib import Path
 
 import board_setup
-from score import _ts, paired_bootstrap, read_list, verifier_never_ran
+from score import _ts, grader_gave_up, paired_bootstrap, read_list, verifier_never_ran
 
 COUNTS = ("calls", "tokens", "seconds", "prompt", "cached")
 IDENTITY = ("arm", "task", "sha256", "env", "model", "effort", "adapter_sha256", "patch_sha256", "rules_sha256")
 SCORED = ("scored", "timeout")
 PURPOSES = {"causes": "For finding causes, not a score. The tasks were picked by hand, so nothing here says which harness is better.",
-            "shakedown": "A shakedown, not a score. awl was developed with these tasks, so its results here say little about new ones."}
+            "shakedown": "A shakedown, not a score. awl was developed with these tasks, so its results here say little about new ones.",
+            "check": "A release check, not a score. A few tasks drawn at random, one attempt at each: it can show that something is broken, and not how good this version is."}
 BUSY_LOAD, BUSY_MEMORY = 16, 2  # a machine is busy above this 1-minute load (half of its 32 CPUs) or below this much free memory in GB
 BUSY = f"a 1-minute load above {BUSY_LOAD} at the start, at the end or on average (the machine has 32 CPUs, and the trial's own work counts), or less than {BUSY_MEMORY} GB of memory available at any time"
 MIN_PAIRS, MIN_TASKS = 6, 5  # the least evidence decide() accepts a change on
@@ -288,14 +289,16 @@ def recording():
         return False
 
 
-def unpinned(lab):
-    """How Harbor and the dataset differ from the pinned ones."""
-    out, data = [], lab / "cache/terminal-bench-2-1"
+def unpinned(lab, data=True):
+    """How Harbor and, if a task is from there (`data`), Terminal-Bench 2.1 differ from the pinned ones."""
+    out, need, data = [], data, lab / "cache/terminal-bench-2-1"
     say = lambda *args: subprocess.run(args, capture_output=True, text=True).stdout.strip()
     if not shutil.which("harbor"):
         out.append("harbor is not on PATH")
     elif (got := say("harbor", "--version")) != HARBOR:
         out.append(f"harbor is {got or 'without a version'}, not {HARBOR}")
+    if not need:
+        return out
     if not (data / ".git").exists() or (got := say("git", "-C", str(data), "rev-parse", "HEAD")) != DATASET:
         out.append(f"cache/terminal-bench-2-1 is not a checkout of {DATASET[:12]}")
     elif say("git", "-C", str(data), "status", "--porcelain"):
@@ -407,7 +410,7 @@ def check(exp, trials, state, lab, adapter):
         bad.append(problem)
     elif "rules" in exp and os.environ.get("HLAB_PROXY") and not recording():
         bad.append("requests and replies would not be kept: take HLAB_PROXY from scripts/record-up.sh")
-    bad += unpinned(lab)
+    bad += unpinned(lab, "setup" not in exp or "tb" in map(board_setup.kind, exp["tasks"]))
     if problem := no_room(lab):
         bad.append(problem)
     if "setup" in exp:
@@ -554,6 +557,8 @@ def measure(result, logged, effort=None, strict=True, faults=()):
         if effort == board_setup.EFFORT and any({"reasoning_effort", "reasoning", "temperature", "top_p", "top_k"} & set(c["sent"]) for c in calls) or \
                 effort not in (None, "", board_setup.EFFORT) and any(c["sent"].get("reasoning_effort") != effort for c in calls):
             raise ValueError("a call went out at another effort")
+        if reward is None and grader_gave_up(result.parent):
+            reward = 0
         if reward is None and (strict or exc != "AgentTimeoutError"):  # Harbor grades after its timeout too
             raise Spoiled(f"no verifier result ({exc or 'no exception'})")
         if reward is not None and reward < 1 and verifier_never_ran(result.parent):
@@ -676,7 +681,7 @@ def launch(t, lab, repo, lock):
         window = t["env"].get("WINDOW") or os.environ["HLAB_CTX"]
         agent = ["-m", "openai/" + t["model"], *(x.replace("WINDOW", window) for x in AGENTS[t["agent"]][1])]
     if "setup" in t:
-        env["HLAB_HISTORY"] = board_setup.history(t["task"])
+        env["HLAB_HISTORY"] = board_setup.history(lab, t["task"])
     cmd = ["harbor", "run", "--yes", "--job-name", t["job"], "--jobs-dir", str(lab / "jobs"),
            "-p", str(task_folder(t, lab, t["task"]).parent), "-n", "1", "-k", "1", "-r", "0" if fair(t) else "2", "-e", "docker",
            *place, *agent, "-i", t["task"]]
@@ -804,9 +809,17 @@ def next_attempt(t, row, jobs):
     return dict(t, job=t["job"] + "-again" + (f"-{len(more) + 1}" if more else ""), planned=t["job"], first=first, **(dict(more=more) if more else {}))
 
 
+def stop_after():
+    """STOP_AFTER: the number of finished tasks after which a run ends, as if the stop file had been laid while the last of them ran."""
+    text = os.environ.get("STOP_AFTER") or None
+    if text and not re.fullmatch(r"[1-9]\d*", text):
+        raise Refused("STOP_AFTER is a number of tasks, 1 or more")
+    return int(text) if text else math.inf
+
+
 def run(exp, trials, state_path, lab, repo, only=None):
     """`only`: the pairs to run now, by default all."""
-    jobs, gaps, before = lab / "jobs", 0, None
+    jobs, gaps, before, ended, most = lab / "jobs", 0, None, 0, stop_after()
     adapter = repo / "arena/harbor/awl_agent.py"
     with open(jobs / "wide10.lock", "a") as lock:
         try:
@@ -825,6 +838,9 @@ def run(exp, trials, state_path, lab, repo, only=None):
                 continue
             if t["pair"] != before:
                 halt(exp, jobs, "between two tasks")
+                ended += before is not None  # tasks that an earlier start of this run finished count too
+                if ended >= most:
+                    raise Refused(f"stopped between two tasks because of STOP_AFTER: {ended} are finished; run again without it to go on")
             before = t["pair"]
             row = state.get(job)
             if row and (row.get("closed") or (jobs / row["job"]).exists() or (jobs / "proxy" / (row["job"] + ".jsonl")).exists()):
@@ -1218,6 +1234,13 @@ def unseen_text(rows, exp, price):
     return f"Only the {len(tasks)} tasks awl had never been run on:\n\n" + board_text([r for r in rows if r["task"] in tasks], tasks, price, planned=sum(t in tasks for t in exp["tasks"]))
 
 
+def without_verdict(rows):
+    """For a release check: every attempt that got no verdict, the thrown-away ones too, counted and by name."""
+    ran = [dict(x, task=r["task"]) for r in rows for x in (*attempts(r), r) if x["status"] != "pending"]
+    lost = [x for x in ran if x["status"] not in SCORED]
+    return f"Attempts without a verdict: {len(lost)} of {len(ran)}" + "".join(f"\n- {x['job']} {x['task']}: {x['reason']}" for x in lost)
+
+
 def notes(rows, price=(0.15, 0.03, 0.5)):
     out = ["## Trials to read", ""]
     lost = [r for r in rows if r["status"] == "infra"]
@@ -1284,6 +1307,7 @@ def report(rows, ref=None, tasks=None, planned=None, price=(0.15, 0.03, 0.5), ex
         out[1:1] = ["Rules, fixed before the first trial (" + rules_hash(exp)[:12] + "):\n\n" + "\n".join("- " + x for x in exp["rules"]["text"]),
                     *([] if "purpose" in exp else [verdict(pair(x), exp, ref, x, price) for x in arms if x != ref])]
         out[:0] = [f"**{PURPOSES[exp['purpose']]}**"] if "purpose" in exp else []
+        out += [without_verdict(rows)] if exp.get("purpose") == "check" else []
         out.append(history(exp))
         if scored and "setup" in exp and "earlier" in exp:
             out.append(unseen_text(rows, exp, price))

@@ -25,6 +25,6 @@ A fetch that returned nothing does not count.
 ## Checks on every new pass
 
 - Run [atif-scan](https://github.com/huggingface/atif-scan) on harnesses that write ATIF.
-- awl's Harbor adapter now writes ATIF `agent/trajectory.json`. For older jobs, which lack it, search its session file and `agent/answer.md` for reads of `/tests`, `solution`, `reward`, and for fetches of the task's upstream repository.
+- awl's Harbor adapter now writes ATIF `agent/trajectory.json`. For older jobs, which lack it, search its session file and `agent/answer.md` (now `agent/answer.json`) for reads of `/tests`, `solution`, `reward`, and for fetches of the task's upstream repository.
 - A flagged pass is invalid. Add its trial name to the climb's invalid list and rescore with `scripts/score.py --invalid`.
 - If a candidate's gain comes from flagged passes, reject it and record why in the ledger with `--verdict rejected --reason`.

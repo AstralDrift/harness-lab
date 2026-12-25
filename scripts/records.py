@@ -21,7 +21,7 @@ import record
 SESSION = {"awl": "agent/state/awl/sessions/*.jsonl", "pi": "agent/pi/sessions/*.jsonl", "pi-board": "agent/pi/sessions/*.jsonl", "oppi": "agent/pi/sessions/*.jsonl",
            "goose": "agent/goose/xdg-data/goose/sessions/sessions.db"}
 FILES = ("result.json", "config.json", "lock.json", "trial.log", "agent/trajectory.json", "verifier/reward.txt", "verifier/test-stdout.txt")
-KNOWN = {part for f in (*FILES, "verifier/ctrf.json", "verifier/reward.json", "agent/awl.log", "agent/pi.txt") for part in f.split("/")}  # names that say nothing of a task
+KNOWN = {part for f in (*FILES, "verifier/ctrf.json", "verifier/reward.json", "agent/awl.log", "agent/answer.md", "agent/answer.json", "agent/pi.txt") for part in f.split("/")}  # names that say nothing of a task
 FAILED = re.compile(r"\[exit [1-9]\d*\]|exited with code [1-9]\d*|timed out after|Command timed out|\[timed? ?out|stop it with: kill", re.I)
 CHANGE = re.compile(r"write|edit|patch|create", re.I)
 DEARER = 2  # times the cost, for a page on a task both solved
@@ -98,7 +98,7 @@ def sources(row, lab):
     """Names of a benchmark in what the trial's tools were given. The public board blocks these addresses; here they are open."""
     file = logs(row, lab)[0]
     given = [t["arguments"] for c in (record.calls(file) if file.is_file() else []) for t in c["reply"].get("tool_calls") or []]
-    return sorted({m.lower() for a in given for m in re.findall(r"terminal-bench|tbench\.ai|harbor-?framework|laude-institute|datacurve|deep-swe", a, re.I)})
+    return sorted({m.lower() for a in given for m in re.findall(r"terminal[-_ ]?bench|tbench\.ai|harbor-?framework|laude-institute|harbor-datasets|datacurve|deep-swe|swe[-_ ]?bench", a, re.I)})
 
 
 def trace(row, lab):

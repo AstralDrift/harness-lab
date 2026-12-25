@@ -1,0 +1,47 @@
+# Terminal-Bench 4.1: the 37 tasks that a release check draws 4 from (scripts/release_check.py). Fixed on 2026-12-25.
+# They are the public board's 50 (harbor_hf/benchmarks/subsets/terminal-bench-4.1-50.txt in github.com/NielsRogge/harbor-hf-jobs) without these 13:
+#
+# need 16 GB of memory, which this machine cannot spare beside the model: takens-embedding-lean uefi-bootkit wdm-design
+# the grader may take over 1 h: data-anonymization formal-crypto
+# need pictures or sound, which the served model cannot take: cad-model freecad-platform-drawing layout-config-recreation
+#   layout-config-recreation2 music-harmony satb-audio-transcription
+# removed since by the maintainers: biped-contact-dynamics production-planning
+#
+# awl was not developed with any of them. Once a task has informed a change to awl, say so here and leave it out of later draws.
+atrx-vep-crispr
+batched-eval-parity
+bun-sourcemap-leak
+cargo-flight-dispatch
+coq-block-bound
+embedding-drift-monitor
+fin-saccr-rwa
+foodstuff-beta-activity
+freecad-impeller
+freecad-spring-clip
+glycan-ms2-elucidation
+gsea-proteomics
+hof-topology-interpenetration
+html-js-filter
+interleaved-vigenere
+ks-solver-cpp
+lake-temp-glm
+mp-checkpoint-consolidation
+mvcc-lsm-compaction
+ontology-kg-querying
+photonic-waveguide-routing
+pretrain-shard-corruption
+protein-autointerp-disulfide
+react-lead-form
+retro-console-soc
+risk-scorer-replay
+roy-polymorph-cn
+rs-archive-clone
+session-window-debug
+sglang-qwen-burst
+shadow-relay
+sound-change-cascade
+telecom-entity-resolution
+vf2-speedup-networkx
+vllm-deepseek-streaming
+vpp-loss-divergence
+wal-recovery-ordering

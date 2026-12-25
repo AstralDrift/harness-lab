@@ -6,7 +6,8 @@
 - A trial with a verifier reward is scored: 1 when the reward is 1, else 0 (an agent timeout
   whose verifier passed is a pass). An AgentTimeoutError with no reward is a scored 0. Any other
   trial with no reward is an infrastructure gap and is left out. So is a zero reward from a
-  verifier that failed to download its own tools and never ran a test.
+  verifier that failed to download its own tools and never ran a test. On a release check's tasks a
+  verifier that ran and left no reward is a scored 0.
 - Task score = mean of its scored attempts. Benchmark mean = mean of task scores, each task equal.
 - --tasks FILE: the cell's task list (one name per line, # comments). A job is ranked only when
   every task on it has a scored attempt and no trial is unfinished. Other tasks are ignored.
@@ -37,18 +38,76 @@ def cpu_policy(environment):
     return policy if cpus is None else f"{policy}, {cpus} CPUs"
 
 
+# SWE-bench Multilingual's test.sh runs the task's build and tests and then a Python program, parser.py, that reads their output. bash traces it, so
+# one line says where that program starts. Behind it stands only what uv and the program say, and then the trace of what test.sh does last.
+START = re.compile(r"^\+ (uv run|python3?) parser\.py\n", re.M)
+LAST = r"\+ \w+=[1-9]\d*\n(?:\+ .*\n+)+"
+NO_UV = re.compile(r"^ERROR: .*\buv\b.*\n(?:\+ tee .*\n)?" + LAST + r"\Z", re.M)
+PROGRESS = re.compile(r"(?: ?(?:Downloading|Downloaded|Building|Built|Installed) .*\n|warning: .*\n|/.*Warning: .*\n|  .*\n)*")
+FAILURE = re.compile(r"^(?:Traceback \(|error: |  × )", re.M)
+DOWNLOAD = re.compile(r"(?:error: |  × )(?:Failed to (?:fetch|download)|Request failed)")
+NETWORK = re.compile(r"error sending request|request or response body|error decoding response|HTTP status|network timeout|timed out|dns error|connection (?:closed|reset)", re.I)
+IMPORTING = re.compile(r'Traceback \(most recent call last\):\n  File "[^"\n]*/parser\.py", line \d+, in <module>\n    (?:from|import) ')
+LIBRARY = re.compile(r"<frozen .*>|/.*/(?:site-packages|lib/python3\.\d+)/.*|.*/parser\.py")
+AT_ROOT = re.compile(r"""['"(]/[^/'"()]+\.py\b""")  # test.sh starts the program in /, so a file that the agent left there can stand in for a module
 SETUP_FAILURE = re.compile(r"curl: \(\d+\)|failed to download|Could not resolve host|Temporary failure|Failed to fetch")
 
 
-def verifier_never_ran(trial_dir):
-    """test.sh writes reward 0 even when its test runner could not be downloaded. Every Terminal-Bench task in the pin
-    asks pytest for ctrf.json, so a download error with no report means nothing was graded. DeepSWE's graders write no
-    such report, so there the same words in the output prove nothing, and a verdict stands."""
-    if (json.loads((trial_dir / "result.json").read_text()).get("task_name") or "").startswith("datacurve/"):
+# A grader that Harbor started and that left no verdict: Harbor's own names, in result.json, or in trial.log when the agent's timeout came first.
+GAVE_UP = re.compile(r"\b(?:VerifierTimeoutError|RewardFileNotFoundError|RewardFileEmptyError|VerifierOutputParseError)\b")
+TB4 = {x for x in (Path(__file__).resolve().parents[1] / "tasks/release-terminal-bench-4.1.txt").read_text().splitlines() if x and x[0] != "#"}
+
+
+def dataset(name):
+    """"tb4" or "ml" for a task of a release check, by its name in Harbor's result. None for any other."""
+    return "tb4" if name.removeprefix("terminal-bench/") in TB4 else "ml" if re.fullmatch(r"(?:[\w-]+/)?[\w.-]+__[\w.-]+-\d+", name) else None
+
+
+def swebench_never_graded(log):
+    """Whether SWE-bench's grading program ended before it began to grade: uv is missing, a download of uv's failed, or an import did. The agent's code
+    prints into the same log, so only what stands behind the program's start counts, all of it has to be known, and any doubt means that it did grade."""
+    log += "\n"
+    starts = list(START.finditer(log))
+    if not starts:
+        return bool(NO_UV.search(log))
+    end = re.compile(r"(.*?)^" + LAST, re.M | re.S).fullmatch(log, starts[0].end())
+    if len(starts) > 1 or not end:  # the agent's code printed such a line, or something after the end
         return False
-    out = trial_dir / "verifier/test-stdout.txt"
+    said = re.sub(r"^\+ tee .*\n", "", end[1], flags=re.M)
+    first = FAILURE.search(said)
+    if not first or not PROGRESS.fullmatch(said, 0, first.start()):
+        return False
+    why = said[first.start():]
+    if DOWNLOAD.match(why):
+        return "Traceback" not in why and bool(NETWORK.search(why))
+    last = why[why.rfind("Traceback ("):]  # the others are what it was raised from
+    if not IMPORTING.match(last):
+        return False
+    if starts[0][1] != "uv run":  # without uv it runs on the image's Python, whose packages the agent can change
+        return last.endswith("\nModuleNotFoundError: No module named 'swebench'\n")
+    files = re.findall(r'^ +File "([^"\n]*)"', why, re.M)
+    return any("/site-packages/" in f for f in files) and all(map(LIBRARY.fullmatch, files)) and not AT_ROOT.search(why)
+
+
+def verifier_never_ran(trial_dir):
+    """test.sh writes reward 0 even when its test runner could not be downloaded. Every Terminal-Bench 2.1 task in the pin
+    asks pytest for ctrf.json, so a download error with no report means nothing was graded. DeepSWE's graders write no
+    such report, so there the same words in the output prove nothing, and a verdict stands. It does on Terminal-Bench 4.1 too: its graders come
+    with all they need, some write no report, and they print what the agent's files say. SWE-bench's: see above."""
+    name, out = json.loads((trial_dir / "result.json").read_text()).get("task_name") or "", trial_dir / "verifier/test-stdout.txt"
+    if name.startswith("datacurve/") or dataset(name) == "tb4":
+        return False
+    if dataset(name) == "ml":
+        return out.exists() and swebench_never_graded(out.read_text(errors="replace"))
     return (not (trial_dir / "verifier/ctrf.json").exists() and out.exists()
             and bool(SETUP_FAILURE.search(out.read_text(errors="replace"))))
+
+
+def grader_gave_up(trial_dir):
+    """Whether a release check's grader ran and left no verdict. What the agent wrote can do that, by never ending for example, so it is not solved."""
+    data, log = json.loads((trial_dir / "result.json").read_text()), trial_dir / "trial.log"
+    exc = (data.get("exception_info") or {}).get("exception_type") or ""
+    return bool(dataset(data.get("task_name") or "") and GAVE_UP.search(exc + "\n" + (log.read_text(errors="replace") if log.exists() else "")))
 
 
 class Job:
@@ -153,6 +212,8 @@ def load_job(path, invalid=(), proxy_dir=None):
             late = sum(_ts(end) < row["t0"] <= span[1] for row in job.proxy_rows or [] if "t0" in row)
             if late:
                 job.late[trial] = late
+        if reward is None and grader_gave_up(f.parent):
+            reward = 0
         if trial in invalid:
             job.unscored[task].append("invalid")
             continue
