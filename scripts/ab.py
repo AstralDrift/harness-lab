@@ -848,10 +848,10 @@ def run(exp, trials, state_path, lab, repo, only=None):
                     halt(exp, jobs, f"before {one['job']}")
                     if problem := reach(exp["model"]) or no_room(lab):
                         raise Refused(f"{problem}; run again to give {job} its next try")
-                if wait(lambda: "another harbor run is using the model slot" if other_harbor() else None, one["job"], exp, jobs):
+                if wait(lambda: "another harbor run is using the model slot" if other_harbor() else away(exp["model"]) if fair(t) else None, one["job"], exp, jobs):
                     clear_leftovers(jobs)
-                if fair(t):
-                    wait(lambda: away(exp["model"]), one["job"], exp, jobs)
+                    if problem := no_room(lab):  # it was looked at before the wait, which may have taken days
+                        raise Refused(f"{problem}; run again to go on")
                 state[job] = one
                 kept = jobs / ".room"  # given up after the try, so that a full disk still takes the line that says so
                 kept.write_bytes(os.urandom(1_000_000))

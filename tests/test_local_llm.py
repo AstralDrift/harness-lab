@@ -310,6 +310,22 @@ fake_trials.trial(pathlib.Path("jobs"), job, task, "pass" if up else "fail", cal
         path, asked = json.loads((self.lab / "asked").read_text().splitlines()[0])
         self.assertEqual((path, asked["max_tokens"], set(asked)), ("/run/ab-check/v1/chat/completions", 1, {"model", "messages", "max_tokens"}))
 
+    def test_while_the_engine_is_away_another_harbor_run_and_the_disk_are_seen(self):
+        for there, free, want in ((3, 100, (0, 3, 4)), (1, 5, (1, 1, 0))):  # naps until the other run has ended, GB free after the wait, (code, naps, more tasks run)
+            with self.subTest(free=free):
+                self.doCleanups()
+                self.setUp()
+                naps = []
+
+                def nap():  # the engine comes back at once
+                    naps.append(1)
+                    (self.lab / "engine").touch()
+                    (self.lab / "free").write_text(str(free))
+                with on_wait(nap), mock.patch.object(ab, "other_harbor", lambda: 0 < len(naps) < there):
+                    code, _, err = self.ab("run")
+                self.assertEqual((code, len(naps), len(self.ran()) - 1), want)
+                self.assertEqual("only 5 GB free on the disk" in err, free == 5)
+
     def test_a_check_sends_no_completion(self):
         self.assertEqual(self.ab("check")[0], 0)
         self.assertFalse((self.lab / "asked").exists())
