@@ -70,6 +70,14 @@ class Setup(Prepared):
         self.assertEqual(self.ab("run")[0], 0)
         self.assertEqual(len(self.ran()), 6)
 
+    def test_a_timeout_that_was_not_graded_is_run_once_more_and_one_that_was_is_not(self):
+        (self.lab / "outcomes.json").write_text(json.dumps({"500-awl": "timeout-noverdict", "501-pi": "timeout"}))
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl", "500-awl-again", "501-pi", "502-pi", "503-awl"])
+        awl, pi = self.state()[:2]
+        self.assertEqual((awl["status"], awl["passed"], awl["first"]["reason"]), ("scored", 1, "no verifier result (AgentTimeoutError)"))
+        self.assertEqual((pi["status"], pi["passed"]), ("timeout", 0))
+
     def test_the_stop_file_ends_it_between_two_tasks(self):
         stop = self.lab / f"jobs/stop-{self.exp['name']}"
         stop.touch()
@@ -377,11 +385,11 @@ class FullDiskOfAwls(Lab):
 class Stopped(Prepared):
     """The runner is killed while a trial runs."""
 
-    def killed(self, job, name=None):
-        """As the runner's own kill leaves it: the attempt is written down and has begun, and there is no result."""
+    def killed(self, job, leaves='pathlib.Path("jobs", job).mkdir()'):
+        """As the runner's own kill leaves it: the attempt is written down and has begun, and there is no result, or what `leaves` writes."""
         (self.lab / "bin/harbor").write_text(self.harbor.replace("fake_trials.trial(", f"""
 if job == {job!r}:
-    pathlib.Path("jobs", job).mkdir()
+    {leaves}
     os._exit(9)
 fake_trials.trial(""", 1))
         launch = ab.launch
@@ -429,6 +437,19 @@ fake_trials.trial(""", 1))
         self.assertEqual(self.ab("run")[0], 0)
         self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl", "501-pi", "501-pi-again", "501-pi-again-2", "502-pi", "503-awl"])
         self.assertEqual(self.state()[1]["status"], "scored")
+
+    def test_a_kill_during_the_grading_or_while_the_result_is_written_uses_up_no_try(self):
+        whole = 'fake_trials.trial(pathlib.Path("jobs"), job, task, "timeout-noverdict")'
+        for leaves in (whole, whole + '; next(pathlib.Path("jobs", job).glob("*__*/result.json")).write_text("{")'):
+            with self.subTest(leaves):
+                self.doCleanups()
+                self.setUp()
+                (self.lab / "outcomes.json").write_text(json.dumps({"500-awl-again": "noverdict"}))
+                self.killed("awl-verify-500-awl", leaves)
+                self.assertEqual(self.ab("run")[0], 0)
+                self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl", "500-awl-again", "500-awl-again-2", "501-pi", "502-pi", "503-awl"])
+                row = self.state()[0]
+                self.assertEqual((row["status"], row["passed"], row["first"]["reason"]), ("scored", 1, ab.STOPPED))
 
     def test_a_second_try_from_before_this_rule_stays_as_it_was_recorded(self):
         (self.lab / "outcomes.json").write_text(json.dumps({"500-awl": "noverdict", "500-awl-again": "noverdict"}))

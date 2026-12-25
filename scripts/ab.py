@@ -10,12 +10,12 @@ harness ("agent": "pi", "oppi" or "goose"), and then there may be more than two.
 
 README.md, "Paired experiments", has the file format. State: scorecard/filled/ab-NAME.json.
 
-Trial status: scored (a verdict), timeout (Harbor's agent timeout; a pass only if the verifier still
-passed, as in score.py), infra (no verdict, a non-200 or missing proxy call, wrong effort, a pass without a trajectory; left out),
+Trial status: scored (a verdict), timeout (a verdict after Harbor's agent timeout; a pass only if the verifier still
+passed), infra (no verdict, a non-200 or missing proxy call, wrong effort, a pass without a trajectory; left out),
 pending (no trial result yet). An infra trial keeps its job number and is never rerun, except in an experiment with rules, where a
 trial that the model server or the machine (a full disk too) spoiled is run once more as JOB-again (ended_by_server(), again()). An attempt during which
 this script was stopped uses up no try: the next is JOB-again, then JOB-again-2 and so on, and all of them are reported. With --jobs a
-non-200 call is a note, not a gap, as in score.py: those harnesses may have retried it. The same holds for every arm,
+non-200 call is a note, not a gap, and a timeout without a verdict is a miss, as in score.py: those harnesses may have retried the call. The first holds for every arm,
 awl's too, of an experiment with another harness in it.
 """
 import argparse
@@ -533,7 +533,7 @@ def measure(result, logged, effort=None, strict=True, faults=()):
         if effort == board_setup.EFFORT and any({"reasoning_effort", "reasoning", "temperature", "top_p", "top_k"} & set(c["sent"]) for c in calls) or \
                 effort not in (None, "", board_setup.EFFORT) and any(c["sent"].get("reasoning_effort") != effort for c in calls):
             raise ValueError("a call went out at another effort")
-        if reward is None and exc != "AgentTimeoutError":
+        if reward is None and (strict or exc != "AgentTimeoutError"):  # Harbor grades after its timeout too
             raise Spoiled(f"no verifier result ({exc or 'no exception'})")
         if reward is not None and reward < 1 and verifier_never_ran(result.parent):
             raise Spoiled("the verifier did not run")
@@ -763,9 +763,11 @@ def is_open(row):
 
 
 def cut_short(row, jobs):
-    """Whether an attempt that this script did not see the end of came to none: it left no result, or one that says it was cancelled."""
+    """Whether an attempt that this script did not see the end of came to none: it left no result, half of one, one without a verdict
+    (Harbor names the first exception, so a stop during the grading may read as the agent's timeout), or one that says it was cancelled."""
     return fair(row) and row["status"] == "infra" and row.get("spoiled", False) and (
-        row.get("exception") in ("CancelledError", "KeyboardInterrupt") or not any((jobs / row["job"]).glob("*__*/result.json")))
+        row.get("exception") in ("CancelledError", "KeyboardInterrupt") or row["reason"] == "unreadable result.json"
+        or row["reason"].startswith("no verifier result") or not any((jobs / row["job"]).glob("*__*/result.json")))
 
 
 def next_attempt(t, row, jobs):

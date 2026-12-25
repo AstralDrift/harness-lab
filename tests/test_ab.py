@@ -301,6 +301,11 @@ class Run(Lab):
         (failed / "verifier/test-stdout.txt").write_text("curl: (28) timed out")
         got = ab.refresh(rows[5], self.lab / "jobs")
         self.assertEqual((got["status"], got["passed"], got["reason"]), ("infra", None, "the verifier did not run"))
+        # DeepSWE's graders never write that report, so there a verdict stands.
+        file = failed / "result.json"
+        file.write_text(file.read_text().replace("terminal-bench/x", "datacurve/x"))
+        got = ab.refresh(rows[5], self.lab / "jobs")
+        self.assertEqual((got["status"], got["passed"], got["reason"]), ("scored", 0, None))
 
     def test_the_names_of_failing_tests_stay_in_the_state_file(self):
         self.outcomes(_500="fail")

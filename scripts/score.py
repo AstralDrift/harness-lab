@@ -41,8 +41,11 @@ SETUP_FAILURE = re.compile(r"curl: \(\d+\)|failed to download|Could not resolve 
 
 
 def verifier_never_ran(trial_dir):
-    """test.sh writes reward 0 even when its test runner could not be downloaded. Every task in the pin
-    asks pytest for ctrf.json, so a download error with no report means nothing was graded."""
+    """test.sh writes reward 0 even when its test runner could not be downloaded. Every Terminal-Bench task in the pin
+    asks pytest for ctrf.json, so a download error with no report means nothing was graded. DeepSWE's graders write no
+    such report, so there the same words in the output prove nothing, and a verdict stands."""
+    if (json.loads((trial_dir / "result.json").read_text()).get("task_name") or "").startswith("datacurve/"):
+        return False
     out = trial_dir / "verifier/test-stdout.txt"
     return (not (trial_dir / "verifier/ctrf.json").exists() and out.exists()
             and bool(SETUP_FAILURE.search(out.read_text(errors="replace"))))
