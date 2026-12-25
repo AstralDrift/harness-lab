@@ -14,7 +14,7 @@
 # Further options go to scripts/versus.py (--awl-repo DIR, --first-job N, --rounds N). WRITE_ONLY=1 writes the experiment with its
 # rules and stops there, to be read first.
 # It waits for the systemd user units in AFTER and for the model slot, starts a proxy of its own (hlab-proxy-public) and the relay,
-# and runs what is missing. The record check, pages, scores and report go to LAB/jobs/pages/NAME/, the side-by-side pages to
+# runs what is missing, and takes both down again. The record check, pages, scores and report go to LAB/jobs/pages/NAME/, the side-by-side pages to
 # LAB/jobs/pages/side/AWL_RUN-NAME/. The same command goes on after an interruption. `touch LAB/jobs/stop-NAME` ends it after the
 # current task's trials, without loss; remove the file to go on.
 # LAB: the harness-lab checkout with jobs/ and cache/ (default: this one). WEIGHTS: part of the served model file's name.
@@ -60,6 +60,14 @@ until flock -n "$LAB/jobs/wide10.lock" true; do
   [ -n "${told:-}" ] || echo "waiting for the batch that owns the model slot"
   told=1; sleep 10
 done
+# However it ends, its proxy and relay go: they sit on the model server's Docker network, and the server cannot be started again before
+# they have left it. Harbor keeps the model slot until it has cleared up after itself. If another batch has it, that batch may use them.
+own=
+down() {
+  # shellcheck disable=SC2016
+  flock -w 240 "$LAB/jobs/wide10.lock" sh -c 'scripts/record-up.sh --down; [ -z "$1" ] || scripts/proxy-up.sh --down' sh "$own" ||
+    echo "local-llm: the model slot is in use, so the proxy and the relay were left running" >&2
+}
 mkdir -p "$pages"
 if [ -n "$WEIGHTS" ]; then
   now=$LAB/cache/server-$name.txt before=/dev/null
@@ -70,8 +78,9 @@ if [ -n "$WEIGHTS" ]; then
   python3 scripts/server.py same "$now" "$exp" "$before" || exit 2
   cp "$now" "$pages/server.txt"
 fi
+trap down EXIT
 if [ -z "${HLAB_ENV:-}" ]; then
-  HLAB_ENV=$LAB/cache/public.env
+  HLAB_ENV=$LAB/cache/public.env own=1
   HLAB_CTX=262144 HLAB_LAB=$LAB scripts/proxy-up.sh default >"$HLAB_ENV" || { cat "$HLAB_ENV" >&2; exit 2; }
 fi
 HLAB_ENV=$HLAB_ENV scripts/record-up.sh "$LAB" >"$LAB/cache/recorded-$name.env" || exit 2

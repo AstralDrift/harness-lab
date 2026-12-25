@@ -563,16 +563,19 @@ class SameFile(Setup):
 
 
 class Leftovers(TestCase):
-    def test_only_this_experiments_containers_go(self):
-        said = "aaa t__1__env /lab/jobs/awl-verify-500-awl/t__1/agent \nbbb t__1__env \nccc other__2__env /lab/jobs/awl-verify-50-awl/o__2/agent \nddd  /home \n"
+    def test_only_the_containers_of_this_labs_trials_go(self):
+        said = ("aaa t__1__env /lab/jobs/awl-verify-500-awl/t__1/agent \nbbb t__1__env \nccc other__2__env /lab/jobs/awl-verify-50-awl/o__2/agent \nddd  /home \n"
+                "eee  /lab/jobs/proxy \nfff far__3__env /lab2/jobs/awl-verify-1-awl/f__3/agent \nggg near__4__env /lab/jobs/wide10-glimmer-awl/n__4/agent \n")
         sent = []
 
         def run(cmd, **_):
             sent.append(cmd)
-            return types.SimpleNamespace(stdout="aaa bbb ccc ddd" if cmd[1] == "ps" else said)
-        with mock.patch.object(ab.subprocess, "run", run), contextlib.redirect_stdout(io.StringIO()):
-            ab.clear_leftovers([dict(job="awl-verify-500-awl")], Path("/lab/jobs"))
-        self.assertEqual([c[-1] for c in sent if c[1] == "rm"], ["aaa", "bbb"])
+            return types.SimpleNamespace(stdout="aaa bbb ccc ddd eee fff ggg" if cmd[1] == "ps" else said)
+        with mock.patch.object(ab.subprocess, "run", run), contextlib.redirect_stdout(io.StringIO()) as out:
+            ab.clear_leftovers(Path("/lab/jobs"))
+        self.assertEqual([c[-1] for c in sent if c[1] == "rm"], ["aaa", "bbb", "ccc"])
+        self.assertEqual(out.getvalue().splitlines()[1:], ["left by a trial that was killed, removed: container bbb of awl-verify-500-awl",
+                                                           "left by a trial that was killed, removed: container ccc of awl-verify-50-awl"])
 
 
 class Order(TestCase):

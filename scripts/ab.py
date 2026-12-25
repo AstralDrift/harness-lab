@@ -731,18 +731,21 @@ def thrown_away(row, jobs):
     return dict(job=row["job"], reason=STOPPED if row.get("stopped") else row["reason"], **(dict(stopped=True) if row.get("stopped") else {}), calls=len(calls), prompt=total("prompt_tokens"), cached=total("cached_tokens"), tokens=total("completion_tokens"), load=row.get("load"))
 
 
-def clear_leftovers(trials, jobs):
-    """Remove the containers of this experiment's own trials that a hard kill left running: they would go on asking the model."""
+def clear_leftovers(jobs):
+    """Remove the containers that a hard kill left of any trial in jobs/, also another experiment's: they would go on asking the model.
+    Only for a run that holds the model slot while no Harbor runs."""
     ids = subprocess.run(["docker", "ps", "-q"], capture_output=True, text=True).stdout.split()
     if not ids:
         return
     said = subprocess.run(["docker", "inspect", *ids, "--format", '{{.Id}} {{index .Config.Labels "com.docker.compose.project"}} {{range .Mounts}}{{.Source}} {{end}}'], capture_output=True, text=True).stdout
-    ours = {str(p) for t in trials for p in [jobs / t["job"], *jobs.glob(t["job"] + "-again*")]}
-    lines = [x.split(" ") for x in said.splitlines()]
-    projects = {x[1] for x in lines if x[1] and any(str(Path(*Path(m).parts[:len(jobs.parts) + 1])) in ours for m in x[2:] if m)}
+    lines, left = [x.split(" ") for x in said.splitlines()], {}
+    for one, project, *mounts in lines:
+        for m in mounts:
+            if m.startswith(f"{jobs}/awl-verify-"):
+                left[project or one] = m.removeprefix(f"{jobs}/").split("/")[0]
     for one, project, *_ in lines:
-        if project in projects:
-            print(f"left by a trial that was killed, removed: container {one[:12]} of {project}", flush=True)
+        if job := left.get(project or one):
+            print(f"left by a trial that was killed, removed: container {one[:12]} of {job}", flush=True)
             subprocess.run(["docker", "rm", "-f", one], capture_output=True)
 
 
@@ -792,7 +795,7 @@ def run(exp, trials, state_path, lab, repo, only=None):
         state = read_state(state_path)  # under the lock, so no other run is writing it
         claim(exp, lab)
         if not other_harbor():
-            clear_leftovers(trials, jobs)
+            clear_leftovers(jobs)
         for t in trials:
             job = t["job"]
             if only is not None and t["pair"] not in only:
