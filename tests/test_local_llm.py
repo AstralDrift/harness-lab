@@ -87,6 +87,16 @@ class Setup(Prepared):
         self.assertEqual(self.ab("run")[0], 0)
         self.assertEqual(len(self.ran()), 4)
 
+    def test_the_stop_file_is_looked_at_before_a_second_try(self):
+        (self.lab / "outcomes.json").write_text(json.dumps({"500-awl": "noverdict"}))
+        stop, harbor = self.lab / f"jobs/stop-{self.exp['name']}", self.lab / "bin/harbor"
+        harbor.write_text(harbor.read_text() + f'if job.endswith("500-awl"):\n    pathlib.Path({str(stop)!r}).touch()\n')
+        self.assertIn("stopped before awl-verify-500-awl-again because of", self.ab("run")[2])
+        self.assertEqual([r[0] for r in self.ran()], ["awl-verify-500-awl"])
+        stop.unlink()
+        self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl", "500-awl-again", "501-pi", "502-pi", "503-awl"])
+
     def test_one_harness_is_enough_here_and_nowhere_else(self):
         for arms in (self.exp["arms"][:1], self.exp["arms"][1:]):
             self.exp["arms"] = arms
@@ -263,8 +273,7 @@ class DeadEngine(Prepared):
         threading.Thread(target=s.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(s.server_close)
         self.addCleanup(s.shutdown)
-        for p in (mock.patch.object(ab, "reach", REACH), mock.patch.object(ab, "answers", ANSWERS, create=True), mock.patch.object(ab, "ENGINE_WAIT", 0.3, create=True),
-                  mock.patch.object(ab, "ENGINE_ASK", 0.05, create=True), mock.patch.dict(os.environ, HLAB_PROXY=f"http://127.0.0.1:{s.server_port}", no_proxy="127.0.0.1")):
+        for p in (mock.patch.object(ab, "reach", REACH), mock.patch.object(ab, "answers", ANSWERS, create=True), mock.patch.dict(os.environ, HLAB_PROXY=f"http://127.0.0.1:{s.server_port}", no_proxy="127.0.0.1")):
             p.start()
             self.addCleanup(p.stop)
         # The engine dies in the first attempt at x, and whatever runs without it fails.
@@ -277,17 +286,25 @@ fake_trials.trial(pathlib.Path("jobs"), job, task, "pass" if up else "fail", cal
 """))
 
     def test_the_second_try_waits_for_the_engine_and_is_not_wasted(self):
-        code, out, err = self.ab("run")
+        stop = self.lab / f"jobs/stop-{self.exp['name']}"
+        with mock.patch.object(ab.time, "sleep", lambda _: stop.touch()):
+            code, out, err = self.ab("run")
         self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl"])  # and no JOB-again against a dead engine
         self.assertEqual(code, 1)
-        self.assertIn("awl-verify-500-awl-again was not started and has lost no try; run again to go on", err)
-        self.assertIn("waiting for the model server before awl-verify-500-awl-again", out)
+        self.assertIn("stopped while it waited before awl-verify-500-awl-again", err)
+        self.assertIn("waiting before awl-verify-500-awl-again: the model server does not answer (status 502)\n", out)
         self.assertNotIn("127.0.0.1", out + err)
         self.assertIn("To be run again when the run goes on: awl-verify-500-awl x", self.ab("report")[1])
-        self.assertEqual(self.ab("run")[0], 1)  # still away: nothing is lost by asking again
-        self.assertEqual(len(self.ran()), 1)
-        (self.lab / "engine").touch()
-        self.assertEqual(self.ab("run")[0], 0)
+        stop.unlink()
+        naps = []
+
+        def nap(seconds):  # the engine is back after two hours
+            naps.append(seconds)
+            if len(naps) == 720:
+                (self.lab / "engine").touch()
+        with mock.patch.object(ab.time, "sleep", nap):
+            self.assertEqual(self.ab("run")[0], 0)
+        self.assertEqual(naps, [10] * 720)
         self.assertEqual([r[0].split("-", 2)[2] for r in self.ran()], ["500-awl", "500-awl-again", "501-pi", "502-pi", "503-awl"])
         self.assertEqual([r["passed"] for r in self.state()], [1, 1, 1, 1])
         path, asked = json.loads((self.lab / "asked").read_text().splitlines()[0])

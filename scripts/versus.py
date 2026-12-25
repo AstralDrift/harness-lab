@@ -33,7 +33,7 @@ SECOND = ("Second try: Harbor repeats nothing. An attempt is spoiled when the la
           "broken off), when the relay that keeps the records was gone at the end, when no request was sent, when the container or the agent did not start, or when the grader gave no verdict. The proxy's and the relay's records decide this, for every harness "
           "by the same rule, before anybody looks at the verdict or the exit code. A spoiled attempt is run once more, and the last one counts. Its records are kept, and its calls and cost are reported apart. "
           "A failed call that the harness got over spoils nothing, and neither does a request that was refused as wrong. "
-          "Before every attempt the model server itself is asked for one token. While it does not answer, no attempt starts, and after 10 minutes the run stops, to go on later. "
+          "Before every attempt the model server itself is asked for one token. While it does not answer, or another Harbor run is on the machine, no attempt starts, and the run waits. "
           f"No attempt starts with less than {ab.ROOM} GB free on the disks of the records and of Docker. A task not solved while less than {ab.FULL} GB were free there is spoiled too, for every harness; "
           "this rule alone looks at the verdict, and a task solved in spite of it stays solved. "
           "An attempt during which the runner itself was stopped uses up no try of either harness: it is run again, kept, and named in the report. "

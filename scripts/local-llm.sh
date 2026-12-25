@@ -16,7 +16,7 @@
 # It waits for the systemd user units in AFTER and for the model slot, starts a proxy of its own (hlab-proxy-public) and the relay,
 # runs what is missing, and takes both down again. The record check, pages, scores and report go to LAB/jobs/pages/NAME/, the side-by-side pages to
 # LAB/jobs/pages/side/AWL_RUN-NAME/. The same command goes on after an interruption. `touch LAB/jobs/stop-NAME` ends it after the
-# current task's trials, without loss; remove the file to go on.
+# current task's trials, without loss, and also a wait for the model server or for another Harbor run; remove the file to go on.
 # LAB: the harness-lab checkout with jobs/ and cache/ (default: this one). WEIGHTS: part of the served model file's name.
 set -u
 cd "$(dirname "$0")/.." || exit 2

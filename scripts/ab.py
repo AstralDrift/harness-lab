@@ -62,7 +62,7 @@ AGENTS = {"pi": ("Pi 1.2.0", ["-a", "pi_agent:Pi", *PI], ["pi_agent.py"]),
 HERE = Path(__file__).resolve().parent
 LOOK = 0.5  # seconds between two looks at the running trial's folder
 TRIES = 2  # for every harness, when the model server or the machine spoils an attempt
-ENGINE_WAIT, ENGINE_ASK = 600, 10  # seconds to wait for a model server that does not answer, and between two questions
+WAIT_ASK, WAIT_SAY = 10, 3600  # seconds between two looks while the model slot is not to be had, and between two lines that say so
 STOPPED = "this script was stopped during the attempt, which uses up no try"
 ROOM, FULL = 10, 2  # GB free on the disks of jobs/ and of Docker: a try starts with at least ROOM, and a failure with less than FULL is the disk's
 MAX_GAPS = 3  # consecutive infrastructure gaps before `run` stops instead of using up the schedule
@@ -225,16 +225,29 @@ def answers(model):
         return f"the model server does not answer ({type(e).__name__})"
 
 
-def wait_for_engine(model, job):
-    """No attempt is started, and so none is lost, while the model server is away."""
-    end, told = time.monotonic() + ENGINE_WAIT, False
-    while problem := answers(model):
-        if time.monotonic() >= end:
-            raise Refused(f"{problem}, and did not for {ENGINE_WAIT / 60:.0f} minutes. {job} was not started and has lost no try; run again to go on")
-        if not told:
-            print(f"waiting for the model server before {job}: {problem}", flush=True)
-        told = True
-        time.sleep(ENGINE_ASK)
+def away(model):
+    """Why the model server cannot be used now, or None. Waiting for it helps only as long as the proxy and the relay are there."""
+    if (problem := answers(model)) and (gone := reach(model)):
+        raise Refused(f"{gone}: the proxy or the relay is gone; run again to go on")
+    return problem
+
+
+def halt(exp, jobs, where):
+    """The stop file ends a run where nothing is lost."""
+    if (jobs / f"stop-{exp['name']}").exists():
+        raise Refused(f"stopped {where} because of jobs/stop-{exp['name']}; remove that file and run again to go on")
+
+
+def wait(problem, job, exp, jobs):
+    """No attempt is started, and so none is lost, while problem() gives a reason against it. Whether there was one."""
+    told = None
+    while why := problem():
+        halt(exp, jobs, f"while it waited before {job}")
+        if told is None or time.monotonic() - told >= WAIT_SAY:
+            told = time.monotonic()
+            print(f"{time.strftime('%F %R')} waiting before {job}: {why}", flush=True)
+        time.sleep(WAIT_ASK)
+    return told is not None
 
 
 @lru_cache(maxsize=1)
@@ -802,11 +815,9 @@ def run(exp, trials, state_path, lab, repo, only=None):
                 if t["pair"] < only[0] and not state.get(job, {}).get("closed"):
                     raise Refused(f"{job} of an earlier round has not run")
                 continue
-            if t["pair"] != before and (jobs / f"stop-{exp['name']}").exists():
-                raise Refused(f"stopped between two tasks because of jobs/stop-{exp['name']}; remove that file and run again to go on")
+            if t["pair"] != before:
+                halt(exp, jobs, "between two tasks")
             before = t["pair"]
-            if other_harbor():
-                raise Refused("another harbor run is using the model slot")
             row = state.get(job)
             if row and (row.get("closed") or (jobs / row["job"]).exists() or (jobs / "proxy" / (row["job"] + ".jsonl")).exists()):
                 seen = row.get("closed")
@@ -825,10 +836,14 @@ def run(exp, trials, state_path, lab, repo, only=None):
             row = state.get(job)
             while row is None or not row.get("closed") or again(t, row):
                 one = next_attempt(t, row, jobs)
-                if one["job"] != job and (problem := reach(exp["model"]) or no_room(lab)):
-                    raise Refused(f"{problem}; run again to give {job} its next try")
+                if one["job"] != job:
+                    halt(exp, jobs, f"before {one['job']}")
+                    if problem := reach(exp["model"]) or no_room(lab):
+                        raise Refused(f"{problem}; run again to give {job} its next try")
+                if wait(lambda: "another harbor run is using the model slot" if other_harbor() else None, one["job"], exp, jobs):
+                    clear_leftovers(jobs)
                 if fair(t):
-                    wait_for_engine(exp["model"], one["job"])
+                    wait(lambda: away(exp["model"]), one["job"], exp, jobs)
                 state[job] = one
                 kept = jobs / ".room"  # given up after the try, so that a full disk still takes the line that says so
                 kept.write_bytes(os.urandom(1_000_000))

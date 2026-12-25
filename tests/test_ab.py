@@ -351,9 +351,39 @@ class Run(Lab):
         with open(self.lab / "jobs/wide10.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.assertIn("another batch owns the model slot", self.ab("run")[2])
-        with mock.patch.object(ab, "other_harbor", return_value=True):
-            self.assertIn("another harbor run", self.ab("run")[2])
         self.assertEqual(self.ran(), [])
+
+    def test_another_harbor_run_is_waited_for(self):
+        naps = []
+        with mock.patch.object(ab.time, "sleep", naps.append), mock.patch.object(ab, "other_harbor", lambda: len(naps) < 2):
+            code, out, err = self.ab("run")
+        self.assertEqual((code, err, len(self.ran()), naps), (0, "", 6, [10, 10]))
+        self.assertEqual(out.count("waiting before awl-verify-500-old: another harbor run is using the model slot\n"), 1)
+        self.assertEqual((self.lab / "docker.log").read_text().splitlines().count("ps -q"), 1)  # leftovers are looked for once the other has ended
+
+    def test_the_stop_file_ends_a_wait(self):
+        stop = self.lab / "jobs/stop-t"
+        with mock.patch.object(ab.time, "sleep", lambda _: stop.touch()), mock.patch.object(ab, "other_harbor", return_value=True):
+            self.assertEqual(self.ab("run")[2], "ab: stopped while it waited before awl-verify-500-old because of jobs/stop-t; remove that file and run again to go on\n")
+        self.assertEqual(self.ran(), [])
+
+
+class Wait(TestCase):
+    def test_it_is_told_at_the_start_and_once_an_hour(self):
+        clock = [0]
+        with mock.patch.object(ab.time, "sleep", lambda s: clock.append(clock[-1] + s)), mock.patch.object(ab.time, "monotonic", lambda: clock[-1]), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            waited = ab.wait(lambda: "no answer" if clock[-1] < 9000 else None, "JOB", dict(name="t"), Path("/nowhere"))
+            self.assertFalse(ab.wait(lambda: None, "JOB", dict(name="t"), Path("/nowhere")))
+        self.assertEqual((waited, clock[-1]), (True, 9000))
+        self.assertEqual([x.split(" ", 2)[2] for x in out.getvalue().splitlines()], ["waiting before JOB: no answer"] * 3)
+
+    def test_a_dead_proxy_is_not_waited_for(self):
+        with mock.patch.object(ab, "answers", return_value="no answer"), mock.patch.object(ab, "reach", return_value=None) as reach:
+            self.assertEqual(ab.away("m"), "no answer")
+            reach.return_value = "model endpoint not reachable (URLError)"
+            with self.assertRaisesRegex(ab.Refused, r"not reachable \(URLError\): the proxy or the relay is gone"):
+                ab.away("m")
 
 
 class Report(Lab):
