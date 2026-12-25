@@ -236,6 +236,7 @@ scripts/local-llm.sh deepswe NAME BINARY COMMIT
 | time | 2.5 times each task's limits, 3 times for building its container |
 | machine | 2 CPUs for a task that asks for up to 2, else 8, and 16 for two tasks. At least 8 GB of memory |
 | trials at once | one |
+| at the time limit | awl and everything it started in the container is stopped before the grader runs, as the board's runner stops its agent. Pi in a paired run is not: Harbor leaves it running, and `report.md` counts its late calls |
 
 **The model server.** Pi's published 73.9% came from another server than ours, so a gap to it need not come from the harness. What ours runs is read from the engine's own arguments when a run starts: the model file, the speculative draft model, the key-value cache types, the context and the sampling. It is in the experiment's rules and at the end of `scores.md`, and `python3 scripts/server.py show jobs/pages/NAME/server.txt` prints it. It is not repeated here, because it can change between runs. `scripts/local-llm.sh` starts only with UD-Q4_K_XL, temperature 1.0, top_p 0.95 and top_k 64, and does not go on with an experiment on a server with other settings.
 
