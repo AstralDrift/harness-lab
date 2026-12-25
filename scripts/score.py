@@ -37,16 +37,21 @@ def cpu_policy(environment):
     return policy if cpus is None else f"{policy}, {cpus} CPUs"
 
 
+# SWE-bench Multilingual's grader is a Python program, parser.py, that uv runs. Neither its own crash nor uv's failure is a verdict (Harbor issue
+# 3631), and both are written down as reward 0. No task here is in Python, so such a line is never the task's own.
+CRASHED = re.compile(r'^\s*File "[^"\n]*/site-packages/(?:modal|swebench)/|^Traceback \(most recent call last\):\n  File "[^"\n]*parser\.py", line|^ModuleNotFoundError: No module named \'swebench|\buvx?: (?:command )?not found|^\s*(?:error:|×) (?:Failed to (?:fetch|download|install)|Request failed)', re.M)
 SETUP_FAILURE = re.compile(r"curl: \(\d+\)|failed to download|Could not resolve host|Temporary failure|Failed to fetch")
 
 
 def verifier_never_ran(trial_dir):
     """test.sh writes reward 0 even when its test runner could not be downloaded. Every Terminal-Bench task in the pin
     asks pytest for ctrf.json, so a download error with no report means nothing was graded. DeepSWE's graders write no
-    such report, so there the same words in the output prove nothing, and a verdict stands."""
-    if (json.loads((trial_dir / "result.json").read_text()).get("task_name") or "").startswith("datacurve/"):
+    such report, so there the same words in the output prove nothing, and a verdict stands. Nor do SWE-bench's: see CRASHED."""
+    name, out = json.loads((trial_dir / "result.json").read_text()).get("task_name") or "", trial_dir / "verifier/test-stdout.txt"
+    if name.startswith("datacurve/"):
         return False
-    out = trial_dir / "verifier/test-stdout.txt"
+    if re.fullmatch(r"(?:[\w-]+/)?[\w.-]+__[\w.-]+-\d+", name):  # as SWE-bench names a task
+        return out.exists() and bool(CRASHED.search(out.read_text(errors="replace")))
     return (not (trial_dir / "verifier/ctrf.json").exists() and out.exists()
             and bool(SETUP_FAILURE.search(out.read_text(errors="replace"))))
 

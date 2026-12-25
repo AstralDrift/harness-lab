@@ -167,6 +167,18 @@ def contents(folder):
     return out
 
 
+def strings(x):
+    """Every text in a JSON value. In the file itself a patch is one long line with escaped ends, which matches nothing that a tool shows."""
+    if isinstance(x, (dict, list)):
+        return [s for y in ([*x, *x.values()] if isinstance(x, dict) else x) for s in strings(y)]
+    if isinstance(x, str) and x[:1] in ("[", "{"):  # SWE-bench keeps lists as JSON in a string
+        try:
+            return strings(json.loads(x))
+        except ValueError:
+            pass
+    return [x] if isinstance(x, str) else []
+
+
 def incomplete(task):
     """Why the task's tests/ and solution/ may not be all that belongs to it, or None. Its commit names its files, so a task that ships
     no solution is told from one whose solution is gone."""
@@ -196,6 +208,11 @@ class Guard:
                 self.files.add(f.name)
                 if b"\0" not in data[:8192]:
                     texts.append(tellings(data.decode("utf-8", "replace")))
+                    if f.suffix == ".json":
+                        try:
+                            texts.append(tellings("\n".join(strings(json.loads(data)))))
+                        except ValueError:
+                            pass
             known = (task / "instruction.md").read_text(errors="replace") if (task / "instruction.md").is_file() else ""
             own = len(texts)
             logs = contents(verifier) if verifier and verifier.exists() else {}

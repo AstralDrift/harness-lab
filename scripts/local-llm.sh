@@ -8,8 +8,10 @@
 #   scripts/local-llm.sh full NAME --harness pi                             all 88 tasks, Pi alone
 #   scripts/local-llm.sh sample NAME BINARY COMMIT                          awl alone on 8 tasks of DeepSWE, to check the setup. No score
 #   scripts/local-llm.sh deepswe NAME BINARY COMMIT [--harness awl pi]      all 113 tasks of DeepSWE, awl alone or paired with Pi
+#   scripts/local-llm.sh check NAME BINARY COMMIT                           awl alone on the 14 tasks that scripts/release_check.py drew for COMMIT.
+#                                                                           A release check, no score
 #
-# sample and deepswe need scripts/board_setup.py prepare first, and the tasks' images (scripts/board_setup.py images).
+# sample, deepswe and check need scripts/board_setup.py prepare first, and the tasks' images (scripts/board_setup.py images).
 #
 # Further options go to scripts/versus.py (--awl-repo DIR, --first-job N, --rounds N). WRITE_ONLY=1 writes the experiment with its
 # rules and stops there, to be read first.
@@ -17,10 +19,11 @@
 # runs what is missing, and takes both down again. The record check, pages, scores and report go to LAB/jobs/pages/NAME/, the side-by-side pages to
 # LAB/jobs/pages/side/AWL_RUN-NAME/. The same command goes on after an interruption. `touch LAB/jobs/stop-NAME` ends it after the
 # current task's trials, without loss, and also a wait for the model server or for another Harbor run; remove the file to go on.
+# STOP_AFTER=N in front ends it by itself after N finished tasks, those of earlier starts included; the same command without it goes on.
 # LAB: the harness-lab checkout with jobs/ and cache/ (default: this one). WEIGHTS: part of the served model file's name.
 set -u
 cd "$(dirname "$0")/.." || exit 2
-usage() { sed -n '4,10s/^# \{0,3\}//p' scripts/local-llm.sh >&2; exit 2; }
+usage() { sed -n '4,12s/^# \{0,3\}//p' scripts/local-llm.sh >&2; exit 2; }
 [ $# -ge 2 ] || usage
 mode=$1 name=$2; shift 2
 export LAB=${LAB:-$PWD} HLAB_PROXY_NAME=${HLAB_PROXY_NAME:-hlab-proxy-public} PYTHONDONTWRITEBYTECODE=1
@@ -32,6 +35,7 @@ case $mode in
   full) what=(--set tb);;
   sample) [ $# -ge 2 ] || usage; what=(--set sample --harness awl);;
   deepswe) what=(--set swe);;
+  check) [ $# -ge 2 ] || usage; what=(--set check --harness awl);;
   *) usage;;
 esac
 # The engine's own arguments, the files it has mounted, and where. No key is written down.

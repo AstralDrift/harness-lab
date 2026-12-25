@@ -52,4 +52,4 @@ The job name must start with `light-<cell>-awl`, `smoke-<cell>-awl` or `tb-<cell
 
 ## Trajectory
 
-awl writes its session under `/logs/agent/state` (Harbor copies it to the trial's `agent/` folder) and its answer to `agent/answer.md`. The current adapter also writes ATIF `agent/trajectory.json`. The pinned builds b0041d3 and fbc08cb ran with an older adapter that does not. For those, check a passing trial for reads of `tests/`, `solution/` or an upstream fix by hand (`prompts/06-score.md`), and say on the card that the check was manual.
+awl writes its session under `/logs/agent/state` (Harbor copies it to the trial's `agent/` folder) and its answer to `agent/answer.json` (`--output-format json`). An older adapter wrote `agent/answer.md` in its place, so records may hold either. The current adapter also writes ATIF `agent/trajectory.json`. The pinned builds b0041d3 and fbc08cb ran with an older adapter that does not. For those, check a passing trial for reads of `tests/`, `solution/` or an upstream fix by hand (`prompts/06-score.md`), and say on the card that the check was manual.
