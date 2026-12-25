@@ -156,17 +156,27 @@ def effort_text(rows, kind, arm="awl"):
     return "\n".join(out)
 
 
-def check_text(rows, kind, tasks, arm="awl"):
-    """What a release check found on one dataset."""
+def looked_up(row, lab):
+    """Whether the agent opened a page of the benchmark or tried to: the names in what it gave its tools, and none of the text."""
+    if not records.logs(row, lab)[0].is_file():
+        return "not known"
+    try:
+        return ", ".join(records.sources(row, lab)) or "no"
+    except Exception:  # as in failures_text()
+        return "not known"
+
+
+def check_text(rows, kind, tasks, looked, arm="awl"):
+    """What a release check found on one dataset. looked: {task: looked_up()}."""
     by = {r["task"]: r for r in rows}
     got = [by.get(t) for t in tasks]
-    out = [f"## {TITLE[kind]}, {arm}: {sum(bool(r and r['passed']) for r in got)} of {len(tasks)} solved", "", "| Task | Solved | Agent min | In the model, min | Output tok | Calls |", "|---|---|---:|---:|---:|---:|"]
+    out = [f"## {TITLE[kind]}, {arm}: {sum(bool(r and r['passed']) for r in got)} of {len(tasks)} solved", "", "| Task | Solved | Agent min | In the model, min | Output tok | Calls | Opened a page of the benchmark, or tried to |", "|---|---|---:|---:|---:|---:|---|"]
     for t, r in zip(tasks, got):
         if r is None or ab.is_open(r):
-            out.append(f"| {t} | not run yet | | | | |")
+            out.append(f"| {t} | not run yet | | | | | |")
             continue
         solved = ("yes" if r["passed"] else "no" + (", its time ran out" if r["status"] == "timeout" else "")) if r["status"] in ab.SCORED else f"no verdict: {(r['reason'] or '').replace('|', '/')}"
-        out.append(f"| {t} | {solved} | {(r.get('agent_s') or 0) / 60:.1f} | {r['seconds'] / 60:.1f} | {r['tokens']} | {r['calls']} |")
+        out.append(f"| {t} | {solved} | {(r.get('agent_s') or 0) / 60:.1f} | {r['seconds'] / 60:.1f} | {r['tokens']} | {r['calls']} | {looked.get(t, 'not known')} |")
     return "\n".join(out)
 
 
@@ -235,7 +245,8 @@ def main(argv=None):
                 print(f"**{ab.PURPOSES[purpose]}**\n")
                 for k in kinds:
                     if tasks := [t for t in planned[arm] if board_setup.kind(t) == k]:
-                        print(check_text(kinds[k], k, tasks, arm) + "\n")
+                        print(check_text(kinds[k], k, tasks, {r["task"]: looked_up(r, lab) for r in kinds[k]}, arm) + "\n")
+                print(ab.without_verdict(mine) + "\n")
                 continue
             if purpose:
                 print(f"## {arm}\n\n**{ab.PURPOSES[purpose]}**\n\nSolved: "

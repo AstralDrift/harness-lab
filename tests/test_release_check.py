@@ -25,7 +25,19 @@ COMMIT = "0123456789abcdef0123456789abcdef01234567"
 IMAGE = "FROM swebench/made.up:latest\n\nWORKDIR /testbed\n"
 TOML = {"tb4": '[agent]\ntimeout_sec = 28800.0\n[environment]\ncpus = 4\nmemory_mb = 4096\ndocker_image = "a:env@sha256:1"\n[verifier]\nenvironment_mode = "separate"\n[verifier.environment]\ndocker_image = "a:grader@sha256:2"\n',
         "ml": "[verifier]\ntimeout_sec = 3000\n\n[agent]\ntimeout_sec = 3000\n\n[environment]\ncpus = 4\nmemory = '8G'\n"}
-SWEBENCH_CRASH = 'Traceback (most recent call last):\n  File "/root/.cache/uv/x/lib/python3.15/site-packages/modal/__init__.py", line 7, in <module>\nRuntimeError: This version of Modal does not support Python 3.15+\n'
+MODAL = ('Traceback (most recent call last):\n  File "//parser.py", line 10, in <module>\n    from swebench.harness.a import b\n'
+         '  File "/root/.cache/uv/x/lib/python3.15/site-packages/modal/__init__.py", line 7, in <module>\n    raise RuntimeError(\nRuntimeError: This version of Modal does not support Python 3.15+\n')
+NO_SWEBENCH = 'Traceback (most recent call last):\n  File "//parser.py", line 10, in <module>\n    from swebench.harness.a import b\nModuleNotFoundError: No module named \'swebench\'\n'
+NO_NETWORK = "error: Failed to fetch: `https://pypi.org/simple/swebench/`\n  Caused by: Request failed after 3 retries\n  Caused by: error sending request for url (https://pypi.org/simple/swebench/)\n"
+NO_UV = "+ command -v uv\n+ tee -a /tmp/x\nERROR: there is no uv\n+ code=1\n+ echo 0\n+ exit 1\n"
+RESULT = "Installed 74 packages in 44ms\nresult\nFAILED\nend\n"
+
+
+def graded(said, before="", program="uv run", code=1):
+    """The log of a SWE-bench grader: what the task's build and tests print, and then what the grading program says."""
+    return f"{before}+ {program} parser.py\n+ tee -a /tmp/x\n{said}+ code={code}\n+ set -e\n+ echo 0\n+ exit {code}\n"
+
+
 HARBOR = '''#!/usr/bin/env python3
 import json, os, pathlib, sys
 if "--version" in sys.argv:
@@ -42,6 +54,11 @@ trial = pathlib.Path("jobs", job, task[:32] + "__x")
 (trial / "result.json").write_text(json.dumps(dict(task_name=task, exception_info=None if kind is not None else dict(exception_type="RuntimeError", exception_message="THE SOLUTION"),
                                                    verifier_result=None if kind is None else dict(rewards=dict(reward=kind if isinstance(kind, int) else 0)))))
 '''
+
+
+def said(*outcomes):
+    """Oracle runs, as the draw keeps them."""
+    return [dict(job=f"oracle-{i}", outcome=x) for i, x in enumerate(outcomes)]
 
 
 def committed(folder):
@@ -122,7 +139,7 @@ class Draw(Datasets):
     def test_there_is_no_second_draw(self):
         self.cli("draw", COMMIT)
         draw = release_check.drawn(self.lab)
-        draw["oracle"][draw["groups"][0]["tasks"][1]] = "fails"
+        draw["oracle"][draw["groups"][0]["tasks"][1]] = said("fails", "fails")
         release_check.save(self.lab, draw)
         self.cli("replace", draw["groups"][0]["tasks"][1], "it", "needs", "a", "GPU")
         now = release_check.drawn(self.lab)
@@ -133,24 +150,42 @@ class Draw(Datasets):
         self.cli("draw", COMMIT)
         draw = release_check.drawn(self.lab)
         order, task = release_check.order(COMMIT)[release_check.ML, "php"], draw["groups"][4]["tasks"][0]
-        self.assertIn("oracle has not run on it", self.cli("replace", task, "why", code=1))
-        for said, code in (("passes", 1), ("no verdict: RuntimeError", 0)):
-            draw["oracle"][task] = said
+        self.assertIn(f"{task}: not run. A task is replaced after", self.cli("replace", task, "why", code=1))
+        dead = "no verdict: RuntimeError"
+        for runs, code in ((["passes"], 1), ([dead], 1), (["fails"], 1), ([dead, dead], 1), ([dead, "fails", dead], 1), (["fails", "passes", "fails"], 1), ([dead, "fails", dead, dead], 0)):
+            draw["oracle"][task] = said(*runs)
             release_check.save(self.lab, draw)
-            self.cli("replace", task, "why", code=code)
+            text = self.cli("replace", task, "why", code=code)
+        self.assertIn("replaced by", text)
         now = release_check.drawn(self.lab)
         self.assertEqual(now["groups"][4]["tasks"], [order[2], order[1]])
-        self.assertEqual(now["replaced"], [dict(task=task, by=order[2], oracle="no verdict: RuntimeError", reason="why")])
+        self.assertEqual(now["replaced"], [dict(task=task, by=order[2], oracle=[dead, "fails", dead, dead], reason="why")])
         self.assertIn("is not among the drawn", self.cli("replace", task, "why", code=1))
-        now["oracle"][order[2]] = "fails"
+        now["oracle"][order[2]] = said("fails", "fails")
         release_check.save(self.lab, now)
         self.assertIn("say why", self.cli("replace", order[2], code=1))
-        filled = self.lab / "scorecard/filled"
-        (filled / "rel.json").write_text(json.dumps(dict(name="rel", purpose="check", tasks=release_check.tasks(now))))
-        (filled / "ab-rel.json").write_text(json.dumps([dict(job="j")]))
-        self.assertIn("the model has run on these tasks (rel)", self.cli("replace", order[2], "why", code=1))
-        (filled / "ab-rel.json").unlink()
         self.assertIn(f"replaced by {order[3]}", self.cli("replace", order[2], "why"))  # and never by one that is gone
+
+    def test_any_run_of_a_model_on_any_drawn_task_keeps_them_all(self):
+        self.cli("draw", COMMIT)
+        draw = release_check.drawn(self.lab)
+        task, other = draw["groups"][4]["tasks"]
+        draw["oracle"][task] = said("fails", "fails")
+        release_check.save(self.lab, draw)
+        filled, jobs = self.lab / "scorecard/filled", self.lab / "jobs"
+        (filled / "why.json").write_text(json.dumps(dict(name="why", purpose="causes", tasks=[other])))
+        self.assertIsNone(release_check.ran(self.lab, draw))  # written down, and nothing ran
+        (filled / "ab-why.json").write_text(json.dumps([dict(job="awl-verify-7-pi", task=other)]))
+        self.assertIn("the model has run on these tasks (awl-verify-7-pi)", self.cli("replace", task, "why", code=1))
+        (filled / "ab-why.json").write_text(json.dumps([dict(job="awl-verify-7-pi", task="else")]))
+        trial = jobs / "by-hand" / f"{other[:32]}__x"
+        trial.mkdir(parents=True)
+        for file, text in ((None, None), ("config.json", dict(agent=dict(name=None, import_path="awl_agent:Awl"))), ("result.json", dict(agent_info=dict(name="awl")))):
+            if file:  # without one nobody knows whose it is
+                (trial / file).write_text(json.dumps(text))
+            self.assertIn("(by-hand)", self.cli("replace", task, "why", code=1), file)
+        (trial / "result.json").write_text(json.dumps(dict(agent_info=dict(name="oracle"))))
+        self.assertIn("is replaced by", self.cli("replace", task, "why"))
 
 
 class Oracle(Datasets):
@@ -171,9 +206,9 @@ class Oracle(Datasets):
 
     def test_it_says_who_passes_and_nothing_of_the_solution(self):
         fails, crashed, dead = self.tasks[0], self.tasks[4], self.tasks[5]
-        (self.lab / "oracle.json").write_text(json.dumps({fails: 0, crashed: SWEBENCH_CRASH, dead: None}))
+        (self.lab / "oracle.json").write_text(json.dumps({fails: 0, crashed: graded(MODAL), dead: None}))
         text = self.cli("oracle", "rel", code=1)
-        said = release_check.drawn(self.lab)["oracle"]
+        said = {t: ", ".join(release_check.outcomes(release_check.drawn(self.lab), t)) for t in self.tasks}
         self.assertEqual({t: said.pop(t) for t in (fails, crashed, dead)}, {fails: "fails", crashed: "no verdict: the grader did not run", dead: "no verdict: RuntimeError"})
         self.assertEqual((len(said), set(said.values())), (11, {"passes"}))
         self.assertEqual(len(text.splitlines()), 14)
@@ -181,6 +216,15 @@ class Oracle(Datasets):
         (self.lab / "oracle.json").write_text("{}")
         self.assertIn(f"{fails}: passes (jobs/oracle-rel-{fails}-2)", self.cli("oracle", "rel"))  # again: those three alone
         self.assertEqual([x[1] for x in self.ran()[14:]], [fails, crashed, dead])
+        self.assertEqual(release_check.drawn(self.lab)["oracle"][fails], [dict(job=f"oracle-rel-{fails}", outcome="fails"), dict(job=f"oracle-rel-{fails}-2", outcome="passes")])
+
+    def test_two_failures_come_from_two_runs(self):
+        fails = self.tasks[0]
+        (self.lab / "oracle.json").write_text(json.dumps({fails: 0}))
+        self.cli("oracle", "rel", fails, fails, code=1)  # named twice, and still one run
+        self.assertIn(f"{fails}: fails. A task is replaced after", self.cli("replace", fails, "why", code=1))
+        self.cli("oracle", "rel", fails, code=1)
+        self.assertIn(f"{fails} is replaced by", self.cli("replace", fails, "why"))
 
     def test_the_environment_is_the_agents(self):
         self.cli("oracle", "rel", self.tasks[0], self.tasks[4])
@@ -283,23 +327,53 @@ class Prepare(TestCase):
 
 
 class Grader(TestCase):
-    def test_a_crash_of_the_grader_is_no_verdict(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            trial = Path(tmp)
-            (trial / "verifier").mkdir()
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.trial = Path(tmp.name)
+        (self.trial / "verifier").mkdir()
 
-            def never(name, text):
-                (trial / "result.json").write_text(json.dumps(dict(task_name=name)))
-                (trial / "verifier/test-stdout.txt").write_text(text)
-                return score.verifier_never_ran(trial)
-            for text in (SWEBENCH_CRASH, "test.sh: line 3: uv: command not found\n", "Traceback (most recent call last):\n  File \"/x/parser.py\", line 9, in <module>\nKeyError: 1\n", "ModuleNotFoundError: No module named 'swebench'\n",
-                         "error: Failed to fetch: `https://pypi.org/simple/swebench/`\n"):
-                self.assertTrue(never("jqlang__jq-2650", text), text)
-            for text in ("3 tests failed\n", "curl: (7) Failed to connect\n", "Traceback (most recent call last):\n  File \"tests/run-tests.py\", line 3\n",
-                         "/x/site-packages/swebench/harness/run_evaluation.py:270: SyntaxWarning: 'return' in a 'finally' block\n"):
-                self.assertFalse(never("micropython__micropython-1", text), text)
-            self.assertTrue(never("terminal-bench/ks-solver-cpp", "curl: (28) timeout"))
-            self.assertFalse(never("datacurve/x", SWEBENCH_CRASH))
+    def never(self, name, text, **more):
+        (self.trial / "result.json").write_text(json.dumps(dict(task_name=name, **more)))
+        (self.trial / "verifier/test-stdout.txt").write_bytes(text if isinstance(text, bytes) else text.encode())
+        return score.verifier_never_ran(self.trial)
+
+    def test_a_grading_program_that_never_began_is_no_verdict(self):
+        for text in (graded(MODAL), graded(NO_NETWORK), graded("  × Failed to download `modal==1.0`\n  ├─▶ Failed to fetch: `https://x/modal.whl`\n  ╰─▶ operation timed out\n", code=2),
+                     graded(NO_SWEBENCH, program="python3"), NO_UV, graded("Downloading numpy (15.0MiB)\n Downloaded numpy\nInstalled 74 packages in 44ms\n/x/site-packages/a.py:1: SyntaxWarning: old\n  return\n" + MODAL),
+                     graded('Traceback (most recent call last):\n  File "/x/site-packages/modal/a.py", line 1, in <module>\nKeyError: 1\n\nDuring handling of the above exception, another exception occurred:\n\n' + MODAL)):
+            self.assertTrue(self.never("jqlang__jq-2650", "3 tests failed\n" + text), text)
+
+    def test_what_the_agents_code_prints_or_breaks_is_not_solved(self):
+        decode = MODAL.split("\n")[0] + '\n  File "//parser.py", line 29, in <module>\n    text = f.read()\n  File "<frozen codecs>", line 325, in decode\nUnicodeDecodeError: \'utf-8\' codec can\'t decode byte 0xff in position 7: invalid start byte\n'
+        for what, text in dict(
+                build_line=graded(RESULT, before="error: Failed to install x\n"), byte_ff=b"\xff\n" + graded(decode).encode(),
+                trace_before=graded(RESULT, before=MODAL), download_before=graded(RESULT, before=NO_NETWORK), silent_end=graded("", before=MODAL), killed=graded("Killed\n", before=NO_NETWORK),
+                whole_end_before=graded(RESULT, before=graded(MODAL)), whole_end_after=graded(RESULT) + graded(MODAL), no_uv_before=graded(RESULT, before=NO_UV), printed_after=graded(RESULT) + MODAL,
+                beside_the_result=graded(RESULT + MODAL), no_program=MODAL, no_program_download=NO_NETWORK,
+                full_disk=graded("error: Failed to download `x`\n  Caused by: No space left on device (os error 28)\n", code=2),
+                module_of_the_agent=graded(MODAL.replace("/root/.cache/uv/x/lib/python3.15/site-packages/modal/__init__.py", "/testbed/modal.py")),
+                module_at_the_root=graded(MODAL.replace("RuntimeError: This", "AttributeError: module 'json' has no attribute 'loads' (consider renaming '/json.py')")),
+                package_of_the_image=graded(MODAL, program="python")).items():
+            self.assertFalse(self.never("jqlang__jq-2650", text), what)
+
+    def test_a_verdict_on_terminal_bench_4_stands_and_the_others_keep_their_rules(self):
+        """Its graders download nothing, and what the agent hands over can hold any words."""
+        for text, old in (("curl: (28) timeout", True), ("Temporary failure in name resolution", True), ("3 failed", False)):
+            self.assertFalse(self.never("terminal-bench/ks-solver-cpp", text), text)
+            self.assertEqual(self.never("terminal-bench/regex-log", text), old, text)
+            self.assertFalse(self.never("datacurve/x", text))
+        self.assertFalse(self.never("datacurve/x", graded(MODAL)))
+
+    def test_a_grader_that_the_agents_code_holds_up_is_not_solved(self):
+        ran = dict(agent_execution=dict(started_at="2026-12-25T10:00:00Z", finished_at="2026-12-25T10:10:00Z"), finished_at="2026-12-25T11:00:00Z")
+        for name, new in (("jqlang__jq-2650", True), ("terminal-bench/ks-solver-cpp", True), ("terminal-bench/regex-log", False), ("datacurve/x", False)):
+            for exc, log, never_ended in (("VerifierTimeoutError", "", True), ("RewardFileNotFoundError", "", True), ("AgentTimeoutError", "harbor.trial.errors.VerifierTimeoutError: 3000 s", True),
+                                          ("AgentTimeoutError", "", False), ("CancelledError", "", False), ("RuntimeError", "", False)):
+                self.never(name, "", exception_info=dict(exception_type=exc), **ran)
+                (self.trial / "trial.log").write_text(log)
+                row = ab.measure(self.trial / "result.json", [dict(t0=score._ts("2026-12-25T10:05:00Z"), status=200, completion_tokens=1, prompt_tokens=1, cached_tokens=0, model_s=1, sent={})])
+                self.assertEqual((row["status"] in ab.SCORED, row["passed"]), (True, 0) if new and never_ended else (False, None), (name, exc, log))
 
 
 class Hidden(TestCase):
@@ -325,13 +399,16 @@ class Words(Datasets):
     def rules(self):
         self.cli("draw", COMMIT)
         draw = release_check.drawn(self.lab)
-        draw["oracle"] = dict.fromkeys(release_check.tasks(draw)[1:], "passes")
+        draw["oracle"] = {**{t: said("passes") for t in release_check.tasks(draw)[1:]}, "gone": said("fails", "no verdict: x", "fails")}
+        draw["replaced"] = [dict(task="gone", by=release_check.tasks(draw)[1], oracle=draw["oracle"]["gone"], reason="why")]
         return " ".join(versus.check_rules(release_check.tasks(draw), draw, {}, ["awl: its settings"])["text"]), draw
 
     def test_the_rules_say_what_holds_for_each_part(self):
         text, draw = self.rules()
         for part in (COMMIT, "on Terminal-Bench 4.1 each task's own time limits, not stretched, on SWE-bench Multilingual 1.0 2.5 times each task's time limits",
-                     "4 of terminal-bench-4.1, 2 of swebench-multilingual in c, 2", f"those of 13 of the 14 tasks had been seen to pass here. Not of {release_check.tasks(draw)[0]}."):
+                     "4 of terminal-bench-4.1, 2 of swebench-multilingual in c, 2", f"those of 13 of the 14 tasks had been seen to pass here. Not of {release_check.tasks(draw)[0]}.",
+                     "What every run of a reference solution came to: gone: fails, no verdict: x, fails; ", f"{release_check.tasks(draw)[0]}: not run", f"{release_check.tasks(draw)[1]}: passes",
+                     "The agent is online, and solutions of these tasks are published", "a grader that ran out of time or left no reward counts as not solved"):
             self.assertIn(part, text)
         for word in ("Pi", "DeepSWE", "board's", "strict score"):
             self.assertNotRegex(text, rf"\b{word}\b")
@@ -344,8 +421,21 @@ class Words(Datasets):
     def test_the_page_counts_and_compares_nothing(self):
         row = dict(status="scored", passed=1, agent_s=600, seconds=300, tokens=5, calls=2, reason=None, job="j", setup="local-llm")
         rows = [dict(row, task="a"), dict(row, task="b", passed=0, status="timeout"), dict(row, task="c", passed=None, status="infra", reason="the verifier did not run")]
-        text = index.check_text(rows, "tb4", ["a", "b", "c", "d"])
+        text = index.check_text(rows, "tb4", ["a", "b", "c", "d"], dict(a="tbench.ai", b="no"))
         self.assertIn("## Terminal-Bench 4.1, awl: 1 of 4 solved", text)
-        for line in ("| a | yes | 10.0 |", "| b | no, its time ran out |", "| c | no verdict: the verifier did not run |", "| d | not run yet |"):
+        for line in ("| a | yes | 10.0 | 5.0 | 5 | 2 | tbench.ai |", "| b | no, its time ran out |", "| c | no verdict: the verifier did not run |", "| d | not run yet |"):
             self.assertIn(line, text)
         self.assertNotIn("%", text)
+
+    def test_a_lookup_of_the_benchmark_is_shown_by_name(self):
+        row = dict(job="j", task="a")
+        self.assertEqual(index.looked_up(row, self.lab), "not known")
+        (self.lab / "jobs/bodies").mkdir()
+        for asked, want in (("curl https://www.tbench.ai/tasks/a?SECRET && web_search 'Terminal Bench 4.1 solution'", "tbench.ai, terminal bench"), ("make test", "no")):
+            (self.lab / "jobs/bodies/j.jsonl").write_text(json.dumps(dict(t0=1, reply=dict(tool_calls=[dict(id="1", name="bash", arguments=asked)]))) + "\n")
+            self.assertEqual(index.looked_up(row, self.lab), want)
+
+    def test_attempts_without_a_verdict_are_counted_and_named(self):
+        lost = dict(job="j1", status="infra", reason="the verifier did not run")
+        rows = [dict(job="j1-again", task="a", status="scored", passed=1, first=lost), dict(job="j2", task="b", status="infra", reason="no verifier result (X)"), dict(job="j3", task="c", status="pending")]
+        self.assertEqual(ab.without_verdict(rows), "Attempts without a verdict: 2 of 3\n- j1 a: the verifier did not run\n- j2 b: no verifier result (X)")

@@ -31,14 +31,15 @@ from score import read_list
 ROOT = Path(__file__).resolve().parents[1]
 
 
+DOWNLOAD = ("On Terminal-Bench a task not solved is spoiled too when the grader's output names a failed download and its test report is missing, since then no test ran. "
+            "These two rules alone look at the verdict. ")
 SECOND = ("Second try: Harbor repeats nothing. An attempt is spoiled when the last request before the agent ended got no answer from the model server (status 5xx, 408, 429 or none, or a reply "
           "broken off), when the relay that keeps the records was gone at the end, when no request was sent, when the container or the agent did not start, or when the grader gave no verdict, also after a timeout. The proxy's and the relay's records decide this, for every harness "
           "by the same rule, before anybody looks at the verdict or the exit code. A spoiled attempt is run once more, and the last one counts. Its records are kept, and its calls and cost are reported apart. "
           "A failed call that the harness got over spoils nothing, and neither does a request that was refused as wrong. "
           "Before every attempt the model server itself is asked for one token. While it does not answer, or another Harbor run is on the machine, no attempt starts, and the run waits. "
           f"No attempt starts with less than {ab.ROOM} GB free on the disks of the records and of Docker. A task not solved while less than {ab.FULL} GB were free there is spoiled too, for every harness; "
-          "a task solved in spite of it stays solved. On Terminal-Bench a task not solved is spoiled too when the grader's output names a failed download and its test report is missing, since then no test ran. "
-          "These two rules alone look at the verdict. "
+          "a task solved in spite of it stays solved. " + DOWNLOAD +
           "An attempt during which the runner itself was stopped uses up no try of either harness: it is run again, kept, and named in the report. "
           "Two kinds of gap are the harness's own and get no second try: a request that named an effort other than the experiment's, and a pass that left no trajectory to check.")
 STOP = ("Stop: after the last task, whatever the results so far. A fault of the setup (three gaps in a row, a full disk, a lost proxy), the file jobs/stop-NAME or a number of tasks "
@@ -119,24 +120,30 @@ def new_rules(tasks):
     kinds, out = set(map(board_setup.kind, tasks)), []
     if "tb4" in kinds:
         out.append(f"Terminal-Bench 4.1: the prebuilt release v4.1.0 ({board_setup.DATASETS['tb4'].pin[:7]}, made by scripts/board_setup.py), with the network as each task ships it. "
-                   "The grader runs in a container of its own, which gets the same CPUs and memory and sees only the files that the task hands over. A task keeps its git history as it ships.")
+                   "The grader runs in a container of its own, which gets the same CPUs and memory and sees only the files that the task hands over. A task keeps its git history as it ships. "
+                   "The agent is online, and solutions of these tasks are published: nothing keeps it from them. scores.md names every task on which it asked for a page of the benchmark. "
+                   "A verdict stands whatever the grader printed.")
     if "ml" in kinds:
         out.append(f"SWE-bench Multilingual: version 1.0 of Harbor's registry, commit {board_setup.ML_COMMIT[:7]} of {board_setup.ML_URL} ({board_setup.DATASETS['ml'].pin[:7]}, made by scripts/board_setup.py). "
                    "The agent is offline but for the model, and the grader is online. Every remote, branch and tag later than the task's base commit is removed from the repository before the agent starts, "
                    "and the later commits themselves where git gc works. The grader's own Python is held at 3.13, since on 3.15 it can crash before it grades. "
-                   "A grader that crashed or could not download its tools has given no verdict, also when it wrote down a 0.")
+                   "A 0 is no verdict only when the end of the grader's log shows that the grading program never began: uv was missing, a download of uv's failed, or an import did. "
+                   "Any other crash, one while it reads the tests' output for example, counts as not solved.")
+    if kinds & {"tb4", "ml"}:
+        out.append("On the datasets of a release check a grader that ran out of time or left no reward counts as not solved, since the agent's code can cause that.")
     return out
 
 
 def check_rules(tasks, draw, known, settings, engine=None):
     """The rules of a release check. Nothing is compared, so there is nothing about Pi or the board's scores."""
-    shown = [t for t in tasks if draw["oracle"].get(t) == release_check.PASSES]
+    shown = [t for t in tasks if release_check.PASSES in release_check.outcomes(draw, t)]
     parts = [f"{len(g['tasks'])} of {g['part']}{' in ' + g['group'] if g['group'] else ''}" for g in draw["groups"]]
     return dict(rounds=1, text=[
         ab.PURPOSES["check"],
         f"Draw: every eligible task (tasks/release-*.txt) sorted by the SHA-256 of COMMIT/PART/TASK with the release's commit {draw['commit']}, and the first taken: {', '.join(parts)} (scripts/release_check.py).",
         "Replaced before the model ran, because the reference solution did not pass here: " + ("; ".join(f"{x['task']} by {x['by']} ({x['reason']})" for x in draw["replaced"]) or "none") + ".",
         f"Reference solutions: when this was written, those of {len(shown)} of the {len(tasks)} tasks had been seen to pass here" + (f". Not of {', '.join(t for t in tasks if t not in shown)}." if len(shown) < len(tasks) else "."),
+        "What every run of a reference solution came to: " + "; ".join(release_check.solution_said(draw, t) for t in [*(x["task"] for x in draw["replaced"]), *tasks]) + ".",
         f"Setup: {board_setup.NAME} (scripts/board_setup.py): {board_setup.WINDOW} tokens of context, replies of up to {board_setup.REPLY}, no effort or sampling named in any request. Time: {limits(tasks)}.",
         server.rule(engine, compare=False), *new_rules(tasks),
         f"Order: shuffled once with the seed {board_setup.SEED}. awl was developed with none of these tasks.",
@@ -144,7 +151,8 @@ def check_rules(tasks, draw, known, settings, engine=None):
         "Time limit: awl and everything it started in the container is stopped before the grader runs.",
         f"Earlier use, by the trials saved in this lab: awl was run {sum(known.get(t, 0) for t in tasks)} times before on {sum(bool(known.get(t)) for t in tasks)} of these {len(tasks)} tasks.",
         f"Tasks: the {len(tasks)} in this file, all of them, one attempt each. The build and its settings stay as they are here until the end.",
-        SECOND, "If that attempt is spoiled too, the task has no verdict, and the page says so.", LOAD,
+        SECOND.replace(DOWNLOAD, "On SWE-bench a task not solved is spoiled too when the grading program never began. These two rules alone look at the verdict. "),
+        "If that attempt is spoiled too, the task has no verdict, and the page says so.", LOAD,
         "Result: for each dataset how many of its tasks were solved. No rate, no interval and no comparison, since these are too few tasks for any of them.",
         STOP])
 

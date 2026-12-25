@@ -303,20 +303,24 @@ scripts/board_setup.py prepare                          # the datasets: 457 MB t
 scripts/release_check.py draw "$COMMIT"                 # prints the whole order and the drawn tasks
 scripts/board_setup.py images TASK ...                  # the drawn ones, their graders' too: without this the download counts against a time limit
 scripts/release_check.py oracle NAME                    # no model: does each task's own reference solution pass on this machine?
-scripts/release_check.py replace TASK REASON            # only for one that does not, and only before the model has run
+scripts/release_check.py replace TASK REASON            # only for one that failed in 2 oracle runs or got no verdict in 3, and only before the model has run
 scripts/local-llm.sh check NAME BINARY "$COMMIT"
 ```
 
 | Part | Eligible | Drawn | Time | Network |
 | --- | ---: | ---: | --- | --- |
-| [Terminal-Bench 4.1](tasks/release-terminal-bench-4.1.txt), the prebuilt release | 37 | 4 | the task's own limits, 8 hours for the agent | as the task ships it |
+| [Terminal-Bench 4.1](tasks/release-terminal-bench-4.1.txt), the prebuilt release | 37 | 4 | the task's own limits, 8 hours for the agent | the agent is online |
 | [SWE-bench Multilingual 1.0](tasks/release-swebench-multilingual.txt): C, C++, Java, PHP, Ruby | 169 | 2 per language | 2.5 times the task's limits, about 2 hours | the agent offline, the grader online |
 
-**The draw.** The eligible tasks are sorted by the SHA-256 of `COMMIT/PART/TASK`, and the first ones are taken. So the release's commit chooses, nobody else, and anyone can repeat it. The two lists say what was left out and why. There is no second draw. A task is replaced by the next of its group only when `oracle` has shown that its own reference solution does not pass here. The reason is kept and stands in the rules. The draw lies in `scorecard/filled/draws/`.
+**The draw.** The eligible tasks are sorted by the SHA-256 of `COMMIT/PART/TASK`, and the first ones are taken. So the release's commit chooses, nobody else, and anyone can repeat it. The two lists say what was left out and why. There is no second draw. A task is replaced by the next of its group only when its own reference solution was graded and failed in two separate runs of `oracle`, or when three runs of it gave no verdict. One run without a network is not enough. After any run of a model on any of the drawn tasks, whatever for, none is replaced. That is read from the records and the trials in this lab. The reason and the outcome of every `oracle` run are kept and stand in the rules. The draw lies in `scorecard/filled/draws/`.
 
-**The two datasets.** `prepare` puts each in a git repository of its own under `cache/`, with a commit that is the same on every machine. Terminal-Bench 4.1 grades in a second container. Harbor gives it the same CPUs and memory and leaves our network file out. On a SWE-bench task all later git history is removed from `/testbed` before the agent starts, as in `/app` on DeepSWE. Its grader is held at Python 3.13, since on 3.15 it can crash and leave a 0 behind ([Harbor issue 3631](https://github.com/harbor-framework/harbor/issues/3631)). A crash of that kind counts as no verdict and never as not solved.
+**The two datasets.** `prepare` puts each in a git repository of its own under `cache/`, with a commit that is the same on every machine. Terminal-Bench 4.1 grades in a second container. Harbor gives it the same CPUs and memory and leaves our network file out. On a SWE-bench task all later git history is removed from `/testbed` before the agent starts, as in `/app` on DeepSWE. Its grader is held at Python 3.13, since on 3.15 it can crash and leave a 0 behind ([Harbor issue 3631](https://github.com/harbor-framework/harbor/issues/3631)).
 
-**The result.** `scores.md` says for each dataset how many of its tasks were solved, which, and how long each took.
+**No verdict.** Nothing that the agent's code can cause may give it a second try, so in doubt a task counts as not solved. On SWE-bench a 0 is no verdict only when the end of the grader's log shows that the grading program never began: uv was missing, a download of uv's failed, or an import did. A crash while it reads the tests' output is a miss. On Terminal-Bench 4.1 every verdict stands, since its graders download nothing. On both, a grader that ran out of time or left no reward is a miss too. This holds for these two datasets alone.
+
+**Published solutions.** On Terminal-Bench 4.1 the agent is online, and solutions of its tasks are published. Nothing here keeps awl from reading them. `scores.md` has a column for each task that names the benchmark's sources the agent asked for, and none of their text. It finds only names that it knows, so "no" is no proof. Read the trial before such a solve counts for anything.
+
+**The result.** `scores.md` says for each dataset how many of its tasks were solved, which, and how long each took. It counts the attempts without a verdict and names each.
 
 **What it cannot show.** How good awl is, or whether it is better than its last release: 14 tasks with one attempt each differ by several solves through luck alone, and another release draws other tasks. Nor anything about another harness or a board's score, since the 37 and the 169 tasks are chosen by what this machine and this model can run. Both datasets are public, so the model may have seen their tasks. SWE-bench's images are named by a tag and not by digest, so they can change.
 

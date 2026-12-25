@@ -98,7 +98,7 @@ def sources(row, lab):
     """Names of a benchmark in what the trial's tools were given. The public board blocks these addresses; here they are open."""
     file = logs(row, lab)[0]
     given = [t["arguments"] for c in (record.calls(file) if file.is_file() else []) for t in c["reply"].get("tool_calls") or []]
-    return sorted({m.lower() for a in given for m in re.findall(r"terminal-bench|tbench\.ai|harbor-?framework|laude-institute|harbor-datasets|datacurve|deep-swe|swe-?bench", a, re.I)})
+    return sorted({m.lower() for a in given for m in re.findall(r"terminal[-_ ]?bench|tbench\.ai|harbor-?framework|laude-institute|harbor-datasets|datacurve|deep-swe|swe[-_ ]?bench", a, re.I)})
 
 
 def trace(row, lab):

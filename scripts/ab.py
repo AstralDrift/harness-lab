@@ -39,7 +39,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import board_setup
-from score import _ts, paired_bootstrap, read_list, verifier_never_ran
+from score import _ts, grader_gave_up, paired_bootstrap, read_list, verifier_never_ran
 
 COUNTS = ("calls", "tokens", "seconds", "prompt", "cached")
 IDENTITY = ("arm", "task", "sha256", "env", "model", "effort", "adapter_sha256", "patch_sha256", "rules_sha256")
@@ -557,6 +557,8 @@ def measure(result, logged, effort=None, strict=True, faults=()):
         if effort == board_setup.EFFORT and any({"reasoning_effort", "reasoning", "temperature", "top_p", "top_k"} & set(c["sent"]) for c in calls) or \
                 effort not in (None, "", board_setup.EFFORT) and any(c["sent"].get("reasoning_effort") != effort for c in calls):
             raise ValueError("a call went out at another effort")
+        if reward is None and grader_gave_up(result.parent):
+            reward = 0
         if reward is None and (strict or exc != "AgentTimeoutError"):  # Harbor grades after its timeout too
             raise Spoiled(f"no verifier result ({exc or 'no exception'})")
         if reward is not None and reward < 1 and verifier_never_ran(result.parent):
@@ -1232,6 +1234,13 @@ def unseen_text(rows, exp, price):
     return f"Only the {len(tasks)} tasks awl had never been run on:\n\n" + board_text([r for r in rows if r["task"] in tasks], tasks, price, planned=sum(t in tasks for t in exp["tasks"]))
 
 
+def without_verdict(rows):
+    """For a release check: every attempt that got no verdict, the thrown-away ones too, counted and by name."""
+    ran = [dict(x, task=r["task"]) for r in rows for x in (*attempts(r), r) if x["status"] != "pending"]
+    lost = [x for x in ran if x["status"] not in SCORED]
+    return f"Attempts without a verdict: {len(lost)} of {len(ran)}" + "".join(f"\n- {x['job']} {x['task']}: {x['reason']}" for x in lost)
+
+
 def notes(rows, price=(0.15, 0.03, 0.5)):
     out = ["## Trials to read", ""]
     lost = [r for r in rows if r["status"] == "infra"]
@@ -1298,6 +1307,7 @@ def report(rows, ref=None, tasks=None, planned=None, price=(0.15, 0.03, 0.5), ex
         out[1:1] = ["Rules, fixed before the first trial (" + rules_hash(exp)[:12] + "):\n\n" + "\n".join("- " + x for x in exp["rules"]["text"]),
                     *([] if "purpose" in exp else [verdict(pair(x), exp, ref, x, price) for x in arms if x != ref])]
         out[:0] = [f"**{PURPOSES[exp['purpose']]}**"] if "purpose" in exp else []
+        out += [without_verdict(rows)] if exp.get("purpose") == "check" else []
         out.append(history(exp))
         if scored and "setup" in exp and "earlier" in exp:
             out.append(unseen_text(rows, exp, price))

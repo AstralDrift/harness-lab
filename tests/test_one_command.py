@@ -216,7 +216,10 @@ class OneCommand(Lab):
                 self.assertNotRegex(text.replace("No rate, no interval and", ""), word)
         self.assertIn("goes on", self.one("check", "rel", *self.build, **env))
         self.assertEqual(len(self.ran()), 14)
-        draw["oracle"][tasks[0]] = "fails"
+        for text in (scores, report):
+            self.assertIn("Attempts without a verdict: 0 of 14", text)
+        self.assertRegex(scores, r"\| no \|\n")  # looked nothing up
+        draw["oracle"][tasks[0]] = [dict(job="o", outcome="fails")] * 2
         with self.assertRaisesRegex(release_check.ab.Refused, "the model has run on these tasks"):
             release_check.replace(self.lab, draw, tasks[0], "why")
 

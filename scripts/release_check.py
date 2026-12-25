@@ -3,7 +3,8 @@
 
   scripts/release_check.py draw COMMIT            print the whole order and write down the drawn tasks. COMMIT: all 40 digits
   scripts/release_check.py oracle NAME [TASK ...]   does each drawn task's own reference solution pass here? NAME goes into the names of the jobs
-  scripts/release_check.py replace TASK REASON    the next task of the same group in place of one whose reference solution does not pass here
+  scripts/release_check.py replace TASK REASON    the next task of the same group in place of one whose reference solution does not pass here:
+                                                  it was graded and failed in 2 runs of oracle, or 3 runs of it gave no verdict
 
 Every eligible task (tasks/release-*.txt) is sorted by the SHA-256 of "COMMIT/PART/TASK". PART is terminal-bench-4.1 or
 swebench-multilingual. The first 4 of Terminal-Bench 4.1 are drawn, and of SWE-bench Multilingual the first 2 of each language. There is no
@@ -26,7 +27,8 @@ import board_setup
 ROOT = Path(__file__).resolve().parents[1]
 TB4, ML = "terminal-bench-4.1", "swebench-multilingual"  # each PART of the draw
 COUNT = {TB4: 4, ML: 2}  # drawn from each group
-PASSES, FAILS = "passes", "fails"
+PASSES, FAILS = "passes", "fails"  # any other outcome of a reference solution begins with "no verdict"
+FAILED, UNGRADED = 2, 3  # so many oracle runs that failed, or that gave no verdict, let a task be replaced
 
 
 def eligible():
@@ -80,15 +82,37 @@ def make(lab, commit):
     return draw
 
 
-def ran(lab, draw):
-    """The check that already asked the model about these tasks, or None."""
-    for file in (lab / "scorecard/filled").glob("*.json"):
+def outcomes(draw, task):
+    """What each oracle run on the task came to, in order."""
+    return [x["outcome"] for x in draw["oracle"].get(task, [])]
+
+
+def solution_said(draw, task):
+    return f"{task}: {', '.join(outcomes(draw, task)) or 'not run'}"
+
+
+def harness(trial):
+    """The agent of a trial, also of one that is still running."""
+    for file, get in (("result.json", lambda d: d["agent_info"]["name"]), ("config.json", lambda d: d["agent"].get("name") or d["agent"]["import_path"])):
         try:
-            exp = json.loads(file.read_text())
-            if exp["purpose"] == "check" and set(exp["tasks"]) == set(tasks(draw)) and ab.read_state(file.with_name(f"ab-{exp['name']}.json")):
-                return exp["name"]
-        except (OSError, ValueError, KeyError, TypeError):
+            return get(json.loads((trial / file).read_text()))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
+    return None
+
+
+def ran(lab, draw):
+    """A job in which a model was asked about any of these tasks, whatever for, or None. By the runner's own files and by the trials in jobs/."""
+    for file in sorted((lab / "scorecard/filled").glob("ab-*.json")):
+        for row in json.loads(file.read_text()):
+            if row.get("task") in tasks(draw):
+                return row["job"]
+    for task in tasks(draw):
+        ours = {x["job"] for x in draw["oracle"].get(task, [])}
+        for trial in (lab / "jobs").glob(f"*/{task[:32].rstrip('_-')}__*/"):  # as Harbor names a trial
+            job = trial.parent.name
+            if job not in ours and harness(trial) not in ("oracle", "oracle_agent:Oracle"):
+                return job
     return None
 
 
@@ -100,9 +124,11 @@ def replace(lab, draw, task, reason):
         raise ab.Refused("say why, in a few words")
     if name := ran(lab, draw):
         raise ab.Refused(f"the model has run on these tasks ({name}), so none can be replaced")
-    said = draw["oracle"].get(task)
-    if said in (None, PASSES):
-        raise ab.Refused(f"{task}: " + ("its reference solution passes here" if said else "scripts/release_check.py oracle has not run on it") + ", and only a task whose own does not is replaced")
+    said = outcomes(draw, task)
+    if PASSES in said:
+        raise ab.Refused(f"{task}: its reference solution passes here, and only a task whose own does not is replaced")
+    if said.count(FAILS) < FAILED and len(said) - said.count(FAILS) < UNGRADED:
+        raise ab.Refused(f"{solution_said(draw, task)}. A task is replaced after its reference solution failed in {FAILED} runs of scripts/release_check.py oracle, or after {UNGRADED} without a verdict")
     gone = {x["task"] for x in draw["replaced"]} | set(group["tasks"])
     new = next((t for t in order(draw["commit"])[group["part"], group["group"]] if t not in gone), None)
     if new is None:
@@ -157,19 +183,19 @@ def oracle(lab, draw, name, only=()):
             raise ab.Refused("another batch owns the model slot (jobs/wide10.lock), and this would take the machine from it") from None
         if ab.other_harbor():
             raise ab.Refused("another harbor run is alive, and this would take the machine from it")
-        for task in only or tasks(draw):
-            if draw["oracle"].get(task) != PASSES:
+        for task in dict.fromkeys(only or tasks(draw)):
+            if PASSES not in outcomes(draw, task):
                 if why := ab.no_room(lab):
                     raise ab.Refused(why)
                 stem = f"oracle-{name}-{task}"
                 job = next(j for n in range(1, 1000) if not (lab / "jobs" / (j := stem + (f"-{n}" if n > 1 else ""))).exists())
                 launch(lab, job, task, lock)
-                draw["oracle"][task] = verdict(lab / "jobs", job)
+                draw["oracle"].setdefault(task, []).append(dict(job=job, outcome=verdict(lab / "jobs", job)))
                 save(lab, draw)
-                print(f"{task}: {draw['oracle'][task]} (jobs/{job})", flush=True)
+                print(f"{task}: {outcomes(draw, task)[-1]} (jobs/{job})", flush=True)
             else:
                 print(f"{task}: {PASSES}, seen before", flush=True)
-    return all(draw["oracle"].get(t) == PASSES for t in only or tasks(draw))
+    return all(PASSES in outcomes(draw, t) for t in only or tasks(draw))
 
 
 def show(draw):
