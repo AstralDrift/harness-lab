@@ -376,14 +376,15 @@ class Run(Lab):
 
 
 class Wait(TestCase):
-    def test_it_is_told_at_the_start_and_once_an_hour(self):
+    def test_it_is_told_at_the_start_when_the_reason_changes_and_once_an_hour(self):
         clock = [0]
         with mock.patch.object(ab.time, "sleep", lambda s: clock.append(clock[-1] + s)), mock.patch.object(ab.time, "monotonic", lambda: clock[-1]), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
-            waited = ab.wait(lambda: "no answer" if clock[-1] < 9000 else None, "JOB", dict(name="t"), Path("/nowhere"))
+            waited = ab.wait(lambda: "another run" if clock[-1] < 60 else "no answer" if clock[-1] < 9000 else None, "JOB", dict(name="t"), Path("/nowhere"))
             self.assertFalse(ab.wait(lambda: None, "JOB", dict(name="t"), Path("/nowhere")))
         self.assertEqual((waited, clock[-1]), (True, 9000))
-        self.assertEqual([x.split(" ", 2)[2] for x in out.getvalue().splitlines()], ["waiting before JOB: no answer"] * 3)
+        self.assertEqual([x.split(" ", 2)[2] for x in out.getvalue().splitlines()], [
+            f"waiting before JOB: {x}. jobs/stop-t ends the wait and frees the server's network" for x in ("another run", "no answer", "no answer", "no answer")])
 
     def test_a_dead_proxy_is_not_waited_for(self):
         with mock.patch.object(ab, "answers", return_value="no answer"), mock.patch.object(ab, "reach", return_value=None) as reach:

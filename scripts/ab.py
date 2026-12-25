@@ -240,12 +240,12 @@ def halt(exp, jobs, where):
 
 def wait(problem, job, exp, jobs):
     """No attempt is started, and so none is lost, while problem() gives a reason against it. Whether there was one."""
-    told = None
+    told = said = None
     while why := problem():
         halt(exp, jobs, f"while it waited before {job}")
-        if told is None or time.monotonic() - told >= WAIT_SAY:
-            told = time.monotonic()
-            print(f"{time.strftime('%F %R')} waiting before {job}: {why}", flush=True)
+        if why != said or time.monotonic() - told >= WAIT_SAY:
+            told, said = time.monotonic(), why
+            print(f"{time.strftime('%F %R')} waiting before {job}: {why}. jobs/stop-{exp['name']} ends the wait and frees the server's network", flush=True)
         time.sleep(WAIT_ASK)
     return told is not None
 

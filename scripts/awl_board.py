@@ -45,8 +45,9 @@ done 2>/dev/null
 [[ -n $awl ]] || { echo "awl's shell is not there"; exit 1; }
 since=${born[awl]}
 hit TERM
-for i in {1..20}; do sleep 0.1; hit 0 || exit 0; done
-for i in {1..20}; do hit KILL || exit 0; sleep 0.1; done
+gone() { hit "$1" || { sleep 0.1; hit "$1"; } && return 1; return 0; } # looked at twice: a process whose parent ends in the middle of a look is missed
+for i in {1..20}; do sleep 0.1; gone 0 && exit 0; done
+for i in {1..20}; do gone KILL && exit 0; sleep 0.1; done
 exit 1
 """
 

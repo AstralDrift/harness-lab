@@ -118,7 +118,7 @@ def board_rules(tasks, rounds, harnesses, purpose=None, known=None, settings=(),
            "A Terminal-Bench task keeps its /app/.git as it ships, for every harness, since the board's runner removes nothing there.",
            f"Order: shuffled once with the seed {board_setup.SEED}, the tasks awl was developed with dealt evenly over {board_setup.PARTS} equal stretches.",
            "Settings: each harness is told the same window and the same longest reply, and otherwise keeps its shipped defaults, but for what is named here.", *settings,
-           "A reply that the model server cannot parse: the board continues Pi's session, up to 5 times. Here nobody does that, and an attempt that ends on such a reply is spoiled and run once more."]
+           "A reply that the model server cannot parse: the board continues Pi's session, up to 5 times, since December 23. Its repeat attempts from before had no such help, so Pi's published means may be a little low. Here nobody does that, and an attempt that ends on such a reply is spoiled and run once more."]
     if "awl" in harnesses:
         out.append("Time limit: awl and everything it started in the container is stopped before the grader runs, also a service it left running for the grader. "
                    "The board's runner stops only the process group of its agent's command. So on Terminal-Bench this can cost awl a task on which its time ran out."
@@ -139,7 +139,7 @@ def board_rules(tasks, rounds, harnesses, purpose=None, known=None, settings=(),
             f"{n} pairs on {len(tasks)} tasks: too close to call does not mean equal.", LOAD])
     return dict(rounds=rounds, text=out + [
         f"Tasks: the {len(tasks)} in this file, all of them, {rounds} attempt{'s' * (rounds > 1)} each. Builds and settings stay as they are here until the end.",
-        SECOND, "If that attempt is spoiled too, the task counts as not solved in the strict score. scores.md also gives a score counted the board's way. It leaves such a task out, unless the time had run out: that is a miss there. "
+        SECOND, "If that attempt is spoiled too, the task counts as not solved in the strict score. scores.md also gives a score counted the board's way. It leaves such a task out, unless the time had run out: that is a miss there at once, and here only when the second attempt has no verdict either. "
         "The board also grades an attempt that ends on a reply the server cannot parse, so that score may be a little too high.", LOAD,
         "Stop: after the last task, whatever the results so far. A fault of the setup (three gaps in a row, a full disk, a lost proxy) or the file jobs/stop-NAME ends it earlier, and then it goes on where it stopped."])
 
