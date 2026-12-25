@@ -193,7 +193,7 @@ The pages are for learning how a harness works. Rule 7 of [PROTOCOL.md](PROTOCOL
 
 ### A public reference for Pi on Glimmer
 
-The [local model board](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), read on December 23, has Pi on Glimmer UD-Q4_K_XL at 73.9% of Terminal-Bench 2.1 (95% interval 64.5 to 83.2), NVFP4 at 75.0% and Q8_0 at 80.7%. Each is one attempt at each of 88 tasks. It gives no results per task, so this is a reference for the whole benchmark and not for wide20. Its server's settings are only partly known ([below](#against-the-public-local-model-board), "The model server"). Its setup differs from the one above: Pi 1.10.0, 2.5 times the time limits, a 262,144-token window, default effort and four trials at once. The next section runs that setup here.
+The [local model board](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), read on December 25 at revision 4be7a6f4, has Pi on Glimmer UD-Q4_K_XL at 75.0% of Terminal-Bench 2.1 (95% interval 66.8 to 83.2, the mean of two attempts at each of 88 tasks), NVFP4 at 75.9% (one attempt) and Q8_0 at 80.7% (two). It gives no results per task, so this is a reference for the whole benchmark and not for wide20. Its server's settings are only partly known ([below](#against-the-public-local-model-board), "The model server"). Its setup differs from the one above: Pi 1.10.0, 2.5 times the time limits, a 262,144-token window, default effort and four trials at once. The next section runs that setup here.
 
 ## Against the public local model board
 
@@ -238,7 +238,7 @@ scripts/local-llm.sh deepswe NAME BINARY COMMIT
 | trials at once | one |
 | at the time limit | awl and everything it started in the container is stopped before the grader runs, as the board's runner stops its agent. Pi in a paired run is not: Harbor leaves it running, and `report.md` counts its late calls |
 
-**The model server.** Pi's published 73.9% came from another server than ours, so a gap to it need not come from the harness. What ours runs is read from the engine's own arguments when a run starts: the model file, the speculative draft model, the key-value cache types, the context and the sampling. It is in the experiment's rules and at the end of `scores.md`, and `python3 scripts/server.py show jobs/pages/NAME/server.txt` prints it. It is not repeated here, because it can change between runs. `scripts/local-llm.sh` starts only with UD-Q4_K_XL, temperature 1.0, top_p 0.95 and top_k 64, and does not go on with an experiment on a server with other settings.
+**The model server.** Pi's published scores came from another server than ours, so a gap to them need not come from the harness. What ours runs is read from the engine's own arguments when a run starts: the model file, the speculative draft model, the key-value cache types, the context and the sampling. It is in the experiment's rules and at the end of `scores.md`, and `python3 scripts/server.py show jobs/pages/NAME/server.txt` prints it. It is not repeated here, because it can change between runs. `scripts/local-llm.sh` starts only with UD-Q4_K_XL, temperature 1.0, top_p 0.95 and top_k 64, and does not go on with an experiment on a server with other settings.
 
 The board publishes its runner ([harbor-hf-jobs](https://github.com/NielsRogge/harbor-hf-jobs), read at d6dac67). For this row it starts llama.cpp b13119 with the UD-Q4_K_XL file of unsloth/Muse-Glimmer-1.5-30B-GGUF, 262,144 tokens for each of four slots, temperature 1.0 and top_p 0.95. It names no top_k, no draft model and no key-value cache type. What its server really ran with for these three is not known to us. A draft model changes the speed, and with it what fits into a time limit. A smaller cache type or another top_k can change the replies.
 
@@ -262,7 +262,8 @@ Otherwise each keeps its shipped defaults, and `ab.py` refuses an experiment tha
 
 - The shakedown says that the setup works, and which tasks to look at. awl was developed with those 20 tasks.
 - Pi on picked tasks helps to find causes. The tasks were picked because awl failed them, so Pi can only look better there.
-- A single run next to Pi's published 73.9% is not a paired comparison. The published row has one attempt per task and no results per task. Two equally good harnesses can lie about 10 points apart by luck.
+- One run next to Pi's published scores is not a paired comparison. Those are 75.0% on Terminal-Bench 2.1, the mean of two attempts at each task, and 67.8% on DeepSWE (95% interval 61.0 to 74.7), the mean of three. Ours is one attempt, and the board gives no results per task. Two equally good harnesses can lie about 9 points apart by luck.
+- The board leaves a task without a verdict out of its count. `scores.md` gives two scores: a strict one, where such a task is not solved, and one counted the board's way.
 - This is not the board's machine. It gives a task 16 GB of memory at least and runs four at a time. It also blocks the addresses where the benchmark's own sources lie, and here they are open: `records.py check` names every trial that asked for them.
 - Nothing here holds for another model, other weights or another effort.
 

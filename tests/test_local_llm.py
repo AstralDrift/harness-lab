@@ -654,9 +654,9 @@ class Scores(TestCase):
     def test_the_published_row(self):
         near = lambda got, want: [self.assertAlmostEqual(a, b, delta=0.06) for a, b in zip(got, want)]
         tb, swe = index.published("tb"), index.published("swe")
-        near(tb, (73.86, 64.5, 83.2))
-        near(swe, (64.6, 55.4, 72.8))
-        near(index.index(tb, swe), (69.25, 62.7, 75.4))
+        near(index.index(tb, swe), (71.4, 66.1, 76.8))  # as the board has it
+        near(index.interval("swe", [1] * 75 + [0] * 37), (67.0, 57.8, 75.0))  # its first attempt, by itself
+        self.assertEqual([round(index.chance(k, n), 1) for k in ("tb", "swe") for n in (1, 3)], [8.7, 6.5, 8.9, 6.3])
 
     def text(self, solved, n=88):
         known = board_setup.read(board_setup.LISTS["wide20"])
@@ -668,7 +668,10 @@ class Scores(TestCase):
         text = self.text(68)
         self.assertIn("| Terminal-Bench 2.1, 88 tasks | 77.3 |", text)
         self.assertIn("of these, the 68 awl was not developed with | 70.6 |", text)
-        self.assertIn("too close to call", text)
+        self.assertIn("awl here minus Pi published +2.3 points, both counted the board's way. The intervals overlap. "
+                      "Pi's figure is the mean of 2 attempts at each task (74.7, 75.0), ours of 1. "
+                      "Two equally good harnesses lie up to 9 points apart by luck alone on these tasks, so this is too close to call.", text)
+        self.assertIn("The rest is the luck of Pi's 2 attempts, which stays.", text)
         self.assertIn("more than luck explains", self.text(80))
         self.assertIn("No score before all have run", self.text(20, 20))
 
@@ -683,8 +686,17 @@ class Scores(TestCase):
     def test_a_task_without_a_verdict_is_not_solved(self):
         rows = [dict(task=f"n{i}", status="infra" if i < 4 else "scored", passed=None if i < 4 else 1) for i in range(88)]
         text = index.score_text(rows, {"tb": [f"n{i}" for i in range(88)]})
-        self.assertIn("| 95.5 |", text)
-        self.assertIn("only 84 tasks have a verdict", text)
+        self.assertIn("| Terminal-Bench 2.1, 88 tasks | 95.5 | 91.0 to 99.9 | 100.0 | 100.0 to 100.0 | 75.0 | 66.8 to 83.2 |", text)
+        self.assertIn("+25.0 points, both counted the board's way, and +20.5 by the strict score", text)
+        self.assertIn("84 of 88 tasks have a verdict. The first score counts the others as not solved, and the board leaves such a task out. It shows no score under 85.", text)
+        rows[0]["reason"] = "no verifier result (AgentTimeoutError)"  # a miss on the board too
+        self.assertIn("| 95.5 | 91.0 to 99.9 | 98.8 | 96.5 to 100.0 |", index.score_text(rows, {"tb": [f"n{i}" for i in range(88)]}))
+
+    def test_deepswe_has_a_wilson_interval_for_one_attempt_and_a_t_interval_for_more(self):
+        tasks = [f"n{i}" for i in range(113)]
+        rows = [dict(task=t, status="scored", passed=int(i < 75)) for i, t in enumerate(tasks)]
+        self.assertIn("| DeepSWE v1.0, 113 tasks | 66.4 | 57.3 to 74.4 | 66.4 | 57.3 to 74.4 | 67.8 | 61.0 to 74.7 |", index.score_text(rows, {"swe": tasks}))
+        self.assertIn("| DeepSWE v1.0, 113 tasks | 66.4 | 57.5 to 75.2 |", index.score_text(rows * 2, {"swe": tasks}, planned=dict.fromkeys(tasks, 2)))
 
     def test_a_cause_that_was_filled_in_stays(self):
         row = dict(task="t", job="j", status="infra", passed=None, reason="r", calls=3, tokens=5, agent_s=60, failed_tests=["a"])

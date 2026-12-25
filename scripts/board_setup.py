@@ -25,7 +25,7 @@ APART = dict(x.split() for x in (ROOT / "tasks/local-llm.txt").read_text().split
 LEFT_OUT = [t for t, how in APART.items() if how == "left-out"]
 MEMORY = 8192  # MB, at least. Theirs have 16 GB at least, which this machine cannot spare beside the model
 SEED, PARTS = 20261223, 4
-PUBLIC = dict(name="Pi 1.10.0 on Glimmer 1.5 UD-Q4_K_XL, public", deepswe=(73, 113), tb=(65, 88))  # read on 2026-12-23
+COUNT = dict(tb=88, swe=113)  # the tasks the board scores. What it publishes for Pi is in index.py: this file is hashed into every trial
 
 SWE_URL = "https://github.com/datacurve-ai/deep-swe"
 SWE_TAG = "c33fa70"  # v1.0.0: every file equals datacurve/deep-swe at 6d6f134 on Hugging Face, by blob hash
@@ -104,7 +104,7 @@ def tasks(lab, which):
         return read(LISTS[which])
     tb = sorted(p.parent.name for p in (lab / "cache/terminal-bench-2-1/tasks").glob("*/task.toml") if p.parent.name not in LEFT_OUT)
     swe = sorted(p.parent.name for p in SWE.glob("tasks/*/task.toml"))
-    if len(tb) != PUBLIC["tb"][1] and which != "swe" or len(swe) != PUBLIC["deepswe"][1] and which != "tb":
+    if len(tb) != COUNT["tb"] and which != "swe" or len(swe) != COUNT["swe"] and which != "tb":
         raise ValueError(f"found {len(tb)} Terminal-Bench and {len(swe)} DeepSWE tasks (scripts/board_setup.py prepare)")
     return {"tb": tb, "swe": swe, "full": tb + swe}[which]
 

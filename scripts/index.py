@@ -3,8 +3,9 @@
 
   scripts/index.py EXPERIMENT.json [MORE.json ...] [--lab DIR]     scripts/versus.py --setup local-llm writes the experiments
 
-Terminal-Bench 2.1: solved of 88, with a t interval. DeepSWE v1.0: solved of 113, with a Wilson interval. The index is their mean.
-A task that is still without a verdict after one more try is not solved. With several attempts a task counts with their mean.
+Terminal-Bench 2.1 has 88 tasks and a t interval, DeepSWE v1.0 has 113 and a Wilson interval, or a t interval with several attempts. The
+index is their mean. A score is given twice: strictly, where a task that is still without a verdict after one more try is not solved, and
+the board's way, which leaves it out. With several attempts a task counts with their mean.
 The same is given without the tasks awl was developed with. An experiment on tasks picked by hand gets no score.
 It also writes LAB/jobs/pages/NAME/failures.md (the causes you fill in stay) and a page for each task that was not solved.
 """
@@ -20,7 +21,9 @@ import server
 
 FLOOR = {"tb": 85, "swe": 110}  # tasks with a verdict that the board asks for
 TITLE = {"tb": "Terminal-Bench 2.1", "swe": "DeepSWE v1.0"}
-PUBLISHED = {"tb": board_setup.PUBLIC["tb"], "swe": board_setup.PUBLIC["deepswe"]}
+# Pi 1.10.0 on Glimmer 1.5 UD-Q4_K_XL: the row muse15-q4 of index.json in the Space OpenEvals/local-llm-leaderboard, revision 4be7a6f4 of
+# 2026-12-25. The score with its 95% interval, and that of each attempt. A task counts with its mean over the attempts that were graded.
+PUBLISHED = {"tb": dict(score=(75.0, 66.8, 83.2), attempts=(74.7, 75.0)), "swe": dict(score=(67.8, 61.0, 74.7), attempts=(67.0, 69.0, 67.6))}
 # Variance of one attempt at a task, p(1-p): the mean over the 25 harnesses of the harness board's Qwen4 column, three attempts each.
 LUCK = {"tb": 0.116, "swe": 0.173}
 
@@ -42,11 +45,11 @@ def student(scores):
     n = len(scores)
     p = sum(scores) / n
     half = t975(n) * math.sqrt(sum((x - p) ** 2 for x in scores) / (n - 1) / n)
-    return 100 * p, 100 * (p - half), 100 * (p + half)
+    return 100 * p, 100 * max(0, p - half), 100 * min(1, p + half)
 
 
-def interval(kind, scores):
-    return student(scores) if kind == "tb" else wilson(sum(scores), len(scores))
+def interval(kind, scores, runs=1):
+    return student(scores) if kind == "tb" or runs > 1 else wilson(sum(scores), len(scores))
 
 
 def index(tb, swe):
@@ -56,58 +59,75 @@ def index(tb, swe):
 
 
 def published(kind):
-    solved, n = PUBLISHED[kind]
-    return interval(kind, [1] * solved + [0] * (n - solved))
+    return PUBLISHED[kind]["score"]
 
 
 def chance(kind, runs=1):
-    """How far awl's mean of `runs` runs and Pi's single one lie apart in 95 of 100 cases if both are equally good on these tasks."""
-    return 196 * math.sqrt(LUCK[kind] * (1 + 1 / runs) / PUBLISHED[kind][1])
+    """How far awl's mean of `runs` attempts and Pi's published mean lie apart in 95 of 100 cases if both are equally good on these tasks."""
+    return 196 * math.sqrt(LUCK[kind] * (1 / len(PUBLISHED[kind]["attempts"]) + 1 / runs) / board_setup.COUNT[kind])
 
 
 def cells(x):
-    return f"{x[0]:.1f} | {x[1]:.1f} to {x[2]:.1f}"
+    return f"{x[0]:.1f} | {x[1]:.1f} to {x[2]:.1f}" if x else "- | -"
+
+
+def graded(rs):
+    """What the board has of a task: its attempts with a verdict. A time limit without one is a miss there, and any other is left out."""
+    return [r["passed"] or 0 for r in rs if r["status"] in ab.SCORED or r.get("reason") == "no verifier result (AgentTimeoutError)"]
+
+
+def scores(kind, by):
+    """The strict score of these tasks, {task: its attempts}, and the one counted the board's way, each with its interval."""
+    runs = min(map(len, by.values()))
+    strict, board = [[r["passed"] or 0 for r in rs] for rs in by.values()], [got for rs in by.values() if (got := graded(rs))]
+    return [interval(kind, [sum(x) / len(x) for x in way], runs) if len(way) > 1 else None for way in (strict, board)]
 
 
 def score_text(rows, wanted, arm="awl", known=None, planned=None):
     """rows: measured trials of one harness. wanted: {kind: tasks of the board}. planned: {task: attempts}, by default one each.
     An attempt that is still to be run again after the server or the machine spoiled it is not a miss, and there is no score before it."""
-    out, mine = [f"| | {arm}, here | 95% interval | Pi, published | 95% interval |", "|---|---:|---|---:|---|"], {}
+    out, mine = [f"| | {arm}, here | 95% interval | {arm}, counted the board's way | 95% interval | Pi, published | 95% interval |", "|---|---:|---|---:|---|---:|---|"], {}
     lines, runs = [], 1
     for kind, tasks in wanted.items():
         by = {t: [r for r in rows if r["task"] == t and not ab.is_open(r)] for t in tasks}
         ran = sum(map(bool, by.values()))
         if not ran:
             continue
-        graded = sum(any(r["status"] in ab.SCORED for r in rs) for rs in by.values())
+        judged = sum(any(r["status"] in ab.SCORED for r in rs) for rs in by.values())
         plan = {t: max(1, (planned or {}).get(t, 1)) for t in tasks}
         if any(len(by[t]) < plan[t] for t in tasks):
             done = [r for rs in by.values() for r in rs if r["status"] in ab.SCORED]
             lines.append(f"- {TITLE[kind]}: solved {sum(r['passed'] for r in done)} of {len(done)} finished of {sum(plan.values())} planned attempts, on {len(tasks)} tasks. No score before all have run.")
             continue
         runs = min(len(rs) for rs in by.values())
-        got = mine[kind] = interval(kind, [sum(r["passed"] or 0 for r in rs) / len(rs) for rs in by.values()])
-        pi = published(kind)
-        out.append(f"| {TITLE[kind]}, {len(tasks)} tasks | {cells(got)} | {cells(pi)} |")
+        strict, board = mine[kind] = scores(kind, by)
+        pi, attempts = published(kind), PUBLISHED[kind]["attempts"]
+        out.append(f"| {TITLE[kind]}, {len(tasks)} tasks | {cells(strict)} | {cells(board)} | {cells(pi)} |")
         for skip, what in ((board_setup.worked_on(), "awl was not developed with"), *([] if known is None else [({*board_setup.worked_on(), *(t for t, n in known.items() if n)}, "awl had never been run on")])):
-            fresh = [sum(r["passed"] or 0 for r in rs) / len(rs) for t, rs in by.items() if t not in skip]
+            fresh = {t: rs for t, rs in by.items() if t not in skip}
             if not fresh:
                 lines.append(f"- {TITLE[kind]}: there is no task that {what}.")
             elif len(fresh) < 10:
-                lines.append(f"- {TITLE[kind]}: only {len(fresh)} tasks that {what}, {sum(fresh):g} solved. Too few for a score of their own.")
+                lines.append(f"- {TITLE[kind]}: only {len(fresh)} tasks that {what}, {sum(sum(r['passed'] or 0 for r in rs) / len(rs) for rs in fresh.values()):g} solved. Too few for a score of their own.")
             elif len(fresh) < len(tasks):
-                out.append(f"| of these, the {len(fresh)} {what} | {cells(interval(kind, fresh))} | not published | |")
+                out.append(f"| of these, the {len(fresh)} {what} | {' | '.join(map(cells, scores(kind, fresh)))} | not published | |")
+        got = board or strict
+        apart = [x[0] - pi[0] for x in (got, strict)]
         overlap = got[1] <= pi[2] and pi[1] <= got[2]
-        far = abs(got[0] - pi[0]) > chance(kind, runs)
-        lines.append(f"- {TITLE[kind]}: {arm} here minus Pi published {got[0] - pi[0]:+.1f} points. The intervals {'overlap' if overlap else 'do not overlap'}. "
+        far = min(map(abs, apart)) > chance(kind, runs)
+        lines.append(f"- {TITLE[kind]}: {arm} here minus Pi published {apart[0]:+.1f} points, both counted the board's way"
+                     + (f", and {apart[1]:+.1f} by the strict score" if apart[0] != apart[1] else "") + f". The intervals {'overlap' if overlap else 'do not overlap'}. "
+                     f"Pi's figure is the mean of {len(attempts)} attempts at each task ({', '.join(map(str, attempts))}), ours of {runs}. "
                      f"Two equally good harnesses lie up to {chance(kind, runs):.0f} points apart by luck alone on these tasks, so this is "
                      + ("more than luck explains." if far else "too close to call."))
         if runs == 1:
-            lines.append(f"- One more run here would narrow that to {chance(kind, 2):.0f} points, two more to {chance(kind, 3):.0f}. The rest is the luck of Pi's single run, which stays.")
-        if graded < FLOOR[kind]:
-            lines.append(f"- {TITLE[kind]}: only {graded} tasks have a verdict. The board shows no score under {FLOOR[kind]}.")
+            lines.append(f"- One more run here would narrow that to {chance(kind, 2):.0f} points, two more to {chance(kind, 3):.0f}. The rest is the luck of Pi's {len(attempts)} attempts, which stays.")
+        if judged < len(tasks):
+            lines.append(f"- {TITLE[kind]}: {judged} of {len(tasks)} tasks have a verdict. The first score counts the others as not solved, and the board leaves such a task out."
+                         + (f" It shows no score under {FLOOR[kind]}." if judged < FLOOR[kind] else ""))
     if len(mine) == 2:
-        out.append(f"| Index, the mean of both | {cells(index(mine['tb'], mine['swe']))} | {cells(index(published('tb'), published('swe')))} |")
+        both = [index(tb, swe) if tb and swe else None for tb, swe in zip(mine["tb"], mine["swe"])]
+        out.append(f"| Index, the mean of both | {' | '.join(map(cells, both))} | {cells(index(published('tb'), published('swe')))} |")
     return "\n".join([f"## Score, {arm}", "", *(out if mine else []), "", *lines])
 
 
@@ -119,7 +139,7 @@ def effort_text(rows, kind, arm="awl"):
     out = [f"## Tokens and time, {arm}, {TITLE[kind]}", "", f"Means over {len(done)} tasks with a verdict: {mean(lambda r: r['tokens']):.0f} output tokens, "
            f"{mean(lambda r: r['prompt']):.0f} prompt tokens in {mean(lambda r: r['calls']):.0f} calls, {mean(lambda r: r['agent_s']) / 60:.1f} agent minutes, "
            f"of which {mean(lambda r: r['seconds']) / 60:.1f} in the model."
-           + (" Pi's published row: 49553 output tokens and 28.6 agent minutes a task, with four tasks at a time on an H200." if kind == "swe" else " The board publishes neither for this benchmark."),
+           + (" Pi's first published attempt: 49553 output tokens and 28.6 agent minutes a task, with four tasks at a time on an H200." if kind == "swe" else " The board publishes neither for this benchmark."),
            "", "Slowest:", "", "| Task | Agent min | In the model, min | Output tok | Calls | Solved |", "|---|---:|---:|---:|---:|---|"]
     for r in sorted(done, key=lambda r: -r["agent_s"])[:10]:
         out.append(f"| {r['task']} | {r['agent_s'] / 60:.1f} | {r['seconds'] / 60:.1f} | {r['tokens']} | {r['calls']} | {'yes' if r['passed'] else 'no'} |")
