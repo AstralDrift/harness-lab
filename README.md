@@ -12,11 +12,25 @@ As of 2026-12-23, over the nine experiments in the [ledger](scorecard/experiment
 
 One task's cost varies about threefold from run to run, so a dozen pairs show only a large effect. None of this is a leaderboard score. What comes next is in [PLAN.md](PLAN.md).
 
+## Before the first run
+
+```bash
+scripts/ready.py               # for light.sh, wide10.sh and focus.sh. HLAB_STAGE and HLAB_SHA choose the stage and the awl build
+scripts/ready.py --local-llm   # for local-llm.sh, which starts a proxy of its own
+```
+
+It goes through what a run needs: Docker and Compose, Harbor, the model's gateway and engine, the proxy and `local.env`, the way from a container to the proxy, the dataset, the awl build, and whether another job uses the model. Each line is `ok`, or `WRONG` with the command that fixes it. It exits 1 when a run could not start. It repairs nothing and sends no completion; the one container it starts asks the proxy for its model list and is removed. The runners make the same checks and stop with the same words.
+
+- **After a reboot, or when the model or the proxy was restarted,** run it again. The proxy is gone then or has another address, and `local.env` still names the old one. `scripts/proxy-up.sh xhigh > local.env` renews both.
+- **From awl:** its sandbox hides Docker and the network from the model's commands, so no benchmark can start there. Run the scripts in your own terminal, or at awl's prompt with a leading `!`.
+
+The steps in full: [serve](prompts/01-serve.md), [proxy](prompts/02-reachability.md), [dataset](prompts/run.md), [awl build](prompts/harnesses/awl.md).
+
 ## Start a supervised climb
 
 A stronger model supervises: it reads the evidence, picks an idea and reviews the change. The local model, working in awl, writes it. Scripts test it, run the trials and decide; neither model can change a verdict. A hosted supervisor receives awl's source and redacted logs, and `--send-evidence` is your consent to that.
 
-You need the model served, the proxy, the dataset and Harbor 0.24.0 first: [serve](prompts/01-serve.md), [proxy](prompts/02-reachability.md), [dataset](prompts/run.md). Then, from this folder:
+You need the model served, the proxy, the dataset and Harbor 0.24.0 first: `scripts/ready.py docker harbor model proxy dataset slot` ([above](#before-the-first-run)). Then, from this folder:
 
 ```bash
 python3 scripts/climb.py setup                                        # which supervisors are installed
@@ -34,7 +48,7 @@ The harnesses compared are in [HARNESSES.md](HARNESSES.md), the rules in [PROTOC
 
 ## Four-harness smoke run
 
-Read [operator rules](prompts/00-operator.md). Verify the [serve](prompts/01-serve.md), [proxy](prompts/02-reachability.md), [dataset and oracle](prompts/run.md) and [clean awl build](prompts/harnesses/awl.md). Use Harbor 0.24.0 installed via uv, Docker Compose, Bash, Git and Python 3.12 or newer. Harbor installs reference pins inside task containers.
+Read [operator rules](prompts/00-operator.md) and run `scripts/ready.py` ([above](#before-the-first-run)). Check the [oracle](prompts/run.md) once. Use Harbor 0.24.0 installed via uv, Docker Compose, Bash, Git and Python 3.12 or newer. Harbor installs reference pins inside task containers.
 
 From this directory, check configuration without inference. Choose a fresh suffix for each new job.
 
@@ -72,7 +86,7 @@ Checked 2026-12-19, while writing this project. Re-check before a run. Do not tr
 - `prompts/` — the procedure, one file per stage and per harness.
 - `tasks/` — pinned task names and the smoke list.
 - `compose/gateway-net.yaml.in` — the Harbor overlay that puts task containers on the gateway's network, where the proxy runs. `compose/offline-net.yaml.in` is the one for offline tasks: proxy only.
-- `scripts/` — proxy, runners (`local-llm.sh` for the public local model board's setup), scorer, paired experiments, targets, task splits and ledger.
+- `scripts/` — the check before a run (`ready.py`), proxy, runners (`local-llm.sh` for the public local model board's setup), scorer, paired experiments, targets, task splits and ledger.
 - `scorecard/experiments.jsonl` — the experiment ledger.
 - `AGENTS.md` — what an agent working here must know. `CLAUDE.md` and `GEMINI.md` point to it.
 - `skills/agent-optimisation/` — the climb procedure and its references.
@@ -324,7 +338,7 @@ scripts/local-llm.sh check NAME BINARY "$COMMIT"
 
 **What it cannot show.** How good awl is, or whether it is better than its last release: 14 tasks with one attempt each differ by several solves through luck alone, and another release draws other tasks. Nor anything about another harness or a board's score, since the 37 and the 169 tasks are chosen by what this machine and this model can run. Both datasets are public, so the model may have seen their tasks. SWE-bench's images are named by a tag and not by digest, so they can change.
 
-### Before the first run
+### Before the first run under this setup
 
 The tests stand in for Harbor, Docker and the model. These steps prove the real ones, on the machine with the model. From the third on they need the model slot.
 
