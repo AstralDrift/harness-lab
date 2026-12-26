@@ -30,8 +30,8 @@ Repeat this until I stop you or the climb stops:
     "briefs": ["Which file and function to change, what the change is, and what must stay the same."]}
    ```
 
-   One general change. The worker is a small model, so be exact. Use up to three briefs if the change has parts; it does them one after another.
-4. If the next phase is `review`: read `step.diff`, whose path `python3 scripts/climb.py status first --json` prints as `diff`. Does it do what the hypothesis says? Is it one general change, correct, and harmless to other users? Then run one of
+   One change: the root cause if you can reach it, else the edge case (`PROTOCOL.md`, "Improving awl from a failed task"). The worker is a small model, so be exact. Use up to three briefs if the change has parts; it does them one after another.
+4. If the next phase is `review`: read `step.diff`, whose path `python3 scripts/climb.py status first --json` prints as `diff`. Does it do what the hypothesis says? Is it one change, correct, and harmless to other users? Then run one of
    - `python3 scripts/climb.py review first --approve`
    - `python3 scripts/climb.py review first --repair "exactly what to change"`
    - `python3 scripts/climb.py review first --reject "why"`

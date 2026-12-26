@@ -71,6 +71,19 @@ The method page records corrections on Ripple-65B-Preview, Flint's overloaded se
 
 Mark the trial invalid and leave it out of the mean. Say so on the card.
 
+## Improving awl from a failed task
+
+The goal is a better harness, by any fix that makes awl better somewhere and worse nowhere. Between two full runs:
+
+1. **Rerun the failed task three times.** Mostly solved now: the miss was luck. A fault of awl that shows in the record gets fixed either way.
+2. **Find the root cause** in awl's own record of the run: what the model asked, what awl did and what the model saw.
+3. **Fix the root cause if you can.** If you cannot reach it, or only one situation is affected, fix that edge case. A fix does not have to help other tasks.
+4. **Prove it.** A test in awl fails without the fix and passes with it. The failed task goes better, and a few tasks that awl solved before are still solved.
+5. **Describe the situation, not the task.** awl never holds a task's name or answer, or anything from its hidden tests. An edge case is one that a user could meet in a project of their own.
+6. **Write it down** as an issue in awl: the cause, the evidence, root cause or edge case, before and after. If nothing in awl could have helped, note that and go on.
+
+Then release, and do the next full run on the new version.
+
 ## CPU policy for local experiments
 
 From the December 20 RC follow-up, development runs default to `HLAB_CPU=host`. Harbor 0.24.0 passes `--cpus ignore` to the Docker backend so parallel builds can use the CPUs available to the host. A single-threaded program may still occupy just one logical CPU. Keep one concurrent model trial. Memory, GPU, network and task deadlines retain their existing settings. Use `HLAB_CPU=task` to restore the dataset CPU limits. Keep the policy fixed across arms and repetitions. `score.py --ref` gives no verdict when it differs. Historical W1 and tuning results used the task limits.
