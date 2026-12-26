@@ -75,13 +75,13 @@ Mark the trial invalid and leave it out of the mean. Say so on the card.
 
 The goal is a better harness, by any fix that makes awl better somewhere and worse nowhere. Between two full runs:
 
-1. **Rerun the failed task three times.** Mostly solved now: the miss was luck. A fault of awl that shows in the record gets fixed either way.
-2. **Find the root cause.** First in awl's own record of the run: what the model asked, what awl did and what the model saw. Then in the task's hidden tests and the grader's output: what really failed. A guess is not enough when the answer can be read.
+1. **Find the root cause.** First in awl's own record of the run: what the model asked, what awl did and what the model saw. Then in the task's hidden tests and the grader's output: what really failed. A guess is not enough when the answer can be read.
    - The one who reads the tests writes down the behaviour that failed, in their own words: no test names, code or values. Whoever changes awl works from that, and so does the model.
    - Only tasks whose run is over. Never the tasks in `tasks/confirm.txt` and `tasks/heldout.txt`, and never the reference solution.
    - Note the task as read, in the experiment's notes. From then on it is a development task: a later result says how many of its tasks were, and gives the score of the others beside it.
-3. **Fix the root cause if you can.** If you cannot reach it, or only one situation is affected, fix that edge case. A fix does not have to help other tasks.
-4. **Prove it.** A test in awl fails without the fix and passes with it. The failed task goes better, and a few tasks that awl solved before are still solved.
+2. **Fix the root cause if you can.** If you cannot reach it, or only one situation is affected, fix that edge case. A fix does not have to help other tasks.
+3. **Try the fix on the failed task, three times.** No plain rerun first. A test in awl fails without the fix and passes with it, and a few tasks that awl solved before are still solved.
+4. **Rule out luck, only where the fix seems to work.** Run those tasks three times without it. As many solved: the fix has shown nothing there. A cause that nobody could find is the other reason for a plain rerun. A fault of awl that shows in the record gets fixed either way.
 5. **Describe the situation, not the task.** awl never holds a task's name or answer, or anything from its hidden tests. An edge case is one that a user could meet in a project of their own.
 6. **Write it down** as an issue in awl: the cause, the evidence, root cause or edge case, before and after. If nothing in awl could have helped, note that and go on.
 
