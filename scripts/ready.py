@@ -188,21 +188,24 @@ class Ready:
         want = [f"--upstream {self.upstream}", f"--port {port}", f"--model {MODEL} --ctx {WINDOW} --reasoning {EFFORT}"]
         if lacks := [w for w in want if w + " " not in args + " "]:
             return self.wrong(f"The proxy runs with other settings. It lacks: {', '.join(lacks)}", *again)
-        nets = dict(x.split("=", 1) for x in say("docker", "inspect", name, "--format", NETWORKS)[1].splitlines() if "=" in x)
-        address = nets.get(self.net)
+        at = lambda container: dict(x.split("=", 1) for x in say("docker", "inspect", container, "--format", NETWORKS)[1].splitlines() if "=" in x).get(self.net)
+        address = at(name)
         if not address:
             return self.wrong(f"The proxy is not on the gateway's network {self.net}", *again)
         self.ok(f"The proxy runs on the network {self.net} with the expected settings")
 
-        want = dict(HLAB_PROXY=f"http://{address}:{port}", HLAB_PROXY_IP=address, HLAB_MODEL=MODEL, HLAB_CTX=str(WINDOW), HLAB_EFFORT=EFFORT, OPENAI_API_KEY="local")
         env, overlay = ROOT / "local.env", ROOT / "cache/gateway-net.yaml"
         have = dict(x.split("=", 1) for x in env.read_text().splitlines() if "=" in x and x[0] != "#") if env.is_file() else None
+        relay = at(name + "-record")  # scripts/record-up.sh, which stands in front of the proxy and may be named in its place
+        recorded = bool(relay and have and have.get("HLAB_PROXY_IP") == relay)
+        address = relay if recorded else address
+        want = dict(HLAB_PROXY=f"http://{address}:{port}", HLAB_PROXY_IP=address, HLAB_MODEL=MODEL, HLAB_CTX=str(WINDOW), HLAB_EFFORT=EFFORT, OPENAI_API_KEY="local")
         if have is None:
             self.wrong("local.env is not there", PROXY_UP)
         elif off := [f"{k} is {have[k]}, now {v}" if k in have else f"{k} is missing" for k, v in want.items() if have.get(k) != v]:
             self.wrong(f"local.env does not fit the proxy that runs now, whose address can change with each start: {'; '.join(off)}", PROXY_UP)
         else:
-            self.ok("local.env names that proxy")
+            self.ok("local.env names " + ("the recording relay in front of that proxy" if recorded else "that proxy"))
         if not overlay.is_file() or f"\n    name: {self.net}\n" not in overlay.read_text() + "\n":
             self.wrong(f"cache/gateway-net.yaml, which puts the tasks on a network, does not name {self.net}", PROXY_UP)
 

@@ -20,9 +20,9 @@ case ${3:-check} in
   run) mode=(--yes);;
   *) echo "The third argument is check (the default) or run, not \"$3\"" >&2; exit 2;;
 esac
-needs=(docker harbor model proxy dataset awl)
+needs=(docker harbor model proxy dataset)
 [[ ${3:-check} == check ]] || needs+=(slot)
-[[ $agent == awl ]] || needs+=(--no-awl)
+[[ $agent != awl ]] || needs+=(awl)
 python3 scripts/ready.py --quiet "${needs[@]}"
 # The run's own checks, which hold whatever ready.py said.
 set -a

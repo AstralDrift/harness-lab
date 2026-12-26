@@ -49,7 +49,7 @@ if args[0] == "inspect":
     if "index" in said:
         end(d["nets"]["ai-net"])
     if "IPAddress" in said:
-        end("ai-net=127.0.0.1\\n" if args[1] == "ai-engine" else "".join(f"{{k}}={{v}}\\\\n" for k, v in d["nets"].items()))
+        end("ai-net=127.0.0.1\\n" if args[1] == "ai-engine" else "ai-net=172.30.0.6\\n" if args[1] == "hlab-proxy-record" else "".join(f"{{k}}={{v}}\\\\n" for k, v in d["nets"].items()))
     end("ai-net")
 '''.replace("\\\\n", "\\n")
 HARBOR = '''#!{python}
@@ -265,6 +265,18 @@ class Check(Machine):
         self.assertIn(f"export HLAB_SHA={new}     # or measure what is checked out there: side, NOT part of origin/main", out)
         self.assertNotIn("baseline", out)
 
+    def test_local_env_may_name_the_recording_relay(self):
+        self.env.write_text(self.env.read_text().replace("172.30.0.5", "172.30.0.6"))
+        code, out, _ = self.bash("scripts/ready.py")
+        self.assertEqual(code, 1)  # without a relay it is a stale address
+        self.assertIn("HLAB_PROXY_IP is 172.30.0.6, now 172.30.0.5", out)
+        self.state["names"].append("hlab-proxy-record")
+        code, out, _ = self.bash("scripts/ready.py")
+        self.assertEqual(code, 0, out)
+        self.assertIn("local.env names the recording relay in front of that proxy", out)
+        self.assertIn("http://172.30.0.6:18090/run/reach/v1/models", (self.tmp / "docker.log").read_text())
+        self.assertEqual(self.bash("scripts/light.sh pi t1")[0], 0)
+
     def test_a_login_older_than_the_group(self):
         r, out = ready.Ready(), io.StringIO()
         with mock.patch.object(ready, "say", return_value=(1, "", DENIED)), mock.patch.object(ready.shutil, "which", return_value="/bin/docker"), \
@@ -343,7 +355,9 @@ class Runners(Machine):
             self.assertEqual(code, 0, err)
             self.assertIn("--print-config", (self.tmp / "harbor.log").read_text())
         self.binary.unlink()  # which only a run of awl needs
-        self.assertEqual(self.bash("scripts/light.sh pi t1")[0], 0)
+        shutil.rmtree(self.awl)  # as is the checkout, once the proxy runs
+        code, _, err = self.bash("scripts/light.sh pi t1")
+        self.assertEqual(code, 0, err)
 
     def test_lights_own_checks_hold_and_speak(self):
         """Also if ready.py had missed it."""
