@@ -12,6 +12,7 @@ import argparse
 import fcntl
 import getpass
 import grp
+import http.client
 import json
 import os
 import re
@@ -30,11 +31,12 @@ ROOT = Path(__file__).resolve().parents[1]
 PARTS = ("docker", "harbor", "model", "proxy", "dataset", "awl", "slot")
 MODEL, EFFORT, WINDOW, SHA = "muse-glimmer-1.5", "xhigh", 524288, "b0041d3"  # as light.sh wants them
 IMAGE = "python:3.13-alpine"
+NETWORKS = '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}={{$v.IPAddress}}{{"\\n"}}{{end}}'
 TB = ("terminal-bench-2-1", "https://github.com/harbor-framework/terminal-bench-2-1.git", ab.DATASET)
 SWE = ("deep-swe", "https://github.com/datacurve-ai/deep-swe.git", "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea")
 SERVE = "in Local AI, start the recipe and wait until it is ready (prompts/01-serve.md). Do not start its containers by hand"
 OWN_WAYS = "run the same command in your own terminal, or at awl's prompt with a leading !"
-PROXY_UP = f"scripts/proxy-up.sh {EFFORT} > local.env"
+PROXY_UP = f"scripts/proxy-up.sh {EFFORT} local.env"
 
 
 def say(*argv, seconds=30, **more):
@@ -74,6 +76,7 @@ class Ready:
     def __init__(self, local_llm=False, awl=True, quiet=False):
         self.local_llm, self.build, self.quiet, self.bad = local_llm, awl, quiet, 0
         self.gateway = self.net = self.upstream = None
+        self.usable = False  # Docker
 
     def ok(self, text):
         if not self.quiet:
@@ -109,6 +112,7 @@ class Ready:
             else:
                 self.wrong("The Docker daemon does not answer: " + last(err), "sudo systemctl start docker", f"If awl ran this command, its sandbox hides Docker: {OWN_WAYS}")
             return False
+        self.usable = True
         self.ok("Docker is installed, its daemon runs and this user may use it")
         code, _, err = say("docker", "compose", "version")
         if code:
@@ -184,7 +188,7 @@ class Ready:
         want = [f"--upstream {self.upstream}", f"--port {port}", f"--model {MODEL} --ctx {WINDOW} --reasoning {EFFORT}"]
         if lacks := [w for w in want if w + " " not in args + " "]:
             return self.wrong(f"The proxy runs with other settings. It lacks: {', '.join(lacks)}", *again)
-        nets = dict(x.split("=", 1) for x in say("docker", "inspect", name, "--format", '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}={{$v.IPAddress}}{{"\\n"}}{{end}}')[1].splitlines() if "=" in x)
+        nets = dict(x.split("=", 1) for x in say("docker", "inspect", name, "--format", NETWORKS)[1].splitlines() if "=" in x)
         address = nets.get(self.net)
         if not address:
             return self.wrong(f"The proxy is not on the gateway's network {self.net}", *again)
@@ -245,7 +249,11 @@ class Ready:
         """The adapter and the binary of one awl commit."""
         if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
             return self.wrong(f"HLAB_SHA is {sha}, not a commit of 7 to 40 hexadecimal digits", f"export HLAB_SHA=$(git -C {at} rev-parse --short HEAD)")
-        other = f"export HLAB_SHA=$(git -C {at} rev-parse --short HEAD)     # or measure the commit that is checked out"
+        head, branch = say(*git, "rev-parse", "--short", "HEAD")[1], say(*git, "branch", "--show-current")[1] or "no branch"
+        merged = say(*git, "merge-base", "--is-ancestor", "HEAD", "origin/main")[0] == 0
+        other = f"export HLAB_SHA={head}     # or measure what is checked out there: {branch}, " + ("part of origin/main" if merged else "NOT part of origin/main, so perhaps unmerged work")
+        if sha == SHA:
+            other += f". {SHA} is awl 0.3.0, the old W1 baseline, on purpose"
         if say(*git, "cat-file", "-e", sha + "^{commit}")[0]:
             return self.wrong(f"The awl checkout does not know the commit {sha}", f"git -C {at} fetch origin", other)
         if say(*git, "diff", "--quiet", sha, "--", "arena/harbor/awl_agent.py")[0]:
@@ -272,14 +280,36 @@ class Ready:
         if ab.other_harbor():
             self.wrong("A Harbor run is using the model. One run at a time", "pgrep -af 'harbor run'     # which one. Wait until it has ended")
         lock = ROOT / "jobs/wide10.lock"
-        if os.environ.get("HLAB_SLOT") != "held" and lock.exists():  # held: by the runner that started this one
+        if not os.environ.get("HLAB_SLOT") and lock.exists():  # set by the runner that started this one: taken just now, or held for a batch
             with open(lock) as f:
                 try:
                     fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 except OSError:
                     self.wrong("Another batch of this lab owns the model slot (jobs/wide10.lock)", "fuser -v jobs/wide10.lock     # which one. Wait until it has ended")
+        # Between two jobs of a batch a last request of the one before may still end, so the batch's own runner does not ask.
+        busy = self.requests() if self.usable and os.environ.get("HLAB_SLOT") != "held" else None
+        if busy:
+            self.wrong(f"The model is answering now: {busy} request{'s' * (busy > 1)} in progress or waiting, from whatever program", "wait until that program has finished, then run this again")
         if self.bad == before:
-            self.ok("No Harbor run and no batch of this lab uses the model. A chat of your own with it is not seen here")
+            self.ok("No Harbor run and no batch of this lab uses the model, and " + ("it answers no request at this moment. A program that uses it now and then can still be there" if busy == 0
+                    else "whether anything else does could not be asked"))
+
+    def requests(self):
+        """How many requests the engine works on or keeps waiting, from its own numbers (llama-server's --metrics), or None if it does not tell.
+        Its key goes to the engine alone and is never printed."""
+        engine = next((n for n in say("docker", "ps", "--format", "{{.Names}}")[1].splitlines() if n.endswith("-engine")), None)
+        if not engine:
+            return None
+        args = say("docker", "inspect", engine, "--format", '{{join .Args " "}}')[1]
+        address = re.search(r"=([\d.]+)$", say("docker", "inspect", engine, "--format", NETWORKS)[1], re.M)
+        port, key = re.search(r"--port[= ](\d+)", args), re.search(r"--api-key[= ]([^\s,]+)", args)
+        try:
+            ask = urllib.request.Request(f"http://{address[1]}:{port[1] if port else 8080}/metrics", headers={"Authorization": "Bearer " + key[1]} if key else {})
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(ask, timeout=5) as r:
+                found = re.findall(r"^llamacpp:requests_(?:processing|deferred) (\d+)", r.read().decode(errors="replace"), re.M)
+        except (OSError, ValueError, TypeError, http.client.HTTPException):
+            return None
+        return sum(map(int, found)) if found else None
 
 
 def main(argv=None):
@@ -301,7 +331,7 @@ def main(argv=None):
     r = Ready(o.local_llm, not o.no_awl, o.quiet)
     if not o.quiet:
         print(f"What {'scripts/local-llm.sh' if o.local_llm else 'a run'} needs. The commands are for this folder: {ROOT}\n")
-    docker = r.docker() if {"docker", "model", "proxy"} & set(parts) else True
+    docker = r.docker() if {"docker", "model", "proxy", "slot"} & set(parts) else True
     for x in parts:
         if x == "proxy" and "model" not in parts and docker:
             r.model()
@@ -312,7 +342,13 @@ def main(argv=None):
     if r.bad:
         print(f"\n{r.bad} thing{'s' * (r.bad > 1)} to fix, from the top: a later one can follow from an earlier one. " + ("scripts/ready.py shows the whole list." if o.quiet else "Then run this again."), file=out)
     elif not o.quiet:
-        print("\nA run can start." if not o.part else "\nNothing wrong with that.")
+        if o.part:
+            print("\nNothing wrong with that.")
+        elif o.local_llm:
+            print("\nA Terminal-Bench run can start: shakedown, causes or full. The datasets of sample, deepswe and check were not looked at (scripts/board_setup.py prepare).")
+        else:
+            stage, build = os.environ.get("HLAB_STAGE") or "smoke", "" if o.no_awl else f", with awl {os.environ.get('HLAB_SHA') or SHA}"
+            print(f"\nA run of scripts/light.sh can start: stage {stage}{build}.")
     return int(bool(r.bad))
 
 

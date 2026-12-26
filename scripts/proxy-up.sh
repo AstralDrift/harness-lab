@@ -2,6 +2,7 @@
 # Start the metering proxy that every harness in a cell talks to.
 #
 #   scripts/proxy-up.sh EFFORT        xhigh for Muse Glimmer
+#   scripts/proxy-up.sh xhigh FILE   the same, and FILE (local.env) gets what it prints. A start that fails leaves FILE as it was
 #   scripts/proxy-up.sh default       no effort is set: the model's own default, for scripts/board_setup.py
 #   scripts/proxy-up.sh --down        stop it
 #
@@ -19,7 +20,13 @@ NAME=${HLAB_PROXY_NAME:-hlab-proxy}
 LAB=${HLAB_LAB:-$ROOT}
 PORT=${HLAB_PROXY_PORT:-18090}
 if [ "${1:-}" = --down ]; then docker rm -f "$NAME" >/dev/null 2>&1 || true; exit 0; fi
-EFFORT=${1:?usage: scripts/proxy-up.sh EFFORT | --down}
+EFFORT=${1:?usage: scripts/proxy-up.sh EFFORT [FILE] | --down}
+if [ -n "${2:-}" ]; then
+  trap 'rm -f "$2.new"' EXIT
+  "$0" "$EFFORT" >"$2.new" || exit $?
+  mv "$2.new" "$2"
+  exit 0
+fi
 AWL=${AWL_REPO:-$HOME/Dev/awl}
 KEYF=$HOME/.local/state/omarchy/local-ai/gateway.key
 [ -f "$AWL/arena/proxy.py" ] || { echo "proxy-up: no $AWL/arena/proxy.py (set AWL_REPO)" >&2; exit 2; }

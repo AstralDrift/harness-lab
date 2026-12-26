@@ -18,8 +18,8 @@ fi
 mkdir -p jobs
 exec 9>jobs/wide10.lock
 flock -n 9 || { echo "Another batch owns the model slot" >&2; exit 1; }
-export HLAB_SLOT=held # by this script, for ready.py
-python3 scripts/ready.py --quiet # before the folder is made, so that the same tag can be used again
+HLAB_SLOT=taken python3 scripts/ready.py --quiet # before the folder is made, so that the same tag can be used again
+export HLAB_SLOT=held # by this script, for the ready.py of each job
 out=scorecard/filled/focus4-$tag
 mkdir -p scorecard/filled
 mkdir "$out"

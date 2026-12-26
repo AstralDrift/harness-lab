@@ -16,8 +16,8 @@ tag=${1:?fresh suffix required}
 mkdir -p scorecard/filled jobs
 exec 9>jobs/wide10.lock
 flock -n 9 || die "another batch owns the model slot (jobs/wide10.lock)"
-export HLAB_SLOT=held # by this script, for ready.py
-python3 scripts/ready.py --quiet # before the folder is made, so that the same suffix can be used again
+HLAB_SLOT=taken python3 scripts/ready.py --quiet # before the folder is made, so that the same suffix can be used again
+export HLAB_SLOT=held # by this script, for the ready.py of each job
 out=scorecard/filled/$HLAB_STAGE-$tag
 mkdir "$out"
 echo "$(date -Is) checking configurations" >"$out/status"

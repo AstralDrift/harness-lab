@@ -16,12 +16,12 @@ One task's cost varies about threefold from run to run, so a dozen pairs show on
 
 ```bash
 scripts/ready.py               # for light.sh, wide10.sh and focus.sh. HLAB_STAGE and HLAB_SHA choose the stage and the awl build
-scripts/ready.py --local-llm   # for local-llm.sh, which starts a proxy of its own
+scripts/ready.py --local-llm   # for local-llm.sh on Terminal-Bench, which starts a proxy of its own
 ```
 
-It goes through what a run needs: Docker and Compose, Harbor, the model's gateway and engine, the proxy and `local.env`, the way from a container to the proxy, the dataset, the awl build, and whether another job uses the model. Each line is `ok`, or `WRONG` with the command that fixes it. It exits 1 when a run could not start. It repairs nothing and sends no completion; the one container it starts asks the proxy for its model list and is removed. The runners make the same checks and stop with the same words.
+It goes through what a run needs: Docker and Compose, Harbor, the model's gateway and engine, the proxy and `local.env`, the way from a container to the proxy, the dataset, the awl build, and whether another job uses the model, also a program outside this lab whose request is in progress. Each line is `ok`, or `WRONG` with the command that fixes it. It exits 1 when a run could not start. It repairs nothing and sends no completion; the one container it starts asks the proxy for its model list and is removed. The runners make the same checks and stop with the same words.
 
-- **After a reboot, or when the model or the proxy was restarted,** run it again. The proxy is gone then or has another address, and `local.env` still names the old one. `scripts/proxy-up.sh xhigh > local.env` renews both.
+- **After a reboot, or when the model or the proxy was restarted,** run it again. The proxy is gone then or has another address, and `local.env` still names the old one. `scripts/proxy-up.sh xhigh local.env` renews both.
 - **From awl:** its sandbox hides Docker and the network from the model's commands, so no benchmark can start there. Run the scripts in your own terminal, or at awl's prompt with a leading `!`.
 
 The steps in full: [serve](prompts/01-serve.md), [proxy](prompts/02-reachability.md), [dataset](prompts/run.md), [awl build](prompts/harnesses/awl.md).

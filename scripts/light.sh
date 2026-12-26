@@ -28,12 +28,12 @@ python3 scripts/ready.py --quiet "${needs[@]}"
 set -a
 source local.env
 set +a
-[[ $HLAB_MODEL == muse-glimmer-1.5 && $HLAB_CTX == 524288 && $HLAB_EFFORT == xhigh ]] || die "local.env names $HLAB_MODEL, window $HLAB_CTX, effort $HLAB_EFFORT, not muse-glimmer-1.5, 524288, xhigh: scripts/proxy-up.sh xhigh > local.env"
+[[ $HLAB_MODEL == muse-glimmer-1.5 && $HLAB_CTX == 524288 && $HLAB_EFFORT == xhigh ]] || die "local.env names $HLAB_MODEL, window $HLAB_CTX, effort $HLAB_EFFORT, not muse-glimmer-1.5, 524288, xhigh: scripts/proxy-up.sh xhigh local.env"
 [[ $(harbor --version) == 0.24.0 ]] || die "Harbor is not 0.24.0: uv tool install --force harbor==0.24.0"
 docker compose version >/dev/null || die "Docker Compose does not run"
 docker inspect hlab-proxy --format '{{join .Args " "}}' | grep -Fq -- "--model $HLAB_MODEL --ctx $HLAB_CTX --reasoning $HLAB_EFFORT" ||
-  die "the proxy hlab-proxy does not run with the settings in local.env: scripts/proxy-up.sh xhigh > local.env"
-[[ $HLAB_PROXY == "http://$HLAB_PROXY_IP:${HLAB_PROXY_PORT:-18090}" && $OPENAI_API_KEY == local ]] || die "HLAB_PROXY, HLAB_PROXY_IP and OPENAI_API_KEY in local.env do not fit together: scripts/proxy-up.sh xhigh > local.env"
+  die "the proxy hlab-proxy does not run with the settings in local.env: scripts/proxy-up.sh xhigh local.env"
+[[ $HLAB_PROXY == "http://$HLAB_PROXY_IP:${HLAB_PROXY_PORT:-18090}" && $OPENAI_API_KEY == local ]] || die "HLAB_PROXY, HLAB_PROXY_IP and OPENAI_API_KEY in local.env do not fit together: scripts/proxy-up.sh xhigh local.env"
 dataset=$PWD/cache/terminal-bench-2-1
 pin=d49e28f1e4ddd13d289e85a5f312a66750951932
 place=(--extra-docker-compose "$PWD/cache/gateway-net.yaml" -x qemu-startup -x qemu-alpine-ssh)

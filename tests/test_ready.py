@@ -46,8 +46,10 @@ if args[0] == "inspect":
         end("Error: No such object: " + args[1], 1)
     if ".Args" in said:
         end(d["args"] if args[1] == "hlab-proxy" else d["engine"])
+    if "index" in said:
+        end(d["nets"]["ai-net"])
     if "IPAddress" in said:
-        end("".join(f"{{k}}={{v}}\\\\n" for k, v in d["nets"].items()))
+        end("ai-net=127.0.0.1\\n" if args[1] == "ai-engine" else "".join(f"{{k}}={{v}}\\\\n" for k, v in d["nets"].items()))
     end("ai-net")
 '''.replace("\\\\n", "\\n")
 HARBOR = '''#!{python}
@@ -60,7 +62,7 @@ else:
 '''
 DOWN = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
 DENIED = "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock"
-UP = "scripts/proxy-up.sh xhigh > local.env"
+UP = "scripts/proxy-up.sh xhigh local.env"
 
 
 class Gateway(BaseHTTPRequestHandler):
@@ -68,6 +70,8 @@ class Gateway(BaseHTTPRequestHandler):
         self.server.asked.append(self.path)
         self.send_response(self.server.status if self.headers["Authorization"] == "Bearer the-key" else 401)
         self.end_headers()
+        if self.path == "/metrics":
+            return self.wfile.write(self.server.metrics.encode())
         self.wfile.write(json.dumps(dict(data=[dict(id=self.server.model)])).encode())
 
     def do_POST(self):
@@ -102,13 +106,14 @@ class Machine(TestCase):
         self.binary = self.write(self.lab / f"cache/awl-{self.sha}", f"#!/bin/sh\necho 'awl 9.9 ({self.sha})'\n", 0o755)
         self.key = self.write(self.home / ".local/state/omarchy/local-ai/gateway.key", "the-key\n")
         self.server = HTTPServer(("127.0.0.1", 0), Gateway)
+        self.server.metrics = "# TYPE llamacpp:requests_processing gauge\nllamacpp:requests_processing 0\nllamacpp:requests_deferred 0\n"
         self.server.asked, self.server.status, self.server.model = [], 200, "muse-glimmer-1.5"
         threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         port = self.server.server_port
         self.args = f"-u /proxy.py --upstream http://ai-gateway:{port} --out /out --port 18090 --host 0.0.0.0 --key-file /key --model muse-glimmer-1.5 --ctx 524288 --reasoning xhigh"
-        self.state = dict(down="", compose="", names=["ai-gateway", "ai-engine", "hlab-proxy"], port=port, window="524288", args=self.args, engine="",
+        self.state = dict(down="", compose="", names=["ai-gateway", "ai-engine", "hlab-proxy"], port=port, window="524288", args=self.args, engine=f"--metrics --port {port} --api-key the-key",
                           nets={"ai-net": "172.30.0.5"}, run="", told=524288, harbor=ab.HARBOR)
         self.env = self.write(self.lab / "local.env", "# made by proxy-up.sh\nHLAB_PROXY=http://172.30.0.5:18090\nHLAB_PROXY_IP=172.30.0.5\nHLAB_MODEL=muse-glimmer-1.5\n"
                                                       "HLAB_CTX=524288\nHLAB_EFFORT=xhigh\nOPENAI_API_KEY=local\n")
@@ -188,6 +193,7 @@ BROKEN = {
     "another commit": (lambda m: m.commit(m.data), "not at the pinned", "git -C cache/terminal-bench-2-1 checkout"),
     "a changed dataset": (lambda m: m.write(m.data / "new", "x"), "has local changes: ?? new", "git -C cache/terminal-bench-2-1 stash -u"),
     "no awl": (lambda m: shutil.rmtree(m.awl), "There is no awl checkout at", "git clone https://github.com/AstralDrift/awl"),
+    "an engine at work": (lambda m: setattr(m.server, "metrics", "llamacpp:requests_processing 1\nllamacpp:requests_deferred 1\n"), "The model is answering now: 2 requests in progress or waiting", "wait until that program has finished"),
     "another adapter": (lambda m: m.write(m.awl / "arena/harbor/awl_agent.py", "x = 1\n"), "is not the one of", "worktree add --detach"),
     "no awl binary": (lambda m: m.binary.unlink(), "is not built", "zig build -Doptimize=ReleaseSmall"),
     "another awl binary": (lambda m: m.write(m.binary, "#!/bin/sh\necho 'awl 9.9 (0000000)'\n", 0o755), "it says awl 9.9 (0000000)", "zig build -Doptimize=ReleaseSmall"),
@@ -223,7 +229,7 @@ class Check(Machine):
         self.assertEqual(len(re.findall("^ok ", out, re.M)), 10, out)
         self.assertNotIn("WRONG", out)
         self.assertNotIn("not checked", out)
-        self.assertEqual(set(self.server.asked), {"/v1/models"})  # and no completion
+        self.assertEqual(set(self.server.asked), {"/v1/models", "/metrics"})  # and no completion
         ran = (self.tmp / "docker.log").read_text().splitlines()
         self.assertEqual({x.split()[0] for x in ran}, {"version", "compose", "ps", "port", "inspect", "logs", "run"})
         self.assertEqual([x.split(" python:")[0] for x in ran if x.startswith("run")], ["run --rm --pull never --network ai-net"])
@@ -246,6 +252,19 @@ class Check(Machine):
                 self.assertEqual(code, 1)
                 self.assertIn(words, out)
 
+    def test_the_other_commit_is_named(self):
+        """What is checked out may be somebody's unmerged branch, and measuring that must be a choice."""
+        git = ["git", "-C", str(self.awl)]
+        subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+        subprocess.run([*git, "checkout", "-q", "-b", "side"], check=True)
+        out = self.bash("scripts/ready.py awl", HLAB_SHA="b0041d3")[1]
+        self.assertIn(f"export HLAB_SHA={self.sha}     # or measure what is checked out there: side, part of origin/main. b0041d3 is awl 0.3.0, the old W1 baseline", out)
+        self.write(self.awl / "new", "x")
+        new = self.commit(self.awl)[:7]
+        out = self.bash("scripts/ready.py awl", HLAB_SHA="0000000")[1]
+        self.assertIn(f"export HLAB_SHA={new}     # or measure what is checked out there: side, NOT part of origin/main", out)
+        self.assertNotIn("baseline", out)
+
     def test_a_login_older_than_the_group(self):
         r, out = ready.Ready(), io.StringIO()
         with mock.patch.object(ready, "say", return_value=(1, "", DENIED)), mock.patch.object(ready.shutil, "which", return_value="/bin/docker"), \
@@ -264,7 +283,16 @@ class Check(Machine):
         self.assertEqual(code, 1)
         self.assertIn("Another batch of this lab owns the model slot", out)
         self.assertEqual(self.bash(held + "scripts/ready.py slot", HLAB_SLOT="held")[0], 0)
-        self.assertEqual(self.bash("scripts/ready.py slot")[0], 0)
+        code, out, _ = self.bash("scripts/ready.py slot")
+        self.assertEqual(code, 0)
+        self.assertIn("it answers no request at this moment", out)
+        for metrics in ("", "llamacpp:requests_processing_total 3\n"):  # an engine that does not tell is not called free
+            self.server.metrics = metrics
+            code, out, _ = self.bash("scripts/ready.py slot")
+            self.assertEqual(code, 0)
+            self.assertIn("whether anything else does could not be asked", out)
+        self.server.metrics = "llamacpp:requests_processing 1\n"  # what is left of the batch's last job
+        self.assertEqual(self.bash("scripts/ready.py slot", HLAB_SLOT="held")[0], 0)
         self.state["names"].remove("hlab-proxy")  # its replacement would cut a run off
         self.assertIn("scripts/proxy-up.sh xhigh", self.bash(alive + "scripts/ready.py proxy")[1])
         self.state.update(names=["ai-gateway", "ai-engine", "hlab-proxy"], nets={})
@@ -277,6 +305,8 @@ class Check(Machine):
         self.binary.unlink()
         code, out, _ = self.bash("scripts/ready.py --local-llm")
         self.assertEqual(code, 0, out)
+        self.assertIn("A Terminal-Bench run can start", out)
+        self.assertIn("sample, deepswe and check were not looked at", out)
         self.state["engine"] = "-m other.gguf"
         code, out, _ = self.bash("scripts/ready.py --local-llm")
         self.assertEqual(code, 1)
@@ -362,6 +392,11 @@ class Runners(Machine):
             code, _, err = self.bash(command)
             self.assertEqual(code, 1)
             self.assertIn("The Docker daemon does not answer", err)
+            self.state["down"], self.server.metrics = "", "llamacpp:requests_processing 1\n"
+            code, _, err = self.bash(command)
+            self.assertEqual(code, 1)
+            self.assertIn("The model is answering now: 1 request in progress", err)
+            self.assertNotIn("Another batch", err)
             self.assertEqual(list((self.lab / "scorecard/filled").glob("*")), [])  # the suffix is still free
             code, _, err = self.bash("exec 9>jobs/wide10.lock; flock -n 9; " + command + " 9>&-")
             self.assertEqual(code, 1)
@@ -380,6 +415,21 @@ class Runners(Machine):
             code, out, err = self.bash("scripts/proxy-up.sh xhigh")
             self.assertEqual((code, out), (2, ""), err)
             self.assertIn(words, err)
+            before = self.env.read_text()
+            code, _, err = self.bash("scripts/proxy-up.sh xhigh local.env")
+            self.assertEqual(code, 2)
+            self.assertIn(words, err)
+            self.assertEqual((self.env.read_text(), list(self.lab.glob("local.env.*"))), (before, []))
+
+    def test_proxy_up_renews_local_env(self):
+        curl = "#!/bin/sh\necho '{\"data\": [{\"id\": \"muse-glimmer-1.5\"}]}'\n"
+        self.write(self.tmp / "bin/curl", curl, 0o755)
+        want = self.env.read_text().split("\n", 1)[1]
+        self.env.write_text("old\n")
+        code, out, err = self.bash("scripts/proxy-up.sh xhigh local.env")
+        self.assertEqual((code, out), (0, ""), err)
+        self.assertEqual(self.env.read_text().split("\n", 1)[1], want)
+        self.assertEqual(self.bash("scripts/ready.py")[0], 0)
 
     def test_the_pins_are_those_of_light(self):
         text = (ROOT / "scripts/light.sh").read_text()
