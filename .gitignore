@@ -1,6 +1,7 @@
 jobs/
 cache/
 local.env
+local.env.new
 *.key
 scorecard/filled/
 climbs/

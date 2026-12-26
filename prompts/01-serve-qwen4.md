@@ -17,7 +17,7 @@ Recipe: `qwen4-35b-a3b-gsq-iq3s.qwen4fast.256k.rtx-4090-24gb`
 
 Read `status.json` for whichever deploy is ready. If Glimmer is ready and a session is using it, leave that session alone. Start this recipe only when the card is free. Wait until this recipe's `status.json` says `ready`. Copy its port onto the scorecard.
 
-Run `scripts/proxy-up.sh high > local.env` again (`02-reachability.md`). The proxy must name `qwen4-35b-a3b` and the Qwen4 window. A job that ran through a proxy started for the other model is invalid.
+Run `scripts/proxy-up.sh high local.env` again (`02-reachability.md`). The proxy must name `qwen4-35b-a3b` and the Qwen4 window. A job that ran through a proxy started for the other model is invalid.
 
 ## Context
 

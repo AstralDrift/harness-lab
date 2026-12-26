@@ -59,6 +59,7 @@ if [ -n "${WRITE_ONLY:-}" ]; then
   exit 0
 fi
 
+python3 scripts/ready.py --quiet docker || exit 2
 for u in ${AFTER:-}; do while systemctl --user is-active -q "$u"; do sleep 5; done; done
 until flock -n "$LAB/jobs/wide10.lock" true; do
   [ -n "${told:-}" ] || echo "waiting for the batch that owns the model slot"
@@ -81,7 +82,7 @@ down() {
 mkdir -p "$pages"
 if [ -n "$WEIGHTS" ]; then
   now=$LAB/cache/server-$name.txt before=/dev/null
-  arguments >"$now" || exit 2
+  arguments >"$now" || { echo "local-llm: the engine's arguments cannot be read. Is the model started? scripts/ready.py --local-llm" >&2; exit 2; }
   want=$(lacks "$now")
   [ -z "$want" ] || { echo "local-llm: the engine's arguments lack \"$want\" ($now)" >&2; exit 2; }
   [ ! -s "$filled/ab-$name.json" ] || [ ! -s "$pages/server.txt" ] || before=$pages/server.txt

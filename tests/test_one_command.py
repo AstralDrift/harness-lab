@@ -13,6 +13,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import board_setup
+import ready
 import record
 import release_check
 from test_ab import ADAPTER, Lab
@@ -101,6 +102,16 @@ class OneCommand(Lab):
 
     def written(self, name):
         return json.loads((self.lab / f"scorecard/filled/{name}.json").read_text())
+
+    def test_no_docker_and_no_engine_are_said(self):
+        docker = (self.lab / "bin/docker").read_text()
+        (self.lab / "bin/docker").write_text("#!/bin/sh\necho 'Cannot connect to the Docker daemon at unix:///x. Is the docker daemon running?' >&2\nexit 1\n")
+        said = self.one("shakedown", "down", *self.build, code=2)
+        self.assertIn("runs in awl's sandbox" if ready.sandboxed() else "The Docker daemon does not answer: Cannot connect", said)
+        self.assertNotIn("Docker daemon", self.one("shakedown", "down", *self.build, WRITE_ONLY="1"))  # which needs none
+        (self.lab / "bin/docker").write_text(docker.replace("echo local-engine", ":").replace('*"join .Args"*)', '*"join .Args"*) exit 1;; x)'))
+        self.assertIn("Is the model started?", self.one("shakedown", "down", *self.build, code=2))
+        self.assertEqual(self.ran(), [])
 
     def test_the_20_tasks_and_then_pi_on_some_of_them(self):
         self.one("shakedown", "shake", *self.build)

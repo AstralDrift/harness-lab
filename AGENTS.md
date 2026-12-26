@@ -3,6 +3,7 @@
 Measures coding-agent harnesses on one local model, and improves awl by experiment. Python 3.12 or newer, standard library only.
 
 - Tests: `tests/run.py`, about 15 seconds; `tests/run.py Steps` runs those whose name holds the text. They need Linux, git and bubblewrap. No GPU, model or Docker. CI runs them and `tests/lint.sh` on every push.
+- Before a run: `scripts/ready.py` says what is missing and how to fix it. In awl's sandbox no run can start; it says so too.
 - One model, one slot. Before anything that sends a completion, check that no other batch runs. Never change or restart the model server.
 - `PROTOCOL.md` holds the rules of a run, `README.md` the commands, `PLAN.md` what is not built.
 - How to turn a failed task into a fix: `PROTOCOL.md`, "Improving awl from a failed task".
