@@ -62,7 +62,7 @@ The method page records corrections on Ripple-65B-Preview, Flint's overloaded se
 
 ## What would make a trial invalid
 
-- The agent, or a person helping it, could read `tests/`, `solution/`, the hidden grader, an upstream fix, or another agent's transcript, and the read returned the material. Being able to read it is enough. The board does not require proof that the agent used it. A request that returned nothing does not count.
+- The agent, or a person helping it, could read `tests/`, `solution/`, the hidden grader, an upstream fix, or another agent's transcript, and the read returned the material. Being able to read it is enough. (A person who diagnoses a finished run is not helping the agent, under the rules of "Improving awl from a failed task".) The board does not require proof that the agent used it. A request that returned nothing does not count.
 - A second model answered.
 - The job used a different GGUF, a different context, or a different effort than the rest of the cell.
 - `-n` was greater than 1.
@@ -70,6 +70,22 @@ The method page records corrections on Ripple-65B-Preview, Flint's overloaded se
 - The trajectory is missing and the log does not explain an infrastructure failure.
 
 Mark the trial invalid and leave it out of the mean. Say so on the card.
+
+## Improving awl from a failed task
+
+The goal is a better harness, by any fix that makes awl better somewhere and worse nowhere. Between two full runs:
+
+1. **Rerun the failed task three times.** Mostly solved now: the miss was luck. A fault of awl that shows in the record gets fixed either way.
+2. **Find the root cause.** First in awl's own record of the run: what the model asked, what awl did and what the model saw. Then in the task's hidden tests and the grader's output: what really failed. A guess is not enough when the answer can be read.
+   - The one who reads the tests writes down the behaviour that failed, in their own words: no test names, code or values. Whoever changes awl works from that, and so does the model.
+   - Only tasks whose run is over. Never the tasks in `tasks/confirm.txt` and `tasks/heldout.txt`, and never the reference solution.
+   - Note the task as read, in the experiment's notes. From then on it is a development task: a later result says how many of its tasks were, and gives the score of the others beside it.
+3. **Fix the root cause if you can.** If you cannot reach it, or only one situation is affected, fix that edge case. A fix does not have to help other tasks.
+4. **Prove it.** A test in awl fails without the fix and passes with it. The failed task goes better, and a few tasks that awl solved before are still solved.
+5. **Describe the situation, not the task.** awl never holds a task's name or answer, or anything from its hidden tests. An edge case is one that a user could meet in a project of their own.
+6. **Write it down** as an issue in awl: the cause, the evidence, root cause or edge case, before and after. If nothing in awl could have helped, note that and go on.
+
+Then release, and do the next full run on the new version.
 
 ## CPU policy for local experiments
 

@@ -5,7 +5,8 @@ Measures coding-agent harnesses on one local model, and improves awl by experime
 - Tests: `tests/run.py`, about 15 seconds; `tests/run.py Steps` runs those whose name holds the text. They need Linux, git and bubblewrap. No GPU, model or Docker. CI runs them and `tests/lint.sh` on every push.
 - One model, one slot. Before anything that sends a completion, check that no other batch runs. Never change or restart the model server.
 - `PROTOCOL.md` holds the rules of a run, `README.md` the commands, `PLAN.md` what is not built.
-- Never open a task's `tests/` or `solution/`. Never put names from `tasks/confirm.txt` or `tasks/heldout.txt` in a prompt, a brief or a change to awl.
+- How to turn a failed task into a fix: `PROTOCOL.md`, "Improving awl from a failed task".
+- Never open a task's `tests/` or `solution/`, except to diagnose a finished run by the rules in that section. Never put names from `tasks/confirm.txt` or `tasks/heldout.txt` in a prompt, a brief or a change to awl.
 - The repository is public. No personal paths, addresses, tokens or credentials in files.
 - Commit, push and open pull requests only when the owner asks.
 

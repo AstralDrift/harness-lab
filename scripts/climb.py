@@ -65,7 +65,7 @@ GOAL = """awl is a terminal coding agent written in Zig. Goal: fewer tokens per 
 Cost counts uncached input, cached input and output at 0.15 : 0.03 : 0.5. Every request sends the whole conversation again, so
 cached context is usually the largest part: fewer and shorter turns count for more than a shorter answer."""
 RULES = """Rules for the change:
-- One general change to how awl works, from one lever. It must help on any coding task.
+- One change to how awl works, from one lever: the root cause if you can reach it, else the edge case. It must harm no other coding task.
 - Never name a task, a benchmark, a grader, a model, or a file from a trial.
 - Do not touch the sandbox, the network, permissions, credentials or redaction.
 - Existing tests stay as they are. Only a test line that quotes a changed source line may follow it. New tests go in a new `test` block in src/.
@@ -512,7 +512,7 @@ Brief: {brief}
 
 {rules}
 
-Judge: does the diff do what the hypothesis says, is it one general change, is it correct, does it break something for other users?
+Judge: does the diff do what the hypothesis says, is it one change, is it correct, does it break something for other users?
 You decide only whether it is worth measuring. The trials decide whether it is kept. Repairs left: {repairs}.
 
 {diff}

@@ -90,7 +90,7 @@ targets + ceiling -> read development failures -> one-lever diff -> T0 gates
 
 `python3 scripts/climb.py loop NAME --steps 1 --hours 6` does all of it unattended. Setup is in `README.md`, "Self-improvement loop".
 
-If you are the worker: `/work/evidence/README.md` lists what you have. Make one general change in `/work/awl`, then stop. No task names, no special case for a benchmark, no weaker test. You cannot build there; the gate does.
+If you are the worker: `/work/evidence/README.md` lists what you have. Make one change in `/work/awl`, then stop. No task names, no special case for a benchmark, no weaker test. You cannot build there; the gate does.
 
 ### Tiers
 
