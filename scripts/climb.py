@@ -310,7 +310,19 @@ def init(o):
     if o.rule == "legacy" and o.policy:
         raise ab.Refused("--policy requires solves-v2")
     options = json.loads(o.policy.read_text()) if o.policy else {}
-    if isinstance(options, dict) and "batch" in options:
+    mode = getattr(o, "mode", "replicate")
+    if not isinstance(options, dict) or "mode" in options:
+        raise ab.Refused("use --mode to choose the procedure")
+    if mode != "replicate":
+        if o.rule == "legacy" or not o.local:
+            raise ab.Refused("screening requires a non-legacy --local climb")
+        options["mode"] = mode
+    if mode == "bundle":
+        if not o.bundle_patch or not o.bundle_hypothesis or o.patch:
+            raise ab.Refused("bundle needs --bundle-patch and --bundle-hypothesis against an unpatched base")
+    elif getattr(o, "bundle_patch", None) or getattr(o, "bundle_hypothesis", None):
+        raise ab.Refused("bundle inputs require --mode bundle")
+    if "batch" in options:
         raise ab.Refused("batch size comes from the task list and --repeats")
     settings = ab.policy(options) if o.rule != "legacy" else None
     deep = o.dataset == "deepswe"
@@ -349,10 +361,11 @@ def init(o):
     if min(len(set(tasks)), len(set(second))) < ab.MIN_TASKS or min(len(schedule), len(again)) < ab.MIN_PAIRS:
         raise ab.Refused(f"the accept rule needs at least {ab.MIN_TASKS} tasks and {ab.MIN_PAIRS} pairs in both trials")
     if settings:
-        for batch in (schedule, again):
-            ab.policy(dict(settings, batch=len(batch)))
-            if len(set(batch)) < settings["min_tasks"]:
-                raise ab.Refused("too few distinct tasks for this policy")
+        for second_stage, batch in enumerate((schedule, again)):
+            try:
+                ab.paired_rule.validate_schedule(ab.paired_rule.Plan(**dict(settings, batch=len(batch))), batch, second=second_stage)
+            except ValueError as e:
+                raise ab.Refused(str(e)) from e
         settings.pop("batch")
     if shared := sorted(set(tasks) & set(second)):
         raise ab.Refused(f"the second trial needs other tasks than the first, not {', '.join(shared)}")
@@ -387,6 +400,10 @@ def init(o):
     conf = dict(name=o.name, base=base, lab=str(lab), awl=str(repo), model=o.model, effort=o.effort, tasks=schedule, second=again, first_job=o.first_job,
                 historical_evidence=o.historical_evidence, tools=tools(repo), supervisor=boss, retain_solves=o.local, policy=settings, max_calls=o.max_calls, max_repairs=o.max_repairs, worker_minutes=o.worker_minutes)
     conf.update(dataset)
+    if mode == "bundle":
+        bundle = regular(o.bundle_patch, 64000)
+        (home / "bundle.patch").write_bytes(bundle)
+        conf.update(bundle_sha256=hashlib.sha256(bundle).hexdigest(), bundle_hypothesis=one_line(o.bundle_hypothesis, 400))
     hooks = tree / "tests/attribution.sh"
     if hooks.is_file():
         isolate.run(isolate.build(["bash", "tests/attribution.sh", "--install"], etc=home / "etc", tree=tree, tools={}, env={}, git="--bind"),
@@ -554,7 +571,13 @@ def visible_history(h, historical):
     return dict(h, reason="measurements omitted", measurements=h["measurements"][:count])
 
 
+def procedure(c):
+    return (c.conf.get("policy") or {}).get("mode", "replicate")
+
+
 def evidence(c):
+    if procedure(c) == "bundle" and c.s["step"] != 1:
+        raise ab.Refused("this frozen bundle has already been evaluated")
     shutil.rmtree(c.cand, ignore_errors=True)
     (c.view / "trials").mkdir(parents=True)
     paths, n = set(), 0
@@ -716,6 +739,8 @@ def set_plan(c, plan):
 
 
 def brief(c):
+    if procedure(c) == "bundle":
+        return set_plan(c, dict(lever="frozen bundle", hypothesis=c.conf["bundle_hypothesis"], expected_effect="more solves", briefs=[]))
     who = c.conf["supervisor"]["name"]
     if c.dry:
         return set_plan(c, dict(lever="dry run", hypothesis="A stand-in change shows that every step works.", expected_effect="none", briefs=["(no model)"]))
@@ -807,11 +832,29 @@ def slot(lab):
         yield
 
 
+def frozen_candidate(c, tree):
+    patch = c.dir / "bundle.patch"
+    if digest(patch) != c.conf["bundle_sha256"] or c.s["round"] != 1:
+        raise ab.Refused("frozen bundle changed or repair requested")
+    restore(c.tree, c.conf["base"], patch)
+    names = git(c.tree, "diff", "--cached", "--name-only", "-z").split("\0")
+    for name in filter(None, names):
+        target = tree / name
+        if not target.resolve().is_relative_to(tree.resolve()) or name.startswith(OMIT):
+            raise ab.Refused("invalid bundle path")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(regular(c.tree / name))
+    c.s.update(phase="gate", gate_repairs=1)
+    return "frozen bundle ready for checks"
+
+
 def propose(c):
     here = c.cand / f"r{c.s['round']}"
     shutil.rmtree(here, ignore_errors=True)
     before = c.view / "awl" if c.s["round"] == 1 else c.cand / f"r{c.s['round'] - 1}/tree"
     shutil.copytree(before, here / "tree", symlinks=True)
+    if procedure(c) == "bundle":
+        return frozen_candidate(c, here / "tree")
     (here / "state").mkdir()
     plan = c.s.get("plan")
     if c.s.get("feedback"):
@@ -933,6 +976,8 @@ def gate(c):
     (c.cand / "step.diff").write_text(diff(start))
     (c.view / "candidate.diff").write_text(c.clean(diff(start)))
     (c.cand / "candidate.patch").write_text(diff(c.conf["base"]))
+    if procedure(c) == "bundle" and digest(c.cand / "candidate.patch") != c.conf["bundle_sha256"]:
+        raise ab.Refused("bundle must exactly match the canonical staged diff against the base")
     say("building and checking the candidate")
     binary, failure = build(c.dir, c.conf, c.tree, c.cand / "gate.log")
     if failure:
@@ -1112,6 +1157,8 @@ def decide(c):
                                                   f"over {line['pairs']} complete pairs, {line['gaps']} infrastructure gaps")
     if not stack and not c.s["first"]:
         c.s["first_count"] = len(c.s["measurements"])
+    if procedure(c) == "discover" and verdict not in ("shortlisted", "inconclusive", "rejected"):
+        raise ab.Refused("a discovery cannot advance to confirmation or promotion")
     if verdict == "promising":
         c.s.update(phase="trial", repeat=line["look"], previous=line["name"])
         return f"look {line['look']} promising. Keep this candidate and collect another paired batch"
@@ -1131,8 +1178,8 @@ def decide(c):
         return f"a first success ({reason}; {change(line)}): now a second trial on {len(set(c.conf['second']))} other tasks"
     if verdict != "accepted":
         c.s["skip_jobs"] += [t["job"] for p in c.cand.glob(f"climb-{c.conf['name']}-*.json") for t in ab.plan(ab.load(p, c.lab), "") if t["arm"] != "ref"]
-        if verdict == "inconclusive":
-            return finish(c, "inconclusive", f"{reason}. {change(line)}", trialled=True)
+        if verdict in ("shortlisted", "inconclusive"):
+            return finish(c, verdict, f"{reason}. {change(line)}", trialled=True)
         c.s["rejected"] += 1
         return finish(c, "rejected" if verdict == "rejected" else "inconclusive twice", f"{reason}; {change(line)}", trialled=True)
     binary = c.cand / "awl"
@@ -1269,9 +1316,16 @@ def confirm(c):
     c.verify()
     if c.conf.get("dataset") == "deepswe":
         raise ab.Refused("DeepSWE climbs use development tasks only")
+    if procedure(c) != "replicate":
+        raise ab.Refused("screening climbs never consume protected confirmation tasks")
     if not c.s["accepted"]:
         raise ab.Refused("nothing was accepted, so there is nothing to confirm")
     sha, tasks = c.s["ref"]["sha256"], read_list(ROOT / "tasks/confirm.txt")
+    if c.conf.get("policy") and "min_tasks" in c.conf["policy"]:
+        try:
+            ab.paired_rule.validate_schedule(ab.paired_rule.Plan(**dict(c.conf["policy"], batch=len(tasks)*3)), tasks*3)
+        except ValueError as e:
+            raise ab.Refused(str(e)) from e
     if c.s.get("confirming") != sha:
         stack = c.s.get("stack") or {}
         first = stack["name"] if stack.get("verdict") == "confirm" and stack["sha256"] == sha else None
@@ -1361,7 +1415,7 @@ def status_text(x):
     b = x["supervisor"]
     return "\n".join([f"climb {x['climb']}, step {x['step']}, next: {x['phase']}{' (stack)' if x['kind'] == 'stack' else ''}"
                       + (f". Stopped: {x['stopped']}" if x["stopped"] else ". Waiting for the supervisor" if x["waiting_for"] else ""),
-                      ("solves-v2, looks per stage: " + str(x["policy"]["looks"]) if x["policy"] else f"retention check: {'on' if x['retain_solves'] else 'off'}"),
+                      (x["policy"].get("mode", "solves-v2") + ", registered looks: " + str(x["policy"]["looks"]) if x["policy"] else f"retention check: {'on' if x['retain_solves'] else 'off'}"),
                       f"accepted {len(x['accepted'])}, rejected in a row {x['rejected_in_a_row']}, reference {x['reference'][:12]}",
                       f"supervisor {b['name']}: {b['calls']} calls, {b['tokens_in']} tokens in, {b['tokens_out']} out, ${b['usd']:.2f} as reported by {b['calls_with_tokens']} of them",
                       f"worker: {x['worker']['calls']} requests, {x['worker']['output']} output tokens, {x['worker']['model_seconds']} s of model time",
@@ -1390,6 +1444,9 @@ def main(argv=None):
     q.add_argument("--awl", type=Path, default=Path("~/Dev/awl"))
     q.add_argument("--base", required=True)
     q.add_argument("--rule", choices=("solves-v2", "legacy"), default="solves-v2")
+    q.add_argument("--mode", choices=("replicate", "discover", "bundle"), default="replicate")
+    q.add_argument("--bundle-patch", type=Path)
+    q.add_argument("--bundle-hypothesis")
     q.add_argument("--policy", type=Path, help="JSON threshold overrides, frozen at init. Batch size comes from tasks and repeats.")
     q.add_argument("--patch", type=Path)
     q.add_argument("--binary", type=Path, help="must equal what base and patch build to")
@@ -1512,6 +1569,8 @@ def draft_awl(c):
 
 
 def act(c, o):
+    if procedure(c) == "discover" and (o.command == "draft-awl" or getattr(o, "draft_awl", False)):
+        raise ab.Refused("discovery is never publishable")
     if o.command == "draft-awl":
         return draft_awl(c)
     if o.command == "loop":

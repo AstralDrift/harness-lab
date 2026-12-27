@@ -1235,7 +1235,11 @@ def pair_up(rows):
 
 def policy(options):
     try:
-        return vars(paired_rule.Plan(**options))
+        values = vars(paired_rule.Plan(**options))
+        if values["mode"] == "replicate":
+            values.pop("mode")
+            values.pop("screen_net")
+        return values
     except (ValueError, TypeError) as exc:
         raise Refused("invalid solves-v2 plan") from exc
 
@@ -1253,14 +1257,14 @@ def observations(rows, a, b, price):
         yield paired_rule.Pair(x["task"], x["passed"], y["passed"], sum(cost(x, price)), sum(cost(y, price)), elapsed(x), elapsed(y))
 
 
-def decide(rows, a, b, price, *, settings=None, prior=()):
+def decide(rows, a, b, price, *, settings=None, prior=(), second=False):
     """Score all batches together. Cost and elapsed seconds only break observed solve ties."""
     identity = deployment(rows)
     if not identity:
         rows = [dict(r, status="infra") for r in rows]
     data = [*prior, *observations(rows, a, b, price)]
     plan = paired_rule.Plan(**(settings if settings is not None else {"batch": len(data)}))
-    out = paired_rule.decide(data, plan)
+    out = paired_rule.decide(data, plan, second=second)
     out["deployment"] = identity
     both = out["retained"]
     out.update(tasks=sorted({p.task for p in data if p.old is not None and p.new is not None}),
@@ -1535,7 +1539,7 @@ def report(rows, ref=None, tasks=None, planned=None, price=(0.15, 0.03, 0.5), ex
     ended = not any(map(is_open, rows)) and len(rows) >= (planned * len(exp["arms"] if exp else arms) if planned else sum(r.get("job_trials", 0) for r in rows))
     pair = lambda x: [r for r in rows if r["arm"] in (ref, x)]
     if exp and "policy" in exp:
-        out.append("Batch only. See the cumulative solves-v2 verdict in the ledger.")
+        out.append("Batch only. See the cumulative paired verdict in the ledger.")
     if exp and "rules" in exp:
         out[1:1] = ["Rules, fixed before the first trial (" + rules_hash(exp)[:12] + "):\n\n" + "\n".join("- " + x for x in exp["rules"]["text"]),
                     *([] if "purpose" in exp else [verdict(pair(x), exp, ref, x, price) for x in arms if x != ref])]

@@ -38,6 +38,8 @@ class Init(ClimbCase):
     def test_refusals(self):
         more = ["--second-tasks", ",".join(SECOND)]
         base = ["init", "x", *more, "--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks"]
+        self.assertIn("too few distinct tasks", self.fails(1, *base, ",".join(TASKS)))
+        base[8:8] = ["--rule", "legacy"]
         five = TASKS[:4]
         for tasks, text in ((",".join(five + ["mailman"]), "only development tasks"), (",".join(five + ["compile-compcert"]), "only development tasks"),
                             (",".join(five + ["fix-git"]), "only development tasks"), (",".join(five), "at least 5 tasks")):
@@ -47,7 +49,7 @@ class Init(ClimbCase):
         subprocess.run(["git", "clone", "-q", str(self.awl), str(clone)], check=True)
         write(clone / "arena/harbor/awl_agent.py", "class Awl:\n    async def run(self, instruction, e, c):\n        await self.exec_as_agent(e, command=instruction)\n")
         subprocess.run(["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qam", "older"], check=True)
-        self.assertIn("on the shell's command line", self.fails(1, "init", "older", "--awl", str(clone), "--base", "HEAD", "--supervisor", "none",
+        self.assertIn("on the shell's command line", self.fails(1, "init", "older", "--rule", "legacy", "--awl", str(clone), "--base", "HEAD", "--supervisor", "none",
                                                                 "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND)))
         self.assertIn("other tasks than the first, not " + TASKS[0], self.fails(1, *base, ",".join(TASKS), "--second-tasks", ",".join([TASKS[0], *SECOND])))
         self.assertIn("at least 5 tasks", self.fails(1, *base, ",".join(TASKS), "--second-tasks", ",".join(SECOND[:4])))
@@ -58,7 +60,7 @@ class Init(ClimbCase):
     def test_reference_patch_and_binary(self):
         write(self.here / "p", "--- a/src/agent.zig\n+++ b/src/agent.zig\n@@ -7,3 +7,3 @@\n pub fn limit() usize {\n-    return 16384;\n+    return 8192;\n }\n")
         write(self.lab / "climbs/x/unfinished", "")  # an init that was killed
-        args = ["--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--patch", str(self.here / "p")]
+        args = ["--rule", "legacy", "--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--patch", str(self.here / "p")]
         self.ok("init", "x", *args)
         built = self.lab / "climbs/x/bin/awl"
         self.assertIn("return 8192", built.read_text())
@@ -101,7 +103,7 @@ class Evidence(ClimbCase):
                        pairs=39, cost={"a": 1, "b": 1}, verdict="accepted", reason="higher")
         dev = dict(confirm, name="dev-1", tasks=["kv-store-grpc"], reason="better than mailman")
         write(self.lab / "scorecard/experiments.jsonl", json.dumps(confirm) + "\n" + json.dumps(dev) + "\n")
-        self.ok("init", "past", "--historical-evidence", "--local", "--awl", str(self.awl), "--base", "main",
+        self.ok("init", "past", "--rule", "legacy", "--historical-evidence", "--local", "--awl", str(self.awl), "--base", "main",
                 "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND))
         rows = []
         jobs = self.lab / "jobs"
@@ -286,8 +288,29 @@ class Gate(ClimbCase):
 
 
 class Steps(ClimbCase):
+    def test_discovery_then_frozen_bundle(self):
+        args = ["--local", "--awl", str(self.awl), "--base", "main", "--tasks", ",".join(TASKS),
+                "--second-tasks", ",".join(SECOND), "--repeats", "1"]
+        self.ok("init", "screen", "--mode", "discover", *args)
+        self.model.codes = [edit()]
+        self.outcomes(ref=["fail", 9000])
+        self.ok("loop", "screen")
+        state = self.state("screen")
+        self.assertEqual(state["history"][0]["outcome"], "shortlisted")
+        self.assertEqual(state["control"], state["ref"])
+        self.assertEqual((len(self.ran()), state["accepted"]), (12, []))
+        self.assertIn("never publishable", self.fails(1, "loop", "screen", "--draft-awl"))
+        patch = self.lab / "climbs/screen/candidates/001/candidate.patch"
+        self.ok("init", "frozen", "--mode", "bundle", "--bundle-patch", str(patch),
+                "--bundle-hypothesis", "Independent commands run together.", *args)
+        self.ok("loop", "frozen")
+        self.assertEqual([x["verdict"] for x in self.ledger()], ["shortlisted", "confirm", "accepted"])
+        self.assertEqual(len(self.ran()), 36)
+        self.assertEqual(len(self.state("frozen")["accepted"]), 1)
+        self.assertIn("already been evaluated", self.fails(1, "loop", "frozen"))
+
     def test_two_nights_without_a_conclusion(self):
-        write(self.here / "plan.json", json.dumps({"looks": 2}))
+        write(self.here / "plan.json", json.dumps({"looks": 2, "alpha": 0.1}))
         self.ok("init", "even", "--local", "--policy", str(self.here / "plan.json"), "--awl", str(self.awl),
                 "--base", "main", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1")
         self.outcomes(c001=["pass", 9000])
@@ -475,7 +498,7 @@ sys.exit(climb.main(["loop", "muse", "--steps", "1", "--draft-awl"]))
         self.assertEqual(self.ledger(), [])
 
     def test_a_worker_out_of_time(self):
-        self.ok("init", "short", "--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--worker-minutes", "0")
+        self.ok("init", "short", "--rule", "legacy", "--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--worker-minutes", "0")
         self.model.codes = ["import time\ntime.sleep(60)"]
         self.until("propose", "short")
         self.ok("propose", "short")

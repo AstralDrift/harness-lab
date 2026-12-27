@@ -46,7 +46,8 @@ def candidate(c):
             tasks = c.conf[split]
             settings = c.conf.get("policy")
             if settings:
-                require(line.get("rule") == "solves-v2" and line["policy"] == dict(settings, batch=len(tasks))
+                version = "solves-v3" if settings.get("mode") == "bundle" else "solves-v2"
+                require(settings.get("mode") != "discover" and line.get("rule") == version and line["policy"] == dict(settings, batch=len(tasks))
                         and 1 <= line["look"] <= settings["looks"], "wrong solves-first rule")
             else:
                 require(line.get("retain_solves") and not line["lost"], "missing retention")
@@ -59,7 +60,7 @@ def candidate(c):
             require(line.get("patches", {}).get(b) and line["patches"][b] == second.get("patches", {}).get(b), "missing or changed source hashes")
             require((settings or line["cost"][b] < line["cost"][a]) and line["price"] == [0.15, 0.03, 0.5], "weighted cost did not improve")
             if settings:
-                table.append(f"Rule solves-v2, look {line['look']}, elapsed seconds {line['seconds'][a]:.1f} vs {line['seconds'][b]:.1f}, "
+                table.append(f"Rule {version}, look {line['look']}, elapsed seconds {line['seconds'][a]:.1f} vs {line['seconds'][b]:.1f}, "
                              f"warnings: {', '.join(line['warnings']) or 'none'}")
             table.append(f"| {int(step['step'])} | {verdict} | {int(line['pairs'])} | {int(line['solves'][a])} | {int(line['solves'][b])} | "
                          f"{float(line['cost'][a]):.2f} | {float(line['cost'][b]):.2f} |")

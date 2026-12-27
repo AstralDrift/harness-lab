@@ -26,7 +26,7 @@ from score import read_list
 ROOT = Path(__file__).resolve().parents[1]
 FILE = ROOT / "scorecard/experiments.jsonl"
 PLATEAU = 3
-STRICT = ("accepted", "confirm", "repeat", "promising", "inconclusive", "rejected")  # a verdict may be overridden by one further right
+STRICT = ("accepted", "confirm", "repeat", "shortlisted", "promising", "inconclusive", "rejected")  # a verdict may be overridden by one further right
 
 
 def entry(name, hypothesis, rows, ref, planned, model, effort, price, confirm=(), first=None, retain=False, policy=None, prior=()):
@@ -53,7 +53,7 @@ def entry(name, hypothesis, rows, ref, planned, model, effort, price, confirm=()
             raise ab.Refused("retry limit exceeded")
         if first and ab.deployment(rows) != first.get("deployment"):
             rows = [dict(r, verified=False) for r in rows]
-        result = ab.decide(rows, ref, candidate, price, settings=policy, prior=prior)
+        result = ab.decide(rows, ref, candidate, price, settings=policy, prior=prior, second=bool(first))
         result["policy"] = policy
     line = dict(name=name, finished=datetime.fromtimestamp(done, timezone.utc).strftime("%Y-%m-%d"), hypothesis=hypothesis,
                 model=model, effort=effort, reference=arms[ref], candidate=arms[candidate],
