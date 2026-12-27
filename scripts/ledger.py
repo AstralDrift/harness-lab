@@ -27,7 +27,7 @@ PLATEAU = 3
 STRICT = ("accepted", "confirm", "repeat", "rejected")  # a verdict may be overridden by one further right
 
 
-def entry(name, hypothesis, rows, ref, planned, model, effort, price, confirm=(), first=None):
+def entry(name, hypothesis, rows, ref, planned, model, effort, price, confirm=(), first=None, retain=False):
     """One ledger line. Refuses an experiment that is still running. `first`: the line this trial is to confirm."""
     waiting = [r["job"] for r in rows if r["status"] == "pending"]
     if waiting or len(rows) < planned:
@@ -47,6 +47,8 @@ def entry(name, hypothesis, rows, ref, planned, model, effort, price, confirm=()
                 price=list(price), **ab.decide(rows, ref, candidate, price, confirm))
     line["used"] = sorted({r["task"] for r in rows})  # "tasks" leaves out those whose every pair has a gap
     if first:
+        if bool(first.get("retain_solves")) != retain:
+            raise ab.Refused("the second trial must use the same retention rule as the first")
         same = lambda x: (x["model"], x["effort"], *(x[k][f] for k in ("reference", "candidate") for f in ("sha256", "env")))
         if same(line) != same(first):
             raise ab.Refused(f"{first['name']} compared other builds or settings, so this trial cannot confirm it")
@@ -57,7 +59,23 @@ def entry(name, hypothesis, rows, ref, planned, model, effort, price, confirm=()
         line["confirms"] = first["name"]
     elif line["verdict"] == "accepted":
         line["verdict"] = "confirm"
+    if retain:
+        retention(line, planned)
     return line
+
+
+def retention(line, planned):
+    """Apply only stricter outcomes. Leave integrity rejections and the original rule visible."""
+    line["retain_solves"] = True
+    if line["verdict"] not in ("accepted", "confirm"):
+        return
+    if line["gaps"] or 2 * line["pairs"] != planned:
+        verdict, reason = "repeat", "incomplete pairs cannot establish retention"
+    elif line["lost"]:
+        verdict, reason = "rejected", f"retention: {line['lost']} lost pairs, {line['won']} gained"
+    else:
+        return
+    line.update(rule_verdict=line["verdict"], rule_reason=line["reason"], verdict=verdict, reason=reason)
 
 
 def lab_commit(root=ROOT):
@@ -121,6 +139,7 @@ def main(argv=None):
     p.add_argument("--model", default="muse-glimmer-1.5", help="with --rows, which do not record it")
     p.add_argument("--effort", default="xhigh", help="with --rows, which do not record it")
     p.add_argument("--hypothesis")
+    p.add_argument("--retain-solves", action="store_true", help="require complete pairs and no lost solves in this trial")
     p.add_argument("--verdict", choices=("confirm", "rejected", "repeat"))
     p.add_argument("--reason")
     p.add_argument("--confirms", metavar="NAME", help="the first success that this trial repeats on other tasks")
@@ -146,7 +165,7 @@ def main(argv=None):
             if ab.mixed(exp["arms"]):
                 raise ab.Refused("the ledger is for changes to awl, not for comparisons with another harness")
         line = entry(name, o.hypothesis, rows, ref, planned, model, effort, o.price, read_list(ROOT / "tasks/confirm.txt"),
-                     first_trial(read(o.file), o.confirms) if o.confirms else None)
+                     first_trial(read(o.file), o.confirms) if o.confirms else None, retain=o.retain_solves)
         line.update(lab=lab_commit(), versions={r["arm"]: r["version"] for r in rows if r.get("version")},
                     patches={r["arm"]: r["patch_sha256"] for r in rows if r.get("patch_sha256")})
         if o.verdict:

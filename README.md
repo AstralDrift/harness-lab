@@ -26,6 +26,24 @@ It goes through what a run needs: Docker and Compose, Harbor, the model's gatewa
 
 The steps in full: [serve](prompts/01-serve.md), [proxy](prompts/02-reachability.md), [dataset](prompts/run.md), [awl build](prompts/harnesses/awl.md).
 
+## Improve awl with Glimmer alone
+
+Use a fresh climb in a prepared lab with an idle model slot. Keep the same model server, quantization, context, sampling and effort throughout. This mode uses the configured endpoint. Check that it serves the intended local model. No hosted supervisor is invoked, even if one was selected earlier. The local model chooses and writes one change at a time. The lab builds and tests it, then compares the candidate with the current reference.
+
+```bash
+python3 scripts/ready.py docker harbor model proxy dataset slot &&
+python3 scripts/climb.py init muse1 --local --awl ~/Dev/awl --base "$(git -C ~/Dev/awl rev-parse origin/main)" &&
+python3 scripts/climb.py loop muse1 --dry-run &&
+python3 scripts/climb.py status muse1
+```
+
+The dry run uses invented results. For one real step on an idle GPU, run `python3 scripts/climb.py loop muse1 --steps 1 --hours 6`. Time is checked between phases. Inspect `python3 scripts/climb.py status muse1 --json` before requesting another step. Repeating the loop after a completed step starts a new one. To pause between phases, use `touch climbs/muse1/STOP`.
+
+- Defaults are Muse Glimmer 1.5 at xhigh effort and the two disjoint development sets below. Each round uses eight tasks twice per arm, or 32 task executions before retries. Supply both task lists to override them.
+- The worker sees a compact summary in `signals.md` and its previous predictions beside measured outcomes in `history.md`. Repeated tool calls can be necessary. The selected trajectories can come from older builds.
+- With `--local` the usual cost rule must pass in both rounds. A gain cannot cancel a lost solve. Incomplete evidence cannot promote a candidate. This conservative screen can reject a good change because sampling varies. The ledger preserves the ordinary verdict when the screen changes it. The existing `--supervisor none` keeps the original scoring policy.
+- An accepted build becomes the next worker and reference within this climb. Nothing is merged. Review the patch before using it elsewhere. Changing lab code invalidates existing evaluator hashes, so keep active climbs in their own checkout.
+
 ## Start a supervised climb
 
 A stronger model supervises: it reads the evidence, picks an idea and reviews the change. The local model, working in awl, writes it. Scripts test it, run the trials and decide; neither model can change a verdict. A hosted supervisor receives awl's source and redacted logs, and `--send-evidence` is your consent to that.

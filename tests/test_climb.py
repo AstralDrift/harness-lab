@@ -104,8 +104,11 @@ class Evidence(ClimbCase):
         view = self.lab / "climbs/solo/candidates/001/view"
         files = {str(p.relative_to(view)): p.read_text() for p in view.rglob("*") if p.is_file()}
         self.assertEqual(sorted(f for f in files if not f.startswith("awl/")),
-                         ["README.md", "history.md", "ledger.md", "levers.md", "trials/trial-1.md", "trials/trial-2.md"])
+                         ["README.md", "history.md", "ledger.md", "levers.md", "signals.md", "trials/trial-1.md", "trials/trial-2.md"])
         text = "\n".join(files.values())
+        self.assertIn("| 1 | fail |", files["signals.md"])
+        self.assertIn("| 2 | pass |", files["signals.md"])
+        self.assertNotIn("VISIBLE-OUTPUT", files["signals.md"])
         self.assertIn("VISIBLE-OUTPUT", files["trials/trial-1.md"])
         self.assertIn("Result: failed.", files["trials/trial-1.md"])
         self.assertIn("Result: passed.", files["trials/trial-2.md"])
@@ -534,7 +537,7 @@ class Supervisor(ClimbCase):
         self.assertEqual([x["hypothesis"] for x in self.ledger()], ["Fewer turns, because the model batches its commands."] * 2)
         self.assertIn("Add one sentence to base_prompt", self.model.seen[0][1])
         self.assertEqual(json.loads((self.here / "saw").read_text()),
-                         [[False] * 5, ["README.md", "awl", "candidate.diff", "history.md", "ledger.md", "levers.md", "trials"]])
+                         [[False] * 5, ["README.md", "awl", "candidate.diff", "history.md", "ledger.md", "levers.md", "signals.md", "trials"]])
         self.assertNotIn("mailman", "".join(self.asked()))
         self.assertIn("+    \\\\You are awl", self.asked()[1])
         self.assertIn("Supervisor on step 1: Batching helps.", (self.lab / "climbs/boss/PLAN.md").read_text())
