@@ -44,14 +44,23 @@ def candidate(c):
         require(set(c.conf["tasks"]).isdisjoint(c.conf["second"]), "overlapping rounds")
         for line, verdict, split in ((first, "confirm", "tasks"), (second, "accepted", "second")):
             tasks = c.conf[split]
-            require(line.get("verdict") == verdict and line.get("retain_solves") and not line["lost"] and not line["gaps"]
-                    and line["pairs"] == len(tasks) and set(line["used"]) == set(line["tasks"]) == set(tasks)
+            settings = c.conf.get("policy")
+            if settings:
+                require(line.get("rule") == "solves-v2" and line["policy"] == dict(settings, batch=len(tasks))
+                        and 1 <= line["look"] <= settings["looks"], "wrong solves-first rule")
+            else:
+                require(line.get("retain_solves") and not line["lost"], "missing retention")
+            require(line.get("verdict") == verdict and not line["gaps"]
+                    and line["pairs"] == len(tasks) * line.get("look", 1) and set(line["used"]) == set(line["tasks"]) == set(tasks)
                     and line["model"] == c.conf["model"] and line["effort"] == c.conf["effort"]
                     and line["reference"]["sha256"] == previous and line["candidate"]["sha256"] == step["sha256"]
                     and line["reference"]["env"] == line["candidate"]["env"] == {}, "incomplete or mismatched local trials")
             a, b = line["reference"]["label"], line["candidate"]["label"]
             require(line.get("patches", {}).get(b) and line["patches"][b] == second.get("patches", {}).get(b), "missing or changed source hashes")
-            require(line["cost"][b] < line["cost"][a] and line["price"] == [0.15, 0.03, 0.5], "weighted cost did not improve")
+            require((settings or line["cost"][b] < line["cost"][a]) and line["price"] == [0.15, 0.03, 0.5], "weighted cost did not improve")
+            if settings:
+                table.append(f"Rule solves-v2, look {line['look']}, elapsed seconds {line['seconds'][a]:.1f} vs {line['seconds'][b]:.1f}, "
+                             f"warnings: {', '.join(line['warnings']) or 'none'}")
             table.append(f"| {int(step['step'])} | {verdict} | {int(line['pairs'])} | {int(line['solves'][a])} | {int(line['solves'][b])} | "
                          f"{float(line['cost'][a]):.2f} | {float(line['cost'][b]):.2f} |")
         previous = step["sha256"]
@@ -138,13 +147,15 @@ def publish(c, patch, table, suite):
     sha = hashlib.sha256(patch).hexdigest()
     branch = f"harness-lab/{base[:10]}-{sha[:16]}"
     require(suite in ("check", "test"), "missing reviewer test selection")
+    notes = [line for line in table if line.startswith("Rule ")]
+    table = [line for line in table if not line.startswith("Rule ")]
     body = "\n".join(["Local review, independent rebuild and both paired rounds passed for each accepted step." if len(table) == 2 else
                       "Local review and rebuild covered the cumulative diff. Each step passed two paired rounds against its predecessor.",
                       "A fresh session of the same model reviewed the diff. Frontier review is still required before merge.", "",
                       f"Muse Glimmer 1.5 requested an extra `zig build {suite}` after build, unit tests, lint and check. All passed.",
                       f"Base `{base}`  ", f"Binary SHA-256 `{binary}`  ", f"Diff SHA-256 `{sha}`", "",
                       "| Step | Round | Pairs | Before solves | After solves | Before cost | After cost |",
-                      "|---|---|---:|---:|---:|---:|---:|", *table, "", "Cost is weighted token usage. No held-out performance claim."])
+                      "|---|---|---:|---:|---:|---:|---:|", *table, "", *notes, "", "Cost is weighted token usage. No held-out performance claim."])
     with tempfile.TemporaryDirectory() as tmp:
         tree = Path(tmp) / "awl"
         run(tmp, "git", "clone", "--quiet", "--single-branch", "--branch", "main", REMOTE, str(tree))

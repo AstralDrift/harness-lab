@@ -63,9 +63,8 @@ SECRET = [(re.compile(p, f), r) for p, f, r in (
     (r"(https?://)[^\s/@:]+:[^\s/@]+@", 0, r"\1[redacted]@"),
     (r"\b(?:10|127|172|192)\.\d{1,3}\.\d{1,3}\.\d{1,3}(?::\d+)?\b", 0, "[address]"))]
 
-GOAL = """awl is a terminal coding agent written in Zig. Goal: fewer tokens per solved task on a local model, without losing solves.
-Cost counts uncached input, cached input and output at 0.15 : 0.03 : 0.5. Every request sends the whole conversation again, so
-cached context is usually the largest part: fewer and shorter turns count for more than a shorter answer."""
+GOAL = """Solve more tasks with awl, a terminal coding agent written in Zig. More solves can cost more.
+Break observed solve ties with lower token cost and elapsed time. Preserve safety and verification."""
 RULES = """Rules for the change:
 - One change to how awl works, from one lever: the root cause if you can reach it, else the edge case. It must harm no other coding task.
 - Never name a task, a benchmark, a grader, a model, or a file from a trial.
@@ -301,6 +300,11 @@ LOCAL_SPLITS = (
 
 
 def init(o):
+    if o.rule == "legacy" and o.policy:
+        raise ab.Refused("--policy requires solves-v2")
+    settings = ab.policy(json.loads(o.policy.read_text()) if o.policy else {}) if o.rule != "legacy" else None
+    if o.repeats < 1:
+        raise ab.Refused("--repeats must be positive")
     if o.local:
         o.supervisor = "none"
         if o.tasks is None and o.second_tasks is None:
@@ -331,6 +335,12 @@ def init(o):
     schedule, again = ([t for _ in range(o.repeats) for t in dict.fromkeys(x)] for x in (tasks, second))
     if min(len(set(tasks)), len(set(second))) < ab.MIN_TASKS or min(len(schedule), len(again)) < ab.MIN_PAIRS:
         raise ab.Refused(f"the accept rule needs at least {ab.MIN_TASKS} tasks and {ab.MIN_PAIRS} pairs in both trials")
+    if settings:
+        for batch in (schedule, again):
+            ab.policy(dict(settings, batch=len(batch)))
+            if len(set(batch)) < settings["min_tasks"]:
+                raise ab.Refused("too few distinct tasks for this policy")
+        settings.pop("batch")
     if shared := sorted(set(tasks) & set(second)):
         raise ab.Refused(f"the second trial needs other tasks than the first, not {', '.join(shared)}")
     lab, repo = o.lab.resolve(), o.awl.expanduser().resolve()
@@ -361,7 +371,7 @@ def init(o):
         raise ab.Refused(f"--base {base[:12]}: {why}")
     isolate.make_etc(home / "etc")
     conf = dict(name=o.name, base=base, lab=str(lab), awl=str(repo), model=o.model, effort=o.effort, tasks=schedule, second=again, first_job=o.first_job,
-                tools=tools(repo), supervisor=boss, retain_solves=o.local, max_calls=o.max_calls, max_repairs=o.max_repairs, worker_minutes=o.worker_minutes)
+                tools=tools(repo), supervisor=boss, retain_solves=o.local, policy=settings, max_calls=o.max_calls, max_repairs=o.max_repairs, worker_minutes=o.worker_minutes)
     hooks = tree / "tests/attribution.sh"
     if hooks.is_file():
         isolate.run(isolate.build(["bash", "tests/attribution.sh", "--install"], etc=home / "etc", tree=tree, tools={}, env={}, git="--bind"),
@@ -529,6 +539,7 @@ def evidence(c):
     if leaks:
         raise ab.Refused(f"evidence would name a withheld task: {', '.join(leaks[:3])}")
     write_json(c.cand / "evidence.json", dict(trials=n, dropped=dropped, omitted=omitted, paths=sorted(paths)))
+    c.s.pop("previous", None)
     c.s.update(phase="brief", measurements=[], calls=0, repairs=0, gate_repairs=0, round=1, repeat=0, first=None, plan=None, feedback=None)
     return f"evidence for step {c.s['step']}: {n} trials in {c.view}" + (f", {dropped} left out because they held answers" if dropped else "")
 
@@ -872,7 +883,12 @@ def experiment(c, path, tasks, arms):
             exp = json.loads(other.read_text())
             used.append(exp["first_job"] + 2 * len(exp["tasks"]) - 1)
         first = max([c.conf["first_job"] - 1, *(n for n in used if n >= c.conf["first_job"])]) + 1
-        write_json(path, dict(name=path.stem, model=c.conf["model"], effort=c.conf["effort"], first_job=first, tasks=tasks, arms=arms))
+        extra = {}
+        if c.conf.get("policy"):
+            extra["policy"] = ab.policy(dict(c.conf["policy"], batch=len(tasks)))
+            if c.s.get("previous") and path.parent != c.dir / "confirm":
+                extra["previous"] = c.s["previous"]
+        write_json(path, dict(name=path.stem, model=c.conf["model"], effort=c.conf["effort"], first_job=first, tasks=tasks, arms=arms, **extra))
 
 
 def arm(label, x):
@@ -901,9 +917,24 @@ def run_ab(c, path):
         raise (Busy if "model slot" in text else Infra)(text or f"ab.py exited with {p.returncode}")
 
 
+def verify_look(c, path):
+    exp = ab.load(path, c.lab)
+    reserved = path.parent == c.dir / "confirm"
+    schedule = read_list(ROOT / "tasks/confirm.txt") * 3 if reserved else c.conf["second" if c.s["first"] else "tasks"]
+    wanted = [arm("control", c.s["control"]), arm("stack", c.s["ref"])] if reserved else arms(c)
+    if (exp["name"] != path.stem or exp["tasks"] != schedule or exp.get("policy") != dict(c.conf["policy"], batch=len(schedule))
+            or exp["model"] != c.conf["model"] or exp["effort"] != c.conf["effort"]
+            or exp.get("previous") != (None if reserved else c.s.get("previous"))
+            or exp["arms"] != [dict(a, env={}) for a in wanted]):
+        raise ab.Refused("experiment differs from the frozen look")
+    return exp
+
+
 def trial(c):
     path = c.cand / f"{experiment_name(c)}.json"
     experiment(c, path, c.conf["second" if c.s["first"] else "tasks"], arms(c))
+    if c.conf.get("policy"):
+        verify_look(c, path)
     if c.dry:
         exp = ab.load(path, c.lab)
         write_json(path.with_name("dry-rows.json"), stand_in(ab.plan(exp, digest(c.dir / "adapter/arena/harbor/awl_agent.py"))))
@@ -935,9 +966,16 @@ def flagged(c, rows, label):
 def judge(c, path, hypothesis, first=None):
     """The experiment's ledger line, added once. The rule is ledger.py's; this can only make it stricter. `first`: name of the trial it repeats."""
     name = path.stem
+    if c.conf.get("policy"):
+        exp = verify_look(c, path)
     if done := next((x for x in ledger.read(c.ledger) if x["name"] == name), None):  # this step was killed after it wrote the line
         exp = ab.load(path, c.lab)
         plan = ab.plan(exp, "")
+        if c.conf.get("policy"):
+            if (done.get("experiment_sha256") != ab.rules_hash(exp) or done.get("confirms") != first
+                    or done["evidence_sha256"] != digest(path.with_suffix(".pairs")) or done["price"] != list(PRICE)):
+                raise ab.Refused("saved decision differs from the registered look")
+            return done
         if c.conf.get("retain_solves"):
             identities = [dict(label=a["label"], sha256=a["sha256"], env=a.get("env", {})) for a in exp["arms"]]
             if (not done.get("retain_solves") or done.get("confirms") != first or done["price"] != list(PRICE)
@@ -951,20 +989,27 @@ def judge(c, path, hypothesis, first=None):
         return done
     if c.dry:
         exp, rows = json.loads(path.read_text()), json.loads(path.with_name("dry-rows.json").read_text())
-        ledger.add(c.ledger, ledger.entry(name, hypothesis, rows, "ref", len(rows), exp["model"], exp["effort"], PRICE,
-                                        first=ledger.first_trial(ledger.read(c.ledger), first) if first else None, retain=c.conf.get("retain_solves", False)))
+        history = ledger.read(c.ledger)
+        control = ledger.first_trial(history, first) if first else None
+        if exp.get("policy"):
+            line = ledger.accumulate(path.parent, history, exp, rows, hypothesis, PRICE, control)
+        else:
+            line = ledger.entry(name, hypothesis, rows, "ref", len(rows), exp["model"], exp["effort"], PRICE,
+                                first=control, retain=c.conf.get("retain_solves", False))
+        ledger.add(c.ledger, line)
         return ledger.read(c.ledger)[-1]
     exp, rows = ab.measured(path, c.lab)
     ref, label = (a["label"] for a in exp["arms"])
-    path.with_suffix(".md").write_text(ab.report(rows, ref, list(dict.fromkeys(exp["tasks"])), len(exp["tasks"])) + "\n")
+    path.with_suffix(".md").write_text(ab.report(rows, ref, list(dict.fromkeys(exp["tasks"])), len(exp["tasks"]), PRICE, exp) + "\n")
     done = [r for r in rows if r["status"] in ab.SCORED]
     argv = ["add", str(path), "--hypothesis", hypothesis, "--lab", str(c.lab), "--file", str(c.ledger), *(["--confirms", first] if first else [])]
-    result = ab.legacy_decide(rows, ref, label, PRICE, read_list(ROOT / "tasks/confirm.txt"))
-    if c.conf.get("retain_solves"):
+    versioned = bool(exp.get("policy"))
+    result = {} if versioned else ab.legacy_decide(rows, ref, label, PRICE, read_list(ROOT / "tasks/confirm.txt"))
+    if not versioned and c.conf.get("retain_solves"):
         argv.append("--retain-solves")
         result["gaps"] = sum(r["status"] == "infra" for r in rows)
         ledger.retention(result, 2 * len(exp["tasks"]))
-    if done and result["verdict"] == "accepted" and (bad := flagged(c, rows, label)):
+    if done and (versioned or result["verdict"] == "accepted") and (bad := flagged(c, rows, label)):
         argv += ["--verdict", "rejected", "--reason", f"integrity: {len(bad)} passes mention the tests, the solution or the benchmark: {', '.join(bad[:4])}"]
     with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
         code = ledger.main(argv)
@@ -988,6 +1033,10 @@ def decide(c):
     if not stack:
         c.s.setdefault("measurements", []).append(f"{verdict}, {change(line)}, {line['won']} gained and {line['lost']} lost "
                                                   f"over {line['pairs']} complete pairs, {line['gaps']} infrastructure gaps")
+    if verdict == "promising":
+        c.s.update(phase="trial", repeat=line["look"], previous=line["name"])
+        return f"look {line['look']} promising. Keep this candidate and collect another paired batch"
+    c.s.pop("previous", None)
     if verdict == "repeat" and not c.s["repeat"]:
         c.s.update(phase="trial", repeat=1)
         return f"no answer yet ({reason}): one repeat with fresh trials"
@@ -1002,6 +1051,8 @@ def decide(c):
         return f"a first success ({reason}; {change(line)}): now a second trial on {len(set(c.conf['second']))} other tasks"
     if verdict != "accepted":
         c.s["skip_jobs"] += [t["job"] for p in c.cand.glob(f"climb-{c.conf['name']}-*.json") for t in ab.plan(ab.load(p, c.lab), "") if t["arm"] != "ref"]
+        if verdict == "inconclusive":
+            return finish(c, "inconclusive", f"{reason}. {change(line)}", trialled=True)
         c.s["rejected"] += 1
         return finish(c, "rejected" if verdict == "rejected" else "inconclusive twice", f"{reason}; {change(line)}", trialled=True)
     binary = c.cand / "awl"
@@ -1131,6 +1182,8 @@ def confirm(c):
         c.save()
     path = c.dir / f"confirm/climb-{c.conf['name']}-confirm{c.s['confirms']}.json"
     experiment(c, path, tasks * 3, [arm("control", c.s["control"]), arm("stack", c.s["ref"])])
+    if c.conf.get("policy"):
+        verify_look(c, path)
     run_ab(c, path)
     stack = c.s.get("stack") or {}
     first = stack["name"] if stack.get("verdict") == "confirm" and stack["sha256"] == sha else None  # the stack trial used development tasks
@@ -1181,7 +1234,7 @@ def status(c):
         use[name] = [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
     total = lambda rows, key: sum(r.get(key) or 0 for r in rows)
     known = [r for r in use["supervisor"] if r.get("tokens_in") is not None]
-    return dict(climb=c.conf["name"], retain_solves=c.conf.get("retain_solves", False), step=c.s["step"], phase=c.s["phase"], kind=c.s["kind"], stopped=c.s["stopped"],
+    return dict(climb=c.conf["name"], policy=c.conf.get("policy"), previous=c.s.get("previous"), retain_solves=c.conf.get("retain_solves", False), step=c.s["step"], phase=c.s["phase"], kind=c.s["kind"], stopped=c.s["stopped"],
                 waiting_for="supervisor" if boss["name"] == "interactive" and c.s["phase"] in ("brief", "review") and not c.s["stopped"] else None,
                 accepted=c.s["accepted"], rejected_in_a_row=c.s["rejected"], last=c.s["history"][-1] if c.s["history"] else None,
                 reference=c.s["ref"]["sha256"], evidence=str(c.view), diff=str(c.cand / "step.diff"),
@@ -1195,7 +1248,7 @@ def status_text(x):
     b = x["supervisor"]
     return "\n".join([f"climb {x['climb']}, step {x['step']}, next: {x['phase']}{' (stack)' if x['kind'] == 'stack' else ''}"
                       + (f". Stopped: {x['stopped']}" if x["stopped"] else ". Waiting for the supervisor" if x["waiting_for"] else ""),
-                      f"retention check: {'on' if x['retain_solves'] else 'off'}",
+                      ("solves-v2, looks per stage: " + str(x["policy"]["looks"]) if x["policy"] else f"retention check: {'on' if x['retain_solves'] else 'off'}"),
                       f"accepted {len(x['accepted'])}, rejected in a row {x['rejected_in_a_row']}, reference {x['reference'][:12]}",
                       f"supervisor {b['name']}: {b['calls']} calls, {b['tokens_in']} tokens in, {b['tokens_out']} out, ${b['usd']:.2f} as reported by {b['calls_with_tokens']} of them",
                       f"worker: {x['worker']['calls']} requests, {x['worker']['output']} output tokens, {x['worker']['model_seconds']} s of model time",
@@ -1222,6 +1275,8 @@ def main(argv=None):
     q = sub("init")
     q.add_argument("--awl", type=Path, default=Path("~/Dev/awl"))
     q.add_argument("--base", required=True)
+    q.add_argument("--rule", choices=("solves-v2", "legacy"), default="solves-v2")
+    q.add_argument("--policy", type=Path, help="JSON threshold overrides, frozen at init. Batch size comes from tasks and repeats.")
     q.add_argument("--patch", type=Path)
     q.add_argument("--binary", type=Path, help="must equal what base and patch build to")
     q.add_argument("--tasks", help="comma list or file, development tasks only")
@@ -1230,7 +1285,7 @@ def main(argv=None):
     q.add_argument("--model", default="muse-glimmer-1.5")
     q.add_argument("--effort", default="xhigh")
     mode = q.add_mutually_exclusive_group()
-    mode.add_argument("--local", action="store_true", help="local worker alone, reject lost solves, default to two development sets of eight")
+    mode.add_argument("--local", action="store_true", help="local worker alone, default to two development sets of eight")
     mode.add_argument("--supervisor", help="default: the choice made with setup")
     q.add_argument("--first-job", type=int, default=5000, help="lowest job number to use")
     q.add_argument("--max-calls", type=int, default=6, help="supervisor calls per step")

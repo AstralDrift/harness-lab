@@ -231,7 +231,7 @@ class ClimbCase(TestCase):
                    "HOME": str(cls.here / "home"), "GIT_CEILING_DIRECTORIES": str(cls.top)}
         for name, choice in (("solo", ["none"]), ("hand", ["interactive"]),
                              ("boss", ["command", "--command", json.dumps([str(cls.here / "bin/boss")]), "--send-evidence"])):
-            for args in (["setup", "--supervisor", *choice], ["init", name, "--awl", str(cls.awl), "--base", "main", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1"]):
+            for args in (["setup", "--supervisor", *choice], ["init", name, "--rule", "legacy", "--awl", str(cls.awl), "--base", "main", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1"]):
                 p = cls.climb(*args)
                 assert p.returncode == 0, p.stderr
         shutil.copytree(cls.top / "live", cls.top / "fresh", symlinks=True)
