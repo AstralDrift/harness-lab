@@ -9,6 +9,8 @@ VERSION = "solves-v2"
 @dataclass(frozen=True)
 class Plan:
     batch: int = 28
+    mode: str = "replicate"
+    screen_net: int = 1
     looks: int = 3
     retries: int = 1
     alpha: float = .05
@@ -19,7 +21,9 @@ class Plan:
     time_weight: float = .25
 
     def __post_init__(self):
-        for name, lo, hi in (("batch", 2, 10000), ("looks", 1, 30), ("retries", 0, 5), ("min_tasks", 2, self.batch)):
+        if self.mode not in ("replicate", "discover", "bundle"):
+            raise ValueError("invalid mode")
+        for name, lo, hi in (("screen_net", 1, self.batch), ("batch", 2, 10000), ("looks", 1, 30), ("retries", 0, 5), ("min_tasks", 2, self.batch)):
             n = getattr(self, name)
             if type(n) is not int or not lo <= n <= hi:
                 raise ValueError(f"invalid {name}")
@@ -61,7 +65,32 @@ def score(rows, weight):
     return (1-weight) * (old-new) / (max(old, new) or 1) + weight * (a-b) / (max(a, b) or 1)
 
 
-def decide(rows, plan):
+def validate_schedule(plan, schedule, *, second=False):
+    n = len(set(schedule))
+    if len(schedule) != plan.batch or n < plan.min_tasks:
+        raise ValueError("too few distinct tasks or wrong batch")
+    screen = plan.mode == "discover" or (plan.mode == "bundle" and not second)
+    if not screen and 2.0**-n > plan.alpha / plan.looks / (2 if plan.mode == "replicate" else 1):
+        raise ValueError("too few distinct tasks to reach the positive threshold even with perfect wins")
+
+
+def flip_tail(deltas):
+    """One independent arm swap per task. Count subsets with loss mass <= observed."""
+    if sum(deltas) <= 0:
+        return 1.0
+    weights = [abs(d) for d in deltas if d]
+    limit = sum(-d for d in deltas if d < 0)
+    if len(weights)*(limit+1) > 2_000_000:
+        # Conservative upper bound for unusually large schedules.
+        return math.exp(-sum(deltas)**2 / (2*sum(d*d for d in weights)))
+    counts = [1] + [0]*limit
+    for w in weights:
+        for i in range(limit, w-1, -1):
+            counts[i] += counts[i-w]
+    return sum(counts) / 2**len(weights)
+
+
+def decide(rows, plan, *, second=False):
     """rows includes every scheduled pair so far, including gaps after bounded retries."""
     look, remainder = divmod(len(rows), plan.batch)
     if remainder or not 1 <= look <= plan.looks:
@@ -87,6 +116,10 @@ def decide(rows, plan):
                lost=sum(r.new < r.old for r in done), retained=sum(r.new and r.old for r in done), task_delta=delta,
                cost=cost, seconds=seconds, warnings=warnings, gain_p=tail(wins, losses), harm_p=tail(losses, wins))
 
+    if plan.mode != "replicate":
+        totals = [sum(int(r.new)-int(r.old) for r in group) for group in tasks.values()]
+        out.update(rule="solves-v3", gain_p=flip_tail(totals), harm_p=flip_tail([-d for d in totals]))
+
     def result(verdict, reason):
         return dict(out, verdict=verdict, reason=reason)
 
@@ -94,6 +127,20 @@ def decide(rows, plan):
     # endpoint in the positive family if it can be tested on this schedule.
     cutoff = plan.alpha / plan.looks
     enough = len(tasks) >= plan.min_tasks and not out["gaps"]
+    if plan.mode != "replicate":
+        if not enough:
+            return result("inconclusive", "incomplete evidence")
+        if delta <= -plan.min_gain and out["harm_p"] <= cutoff:
+            return result("rejected", "fewer solves")
+        if plan.mode == "discover" or not second:
+            if look != 1:
+                raise ValueError("screening has exactly one look")
+            if out["won"] - out["lost"] >= plan.screen_net and delta >= plan.min_gain:
+                return result("shortlisted" if plan.mode == "discover" else "confirm", "development screen only")
+            return result("inconclusive", "screen did not show a useful gain")
+        if delta >= plan.min_gain and out["won"] > out["lost"] and out["gain_p"] <= cutoff:
+            return result("accepted", "more solves on the frozen second stage")
+        return result("promising", "more evidence needed") if look < plan.looks else result("inconclusive", "look budget exhausted")
     if enough and delta >= plan.min_gain and out["won"] > out["lost"] and out["gain_p"] <= cutoff/2:
         return result("accepted", "more solves")
     if enough and delta <= -plan.min_gain and out["lost"] > out["won"] and out["harm_p"] <= cutoff:
