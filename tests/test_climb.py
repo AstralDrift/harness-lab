@@ -428,6 +428,24 @@ sys.exit(climb.main(["loop", "muse", "--steps", "1", "--draft-awl"]))
         self.assertEqual((line["reference"]["sha256"], line["candidate"]["sha256"]), (self.state()["control"]["sha256"], self.state()["ref"]["sha256"]))
         self.assertEqual((self.state()["phase"], self.state()["step"]), ("evidence", 4))
 
+    def test_registered_frozen_looks_use_new_jobs(self):
+        write(self.here / "plan.json", json.dumps({"looks": 2, "alpha": 0.15}))
+        self.ok("init", "tracked", "--local", "--policy", str(self.here / "plan.json"), "--awl", str(self.awl),
+                "--base", "main", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1")
+        self.model.codes = [edit()]
+        self.ok("loop", "tracked")
+        for t in (self.lab / "tasks/confirm.txt").read_text().splitlines():
+            if t.strip() and not t.startswith("#"):
+                write(self.lab / f"cache/terminal-bench-2-1/tasks/{t}/task.toml", "")
+        self.outcomes(stack=["pass", 9000])
+        self.assertIn("promising", self.ok("confirm", "tracked"))
+        self.assertIn("inconclusive", self.ok("confirm", "tracked"))
+        first, second = self.ledger()[-2:]
+        self.assertEqual((second["previous"], second["pairs"]), (first["name"], 2*first["pairs"]))
+        before = self.ran()
+        self.assertIn("inconclusive", self.ok("confirm", "tracked"))
+        self.assertEqual(self.ran(), before)
+
     def test_the_confirm_list_can_accept_the_stack(self):
         self.model.codes = [edit(f"Idea {i}.").replace("and act.", "and act. Idea " + "abc"[n - 1] + "." if n else "and act.", 1) for n, i in enumerate("abc")]
         self.ok("loop", "solo", "--steps", "3")
