@@ -56,3 +56,23 @@ class SolvesLedger(TestCase):
             row.update(serving_id=("a" if i%2 else "b")*64)
         result = ledger.entry("mixed", "h", data, "old", 14, "m", "e", PRICE, policy=ab.policy(dict(batch=7)))
         self.assertEqual((result["verdict"], result["gaps"], result["lost"]), ("inconclusive", 7, 0))
+
+    def test_drift_between_stages_and_looks(self):
+        import tempfile
+        data = rows(*[(str(i), 0, 1, 10, 10) for i in range(8)])
+        policy = ab.policy(dict(batch=8))
+        first = ledger.entry("a", "h", data, "old", 16, "m", "e", PRICE, policy=policy)
+        self.assertEqual(first["verdict"], "confirm")
+        changed = [dict(r, task="other"+r["task"], serving_id="c"*64) for r in data]
+        second = ledger.entry("b", "h", changed, "old", 16, "m", "e", PRICE, first=first, policy=policy)
+        self.assertEqual(second["verdict"], "inconclusive")
+        exp = dict(name="start", model="m", effort="e", tasks=list("01234567"), policy=policy,
+                   arms=[dict(label=a, sha256=a*2, env={}) for a in ("old", "new")])
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            tied = [dict(r, passed=0) for r in data]
+            prior = ledger.accumulate(folder, [], exp, tied, "h", PRICE, None)
+            for key in ("serving_id", "adapter_sha256", "verified"):
+                more = [dict(r, job="later"+r["job"], **{key:"d"*64}) for r in data]
+                line = ledger.accumulate(folder, [prior], dict(exp, name=key, previous="start"), more, "h", PRICE, None)
+                self.assertEqual((line["verdict"], line["gaps"]), ("inconclusive", 8))

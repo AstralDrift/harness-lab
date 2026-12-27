@@ -94,3 +94,26 @@ class Fresh(TestCase):
             ab.stamp(self.row, self.lab / "jobs", "f"*64)
             self.state.write_text(json.dumps([self.row]))
             self.assertEqual(climb.trials(self.c), [])
+
+    def test_scoring_revalidates_artifacts_and_binary(self):
+        task = self.row["task"]
+        binary = self.lab / "toy"
+        binary.write_bytes(b"test")
+        arm = dict(label="a", binary=str(binary), sha256=ab.sha256(binary), env={})
+        ab.source(arm).write_text("fixture")
+        exp = dict(name="toy", tasks=[task], arms=[arm, dict(arm, label="b")], model=self.row["model"],
+                   effort="xhigh", first_job=1, policy=ab.policy(dict(batch=8)))
+        adapter = ab.sha256(self.adapter)
+        t = ab.plan(exp, adapter)[0]
+        row = dict(t, job="run", planned=t["job"], closed=True, status="scored", verified=True)
+        def checked():
+            return next(ab.checked_rows(exp, {t["job"]: row}, self.lab, adapter))["verified"]
+        self.assertFalse(checked())
+        with mock.patch.object(ab, "serving_id", return_value="a"*64):
+            ab.stamp(row, self.lab / "jobs", "a"*64)
+        self.assertTrue(checked())
+        binary.write_bytes(b"other")
+        self.assertFalse(checked())
+        binary.write_bytes(b"test")
+        self.path.write_text(self.path.read_text() + " ")
+        self.assertFalse(checked())
