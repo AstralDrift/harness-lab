@@ -271,6 +271,30 @@ class Gate(ClimbCase):
 
 
 class Steps(ClimbCase):
+    def test_local_review_before_draft(self):
+        self.ok("init", "muse", "--local", "--awl", str(self.awl), "--base", "main", "--tasks", ",".join(TASKS),
+                "--second-tasks", ",".join(SECOND), "--repeats", "1")
+        self.model.codes = [edit(), json.dumps(dict(risk="Commands might run out of order", suite="test")),
+                            json.dumps(dict(decision="approve", reason="Dependent commands are still ordered."))]
+        # Replace only the publication boundary. No authenticated client, repository or external network.
+        code = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import climb
+def record(c, patch, table, suite):
+    assert b'Batch commands.' in patch and len(table) == 2 and suite == "test"
+    assert (c.dir / "recheck/gate.log").read_text().count("## unit tests: ok") == 2
+    return "draft-recorded"
+climb.awl_draft.publish = record
+sys.exit(climb.main(["loop", "muse", "--steps", "1", "--draft-awl"]))
+"""
+        p = subprocess.run([sys.executable, "-c", code, str(self.lab / "scripts")], env=self.env, capture_output=True, text=True, timeout=90)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("draft-recorded", p.stdout)
+        self.assertEqual(len(self.ran()), 24)
+        self.assertEqual(len([x for x in self.model.seen if x[0].startswith("/run/draft-")]), 2)
+
+
     def test_accepted(self):
         self.model.codes = [edit()]
         self.ok("loop", "solo", "--steps", "1")
