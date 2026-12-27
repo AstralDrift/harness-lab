@@ -45,3 +45,10 @@ class SolvesLedger(TestCase):
         before = repr(old)
         self.assertIn("[cost-v1]", ledger.show(old))
         self.assertEqual(before, repr(old))
+
+    def test_mixed_serving_ids_cannot_confirm(self):
+        data = rows(*[(str(i), 0, 1, 10, 10) for i in range(7)])
+        for i, row in enumerate(data):
+            row.update(serving_id=("a" if i%2 else "b")*64)
+        result = ledger.entry("mixed", "h", data, "old", 14, "m", "e", PRICE, policy=ab.policy(dict(batch=7)))
+        self.assertEqual((result["verdict"], result["gaps"], result["lost"]), ("inconclusive", 7, 0))
