@@ -107,9 +107,33 @@ class ReviewRejected(ab.Refused):
     """A completed veto is distinct from a transport or configuration error."""
 
 
+def measurements(c, step, name):
+    records = {line["name"]: line for line in ledger.read(c.ledger)}
+    second = records.get(name, {})
+    first = records.get(second.get("confirms"), {})
+    require(first.get("verdict") == "confirm" and second.get("verdict") == "accepted", "missing measurements")
+    folder = c.dir / "candidates" / f"{step:03d}"
+    digests = []
+    for line in (first, second):
+        if c.conf.get("policy"):
+            key = line.get("evidence_sha256")
+            require(re.fullmatch("[a-zA-Z0-9_-]+", line["name"]), "invalid experiment")
+            path = folder / (line["name"] + ".pairs")
+            require(path.is_file() and ab.sha256(path) == key, "missing or changed measurement")
+        else:
+            key = hashlib.sha256(json.dumps(line, sort_keys=True).encode()).hexdigest()
+        digests.append(key)
+    return digests
+
+
 def subject(c, step, name, previous, binary, patch):
-    return dict(step=step, name=name, base=c.conf["base"], previous=previous, binary=binary,
+    return dict(step=step, name=name, measurements=measurements(c, step, name), base=c.conf["base"], previous=previous, binary=binary,
                 patch=hashlib.sha256(patch).hexdigest(), model=c.conf["model"], effort=c.conf["effort"])
+
+
+def covered(result):
+    value = result.get("coverage")
+    return isinstance(value, str) and 20 <= len(value.strip()) <= 1500 and value.strip() != result.get("reason", "").strip()
 
 
 def verified(path, expected):
@@ -118,7 +142,7 @@ def verified(path, expected):
     if saved.get("approved") is False:
         raise ReviewRejected("local reviewer rejected the diff")
     require(saved.get("approved") is True and saved.get("result", {}).get("decision") == "approve"
-            and saved.get("plan", {}).get("suite") in ("test", "check"), "missing review approval")
+            and covered(saved["result"]) and saved.get("plan", {}).get("suite") in ("test", "check"), "missing review approval")
     return saved["plan"]["suite"]
 
 
@@ -165,10 +189,14 @@ def review(c, patch, retest, write, *, expected=None, context=""):
         raise
     messages.extend([dict(role="assistant", content=json.dumps(plan)),
                      dict(role="user", content="The exact binary rebuilt successfully. Build, unit tests, lint, check and the extra suite passed. "
-                          'Assess whether the risk is covered. Reject if uncertain. Return {"decision":"approve" or "reject","reason":"specific reasoning"}.')])
+                          'Approve only if you can name a specific test or explain an invariant in the diff covering your risk. Do not infer coverage from suite success. Return {"decision":"approve","reason":"specific reasoning","coverage":"test or invariant and how it addresses the risk"} or {"decision":"reject","reason":"specific reasoning"}.')])
     require(not (c.dir / "STOP").exists(), "review stopped before the decision")
     result = ask(c.conf, patch, messages)
-    require(set(result) == {"decision", "reason"} and result["decision"] in ("approve", "reject") and isinstance(result["reason"], str)
+    fields = {"decision", "reason"}
+    if result.get("decision") == "approve":
+        require(covered(result), "approval needs specific test or invariant coverage")
+        fields.add("coverage")
+    require(set(result) == fields and result["decision"] in ("approve", "reject") and isinstance(result["reason"], str)
             and 12 <= len(result["reason"].strip()) <= 3000, "invalid review decision")
     approved = result["decision"] == "approve"
     write(path, dict(approved=approved, subject=expected, plan=plan, result=result))

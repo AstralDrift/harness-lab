@@ -12,7 +12,7 @@ import awl_draft
 import climb
 
 PLAN = dict(risk="Check whether a timeout loses pending edits", suite="test")
-YES = dict(decision="approve", reason="Pending edits survive the timeout.")
+YES = dict(decision="approve", coverage="The pending queue is cleared only after acknowledgement.", reason="Pending edits survive the timeout.")
 NO = dict(decision="reject", reason="A timeout discards pending edits.")
 
 
@@ -42,7 +42,10 @@ class Promotion(TestCase):
                          patches=dict(new=source), cost=dict(ref=100, new=110), solves=dict(ref=2, new=6), pairs=6,
                          won=4, lost=0, gaps=0)
         c.ledger = c.dir / "ledger.jsonl"
-        c.ledger.write_text(json.dumps(dict(self.line, name="first", verdict="confirm")) + "\n" + json.dumps(self.line) + "\n")
+        for name in ("first", "second"):
+            (c.cand / (name + ".pairs")).write_text(name)
+        self.line["evidence_sha256"] = climb.digest(c.cand / "second.pairs")
+        c.ledger.write_text(json.dumps(dict(self.line, name="first", verdict="confirm", evidence_sha256=climb.digest(c.cand / "first.pairs"))) + "\n" + json.dumps(self.line) + "\n")
         for patcher in [mock.patch.object(climb, "git", return_value="Pinned rules"), mock.patch.object(climb, "judge", return_value=self.line), mock.patch.object(ab, "other_harbor", return_value=False)]:
             patcher.start()
             self.addCleanup(patcher.stop)

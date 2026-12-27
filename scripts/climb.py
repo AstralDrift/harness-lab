@@ -547,6 +547,13 @@ def pick(lab, found, conf):
     return chosen, dropped
 
 
+def visible_history(h, historical):
+    if not h.get("measurements"):
+        return h
+    count = h.get("first_count", 0) if historical else 0
+    return dict(h, reason="measurements omitted", measurements=h["measurements"][:count])
+
+
 def evidence(c):
     shutil.rmtree(c.cand, ignore_errors=True)
     (c.view / "trials").mkdir(parents=True)
@@ -572,9 +579,7 @@ def evidence(c):
     if not n:
         summary.append("No usable trials. Any idea from source alone is speculative.")
     (c.view / "signals.md").write_text(c.clean("\n".join(summary) + "\n"))
-    confirm = names(*WITHHELD)
-    if c.conf.get("dataset"):
-        confirm.update(c.conf["second"])
+    confirm = names(*WITHHELD) | set(c.conf["second"])
     rows = ["| Experiment | Hypothesis | Tasks | Pairs | Cost change | Verdict | Reason |", "|---|---|---:|---:|---:|---|---|"]
     for x in ledger.read(c.ledger) if c.conf.get("historical_evidence") else ():
         if c.conf.get("dataset") and (x.get("dataset") != c.conf["dataset"] or not set(x["tasks"]) <= set(c.conf["tasks"])):
@@ -586,9 +591,7 @@ def evidence(c):
                     f"| {x['verdict']} | {one_line(x['reason'])} |")
     (c.view / "ledger.md").write_text(c.clean("# Historical experiments, not current evidence\n\n" + "\n".join(rows) + "\n"))
     (c.view / "levers.md").write_text(c.clean((ROOT / "skills/agent-optimisation/references/levers.md").read_text()))
-    history = c.s["history"]
-    if not c.conf.get("historical_evidence"):
-        history = [dict(h, measurements=[], reason="measurements omitted") if h.get("measurements") else h for h in history]
+    history = [visible_history(h, c.conf.get("historical_evidence")) for h in c.s["history"]]
     (c.view / "history.md").write_text(c.clean("# This climb, historical decisions only\n\n" + ("\n".join(
         f"- Step {h['step']}, {one_line(h['lever'] or 'no lever named', 100)}: {h['outcome']}. {one_line(h['reason'], 600)}"
         + (f" Predicted: {one_line(h['expected_effect'], 300)}" if h.get("expected_effect") else "")
@@ -612,7 +615,7 @@ def evidence(c):
         raise ab.Refused(f"evidence would name a withheld task: {', '.join(leaks[:3])}")
     write_json(c.cand / "evidence.json", dict(trials=n, dropped=dropped, omitted=omitted, paths=sorted(paths)))
     c.s.pop("previous", None)
-    c.s.update(phase="brief", measurements=[], calls=0, repairs=0, gate_repairs=0, round=1, repeat=0, first=None, plan=None, feedback=None)
+    c.s.update(phase="brief", first_count=0, measurements=[], calls=0, repairs=0, gate_repairs=0, round=1, repeat=0, first=None, plan=None, feedback=None)
     return f"evidence for step {c.s['step']}: {n} trials in {c.view}" + (f", {dropped} left out because they held answers" if dropped else "")
 
 
@@ -752,7 +755,7 @@ def review(c):
 
 
 def explain(c):
-    done = c.s["history"][-1]
+    done = visible_history(c.s["history"][-1], c.conf.get("historical_evidence"))
     if not c.dry and c.conf["supervisor"]["name"] not in supervisor.LOCAL:
         try:
             got = ask(c, "explain", lever=done["lever"], hypothesis=done["hypothesis"], result=f"{done['outcome']}. {done['reason']}")
@@ -1107,6 +1110,8 @@ def decide(c):
     if not stack:
         c.s.setdefault("measurements", []).append(f"{verdict}, {change(line)}, {line['won']} gained and {line['lost']} lost "
                                                   f"over {line['pairs']} complete pairs, {line['gaps']} infrastructure gaps")
+    if not stack and not c.s["first"]:
+        c.s["first_count"] = len(c.s["measurements"])
     if verdict == "promising":
         c.s.update(phase="trial", repeat=line["look"], previous=line["name"])
         return f"look {line['look']} promising. Keep this candidate and collect another paired batch"
@@ -1153,7 +1158,7 @@ def decide(c):
 def finish(c, outcome, reason, trialled=False):
     plan = c.s.get("plan") or {}
     c.s["history"].append(dict(step=c.s["step"], lever=c.clean(plan.get("lever", "")), hypothesis=c.clean(plan.get("hypothesis", "")), outcome=outcome, reason=c.clean(reason)))
-    c.s["history"][-1].update(expected_effect=c.clean(plan.get("expected_effect", "")), measurements=c.s.get("measurements", []))
+    c.s["history"][-1].update(first_count=c.s.get("first_count", 0), expected_effect=c.clean(plan.get("expected_effect", "")), measurements=c.s.get("measurements", []))
     if trialled:
         c.s.update(failed=0, phase="explain")
         return f"step {c.s['step']} {outcome}: {reason}"
@@ -1490,6 +1495,8 @@ def before_promotion(c, line, sha):
         c.verify()
         if (c.dir / "STOP").exists() or (c.cand / "candidate.patch").read_bytes() != patch or digest(c.cand / "awl") != sha:
             raise ab.Refused("stopped or candidate changed during promotion review")
+        if awl_draft.measurements(c, c.s["step"], line["name"]) != expected["measurements"]:
+            raise ab.Refused("measurements changed during review")
         return digest(c.cand / "promotion.json"), expected["context"]
 
 

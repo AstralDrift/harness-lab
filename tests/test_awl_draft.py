@@ -14,7 +14,7 @@ import awl_draft as draft
 import climb
 
 PLAN = dict(risk="Check whether truncation loses the trailing line", suite="test")
-OK = dict(decision="approve", reason="The trailing line is retained on both paths.")
+OK = dict(decision="approve", coverage="The suffix slice includes the trailing line.", reason="The trailing line is retained on both paths.")
 
 
 class Draft(TestCase):
@@ -78,7 +78,7 @@ class Draft(TestCase):
 
     def test_no_shell_or_repeated_vote(self):
         retest = mock.Mock()
-        with mock.patch.object(draft, "ask", side_effect=[dict(PLAN, suite="test && true"), PLAN, dict(OK, decision="reject")]) as ask:
+        with mock.patch.object(draft, "ask", side_effect=[dict(PLAN, suite="test && true"), PLAN, dict(decision="reject", reason=OK["reason"])]) as ask:
             for _ in range(3):
                 with self.assertRaises(ab.Refused):
                     draft.review(self.c, self.patch, retest, climb.write_json)

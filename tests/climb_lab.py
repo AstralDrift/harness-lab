@@ -144,7 +144,7 @@ class Model:
                 model.seen.append((self.path, body["messages"][0]["content"], dict(self.headers)))
                 if self.path.startswith("/run/draft-"):
                     default = (dict(risk="Commands might run out of order", suite="test") if len(body["messages"]) == 2
-                               else dict(decision="approve", reason="Dependent commands are still ordered."))
+                               else dict(decision="approve", coverage="Only independent actions are grouped, so dependencies remain sequential.", reason="Dependent commands are still ordered."))
                     answer = json.dumps(model.reviews.pop(0) if model.reviews else default)
                     data = json.dumps({"model": body["model"], "choices": [{"finish_reason": "stop", "message": {"content": answer}}]}).encode()
                 else:
