@@ -132,7 +132,7 @@ def approved_stack(c, patch):
         require(path.exists() and ab.sha256(path) == step.get("review_sha256"), "missing or changed review")
         diff = (folder / "candidate.patch").read_bytes()
         expected = subject(c, step["step"], step["name"], previous, step["sha256"], diff)
-        expected["context"] = json.loads(path.read_text())["subject"]["context"]
+        expected["context"] = step.get("context_sha256")
         suite = verified(path, expected)
         previous = step["sha256"]
     require(patch == diff and previous == c.s["ref"]["sha256"], "last approval does not cover this reference")

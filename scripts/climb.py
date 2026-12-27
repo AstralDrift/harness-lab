@@ -1040,7 +1040,8 @@ def decide(c):
     if verdict == "promising":
         c.s.update(phase="trial", repeat=line["look"], previous=line["name"])
         return f"look {line['look']} promising. Keep this candidate and collect another paired batch"
-    c.s.pop("previous", None)
+    if verdict != "accepted" or stack:
+        c.s.pop("previous", None)
     if verdict == "repeat" and not c.s["repeat"]:
         c.s.update(phase="trial", repeat=1)
         return f"no answer yet ({reason}): one repeat with fresh trials"
@@ -1064,7 +1065,7 @@ def decide(c):
     accepted = dict(step=c.s["step"], name=line["name"], lever=plan["lever"], change=change(line), sha256=sha)
     if not c.dry:
         try:
-            accepted["review_sha256"] = before_promotion(c, line, sha)
+            accepted["review_sha256"], accepted["context_sha256"] = before_promotion(c, line, sha)
         except awl_draft.ReviewRejected as e:
             c.s["skip_jobs"] += [t["job"] for p in c.cand.glob("climb-*.json") for t in ab.plan(ab.load(p, c.lab), "") if t["arm"] != "ref"]
             c.s["rejected"] += 1
@@ -1072,6 +1073,7 @@ def decide(c):
         except Busy:
             c.s["measurements"].pop()  # this same decide phase will be retried in memory
             raise
+    c.s.pop("previous", None)
     c.s["ref"] = dict(patch=str(c.cand / "candidate.patch"), binary=str(binary), sha256=sha)
     c.s["accepted"].append(accepted)
     c.s.update(rejected=0, since_stack=c.s["since_stack"] + 1)
@@ -1396,7 +1398,7 @@ def before_promotion(c, line, sha):
         c.verify()
         if (c.dir / "STOP").exists() or (c.cand / "candidate.patch").read_bytes() != patch or digest(c.cand / "awl") != sha:
             raise ab.Refused("stopped or candidate changed during promotion review")
-        return digest(c.cand / "promotion.json")
+        return digest(c.cand / "promotion.json"), expected["context"]
 
 
 def draft_awl(c):

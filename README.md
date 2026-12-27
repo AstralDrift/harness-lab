@@ -53,15 +53,15 @@ Publication is off by default. On an idle machine with a trusted local proxy, au
 # Run one live step and publish only if this run adds an accepted change
 python3 scripts/climb.py loop muse1 --steps 1 --hours 6 --draft-awl
 
-# Or review an already accepted stack, including after an interrupted push
+# Or publish an already reviewed stack, including after an interrupted push
 python3 scripts/climb.py draft-awl muse1
 ```
 
-Both commands authorize local review inference and a public branch and draft PR on success. Keep the operator's AWL Git identity and hook prerequisites configured. Start from unpatched AWL main. If main moves, validate again on a fresh base. The review and publication phase can run past the loop time budget.
+Both commands authorize a public branch and draft PR on success. Every live climb now requires local review inference before promotion, even without publication. Keep the operator's AWL Git identity and hook prerequisites configured. Start from unpatched AWL main. If main moves, validate again on a fresh base. The review and publication phase can run past the loop time budget.
 
 1. The lab checks every accepted step against both rounds, the pinned configuration and the final binary and source hashes.
-2. A fresh Muse Glimmer 1.5 conversation gets the cumulative diff without the author conversation, shell access or GitHub credentials. It identifies a risk and selects an extra test suite. The lab rebuilds in isolation, requires the identical binary and reruns the gates plus the selected suite. The same model reviews those results in the new conversation. This offers a second look from the same weights. It does not establish independent model agreement.
-3. A rejection blocks publication of that diff. Review details stay in the climb folder. The verdict concerns publication only and leaves the experiment ledger intact.
+2. Before each reference change, a fresh local conversation checks correctness, generality and benchmark leakage. It gets the hypothesis, change rules, pinned AWL AGENTS.md when present and cumulative diff without the author conversation, shell access or GitHub credentials. It identifies a risk and selects an extra test suite. The lab rebuilds in isolation, requires the identical binary and reruns the gates plus the selected suite. The same model reviews those results in the new conversation. This offers a second look from the same weights. It does not establish independent model agreement.
+3. A veto preserves the previous reference and the measurement ledger. Missing or malformed approval blocks promotion. Each candidate keeps promotion.json locally. Publication verifies the chain of approvals and cannot ask for another vote. Dry runs use disposable state and cannot promote a live reference.
 4. The lab uses a temporary clone, AWL's normal commit and push hooks and a branch derived from the base and diff. It opens one cumulative **draft** per distinct result. The diff, changed filenames, hashes and aggregate measurements become public. Raw logs and task lists stay local. Repeating the command reuses matching published work. A partial failure may leave a branch without a PR.
 
 Have a frontier model or maintainer review the diff and AWL CI before deciding whether to merge. The lab cannot mark a draft ready or merge it through these commands.
@@ -468,7 +468,7 @@ python3 scripts/ledger.py show    # the table, and how close the climb is to a p
 - The **worker**, the local model in awl, writes the change in a sandbox.
 - **This lab** gates the change, runs the paired trials, applies the accept rule and writes the ledger. Neither model can change a verdict or the evaluator.
 
-A step: evidence, brief, propose, gate, review, trial, decide, explain. A change that passes its trial gets a second one on other tasks (`--second-tasks`), and only then is it accepted and the reference of the next step. The worker and the supervisor see no trials of those tasks. After every third one the whole stack is measured against the original control. That is one trial, so its best result is `confirm`; `climb.py confirm` can be the second. The loop never commits, pushes, opens a pull request or touches the model server.
+A step: evidence, brief, propose, gate, review, trial, decide, explain. A change that passes its trial gets a second one on other tasks (`--second-tasks`), and needs independent approval before becoming the next reference. The worker and the supervisor see no trials of those tasks. After every third one the whole stack is measured against the original control. That is one trial, so its best result is `confirm`; `climb.py confirm` can be the second. The loop never commits, pushes, opens a pull request or touches the model server.
 
 **What leaves the machine.** A hosted supervisor receives awl's source and redacted logs of development trials, under your own account and its limits. Hidden tests, solutions and the confirm and held-out names are left out. Redaction works by pattern and can miss a secret of an unknown shape, so look at one evidence folder first.
 
