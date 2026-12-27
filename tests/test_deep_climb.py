@@ -100,6 +100,15 @@ class DeepClimb(TestCase):
             with mock.patch.object(ab, "DEEP_PIN", git("rev-parse", "HEAD")), self.assertRaises(ab.Refused):
                 ab.validate_deep(self.lab, [TASK])
 
+    def test_only_first_development_cohort_in_evidence(self):
+        conf = dict(self.conf, tasks=[TASK, "private-a", "private-b", "second"])
+        with mock.patch.object(climb, "names", return_value={"private-a", "private-b"}):
+            self.assertEqual(climb.evidence_tasks(conf), {TASK})
+
+    def test_explicit_lists_required(self):
+        with self.assertRaisesRegex(ab.Refused, "explicit"):
+            climb.init(SimpleNamespace(rule="solves-v2", policy=None, dataset="deepswe", tasks=None, second_tasks=None, repeats=1))
+
     def test_no_confirm(self):
         with self.assertRaisesRegex(ab.Refused, "DeepSWE"):
             climb.confirm(self.c)

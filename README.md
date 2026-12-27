@@ -516,3 +516,11 @@ Time on the model for the eight tasks above, from saved trials: about 35 minutes
 ## Live tool activity
 
 Run `python3 scripts/live.py TAG wide20` in another terminal from this folder. Use `wide10` for W1. Add `--once` for a snapshot. The view refreshes every three seconds, reading session events, proxy timing and trial results. Docker process statistics show average CPU over the life of the busiest visible process. A long pause in replies may be a tool running. Pi and awl have structured event support. Raw command arguments, file contents and reasoning are omitted. Ctrl+C exits the viewer independently of the job.
+
+### DeepSWE development climbs
+
+Use a **new** climb with `init NAME --local --dataset deepswe --tasks FILE_A --second-tasks FILE_B --repeats 1` and the usual AWL checkout and base options. Supply two private, disjoint development lists, one identifier per line. No split is supplied. A feeds evidence. B is a second measurement only. Both exclude the protected confirm and held-out lists. DeepSWE refuses the separate `confirm` command.
+
+Use the clean v1.1 pin in `tasks/deepswe.txt` under `cache/deep-swe`. The five exclusions there apply. The v1.0 board setup is incompatible. The evaluator covers both cohorts and gateway configuration. Harbor uses the offline sidecar with only the proxy allowed during the agent phase. See the network limitations in that file.
+
+If 48 eligible tasks are available, consider 24 for development and 24 for the second stage, stratified by repository and language with related tasks grouped. This balances power and leaves about 72 minutes per eight-hour night at 8.5 minutes per arm. A reused second stage gives adaptive feedback through promotion. Reserve genuinely unseen tasks separately for final evaluation.

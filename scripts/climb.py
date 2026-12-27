@@ -161,7 +161,10 @@ class Climb:
             if LEDGER.exists():
                 shutil.copyfile(LEDGER, self.ledger)
         self.s = json.loads((self.home / "state.json").read_text())
-        withheld = diffgate.task_pattern(names(*WITHHELD))
+        hidden = names(*WITHHELD)
+        if self.conf.get("dataset") == "deepswe":
+            hidden.update(self.conf["second"])
+        withheld = diffgate.task_pattern(hidden)
         values = sorted({v for k, v in os.environ.items() if re.search("KEY|TOKEN|SECRET|PASSW", k) and len(v) >= 12}, key=len, reverse=True)
         self.withheld, self.values = withheld, values
 
@@ -436,11 +439,15 @@ def trajectory_text(data):
     return first, "\n".join(out)
 
 
+def evidence_tasks(conf):
+    pool = set(conf["tasks"]) if conf.get("dataset") == "deepswe" else names(*DEVELOPMENT)
+    return pool - names(*WITHHELD) - set(conf["second"])
+
+
 def trials(c):
     """awl's finished development trials, newest first: (task, measured row, trajectory data)."""
-    allowed, jobs, found, logs = names(*DEVELOPMENT) - names(*WITHHELD) - set(c.conf["second"]), c.lab / "jobs", [], {}
-    if c.conf.get("dataset") == "deepswe":
-        allowed = set(c.conf["tasks"]) - names(*WITHHELD) - set(c.conf["second"])
+    allowed = evidence_tasks(c.conf)
+    jobs, found, logs = c.lab / "jobs", [], {}
     for path in jobs.glob("*/*__*/agent/trajectory.json"):
         trial = path.parents[1]
         job = trial.parent.name
