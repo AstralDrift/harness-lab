@@ -586,10 +586,13 @@ def evidence(c):
                     f"| {x['verdict']} | {one_line(x['reason'])} |")
     (c.view / "ledger.md").write_text(c.clean("# Historical experiments, not current evidence\n\n" + "\n".join(rows) + "\n"))
     (c.view / "levers.md").write_text(c.clean((ROOT / "skills/agent-optimisation/references/levers.md").read_text()))
+    history = c.s["history"]
+    if not c.conf.get("historical_evidence"):
+        history = [dict(h, measurements=[], reason="measurements omitted") if h.get("measurements") else h for h in history]
     (c.view / "history.md").write_text(c.clean("# This climb, historical decisions only\n\n" + ("\n".join(
         f"- Step {h['step']}, {one_line(h['lever'] or 'no lever named', 100)}: {h['outcome']}. {one_line(h['reason'], 600)}"
         + (f" Predicted: {one_line(h['expected_effect'], 300)}" if h.get("expected_effect") else "")
-        + "".join(f" Round {i}: {one_line(x, 300)}" for i, x in enumerate(h.get("measurements", []), 1)) for h in c.s["history"]) or "No candidate yet.") + "\n"))
+        + "".join(f" Round {i}: {one_line(x, 300)}" for i, x in enumerate(h.get("measurements", []), 1)) for h in history) or "No candidate yet.") + "\n"))
     (c.view / "README.md").write_text(f"# Evidence for step {c.s['step']}\n\n{GOAL}\n\n{FOLDER}\n\nTask names, graders and test output are left out on purpose.\n")
     restore(c.tree, c.conf["base"], c.s["ref"]["patch"])
     omitted = []

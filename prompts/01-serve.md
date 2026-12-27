@@ -1,6 +1,10 @@
 # Serve
 
-The bench uses the Local AI recipe that is already installed.
+Current climb profile: Muse Glimmer 1.5, one slot, `--ctx-size 262144 -ctk f16 -ctv f16`. Verify the running configuration before a climb. Do not restart an active server. Preserve sampling settings across arms.
+
+## Historical setup from December 19
+
+The recipe and commands below describe the earlier profile. Do not use them for current climbs.
 
 - Recipe id: `muse-glimmer-1.5-30b.llamacpp.512k.rtx-4090-24gb`
 - Served name: `muse-glimmer-1.5`

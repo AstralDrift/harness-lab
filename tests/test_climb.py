@@ -352,7 +352,7 @@ sys.exit(climb.main(["loop", "muse", "--steps", "1", "--draft-awl"]))
         # The next step starts from the accepted source.
         self.ok("evidence", "solo")
         self.assertIn("Batch commands.", (self.lab / "climbs/solo/candidates/002/view/awl/src/agent.zig").read_text())
-        self.assertIn("cost -44%", (self.lab / "climbs/solo/candidates/002/view/history.md").read_text())
+        self.assertNotIn("cost -44%", (self.lab / "climbs/solo/candidates/002/view/history.md").read_text())
 
     def test_rejected_then_plateau(self):
         self.outcomes(**{"else": ["pass", 12000]})
@@ -367,7 +367,7 @@ sys.exit(climb.main(["loop", "muse", "--steps", "1", "--draft-awl"]))
         plan = (self.lab / "climbs/solo/PLAN.md").read_text()
         for text in ("## STATUS", "the reference is still the control", "no cost saving shown", "- 2. Context"):
             self.assertIn(text, plan)
-        self.assertIn("no cost saving shown", (self.lab / "climbs/solo/candidates/003/view/history.md").read_text())
+        self.assertNotIn("no cost saving shown", (self.lab / "climbs/solo/candidates/003/view/history.md").read_text())
         self.assertIn("plateau", self.fails(5, "loop", "solo"))
         self.ok("resume", "solo", "--reason", "a new lever")
         self.ok("evidence", "solo")

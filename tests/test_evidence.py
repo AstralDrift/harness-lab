@@ -1,4 +1,5 @@
 """Offline evidence provenance checks with real disposable job files."""
+import os
 import json
 import sys
 import tempfile
@@ -54,3 +55,42 @@ class Fresh(TestCase):
             self.assertIn("Historical", climb.trials(self.c)[0][1]["provenance"])
             self.path.write_text(self.path.read_text() + " ")
             self.assertEqual(len(climb.trials(self.c)), 0)
+
+    def test_deployment_settings_and_restart(self):
+        model = self.row["model"]
+        env = dict(HLAB_MODEL=model, HLAB_EFFORT="xhigh", HLAB_CTX="262144", HLAB_PROXY="http://proxy:80")
+        engine = "-m toy.gguf -c 262144 -ctk f16 -ctv f16 --temp 1 --top-p 0.95"
+        proxy = f"--model {model} --ctx 262144 --reasoning xhigh --port 80 --upstream http://toy-gateway:80"
+
+        def identify(args, started="before"):
+            def inspect(cmd, **kw):
+                argv = {"hlab-proxy": proxy, "toy-gateway": "", "toy-engine": args}[cmd[2]]
+                return "a"*64 + f" {started} true proxy, " + json.dumps(argv.split())
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(ab.subprocess, "check_output", inspect):
+                return ab.serving_id(model, "xhigh")
+
+        actual = identify(engine)
+        self.assertRegex(actual, "^[a-f0-9]{64}$")
+        self.assertNotEqual(actual, identify(engine, "after"))
+        for key, replacement in (("toy", "other"), ("0.95", "0.9"), ("temp 1", "temp 0")):
+            changed = identify(engine.replace(key, replacement))
+            self.assertIsNotNone(changed)
+            self.assertNotEqual(actual, changed)
+        for bad in ("-ctv q8_0", "-ctk q8_0", "-c 4096", "--parallel 2"):
+            self.assertIsNone(identify(engine + " " + bad))
+
+    def test_request_override_or_changed_deployment(self):
+        jobs = self.lab / "jobs"
+        with mock.patch.object(ab, "serving_id", return_value="f"*64):
+            ab.stamp(self.row, jobs, "e"*64)
+            self.assertNotIn("serving_id", self.row)
+            with mock.patch.object(ab, "proxy_log", return_value=[{"sent": {"temperature": 0}}]):
+                ab.stamp(self.row, jobs, "f"*64)
+                self.assertNotIn("serving_id", self.row)
+
+    def test_second_stage_never_enters_history(self):
+        self.c.conf.update(second=[self.row["task"]], historical_evidence=True)
+        with mock.patch.object(ab, "serving_id", return_value="f"*64):
+            ab.stamp(self.row, self.lab / "jobs", "f"*64)
+            self.state.write_text(json.dumps([self.row]))
+            self.assertEqual(climb.trials(self.c), [])
