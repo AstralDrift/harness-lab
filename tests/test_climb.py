@@ -1,4 +1,5 @@
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -100,8 +101,20 @@ class Evidence(ClimbCase):
                        pairs=39, cost={"a": 1, "b": 1}, verdict="accepted", reason="higher")
         dev = dict(confirm, name="dev-1", tasks=["kv-store-grpc"], reason="better than mailman")
         write(self.lab / "scorecard/experiments.jsonl", json.dumps(confirm) + "\n" + json.dumps(dev) + "\n")
-        self.ok("evidence", "solo")
-        view = self.lab / "climbs/solo/candidates/001/view"
+        self.ok("init", "past", "--historical-evidence", "--local", "--awl", str(self.awl), "--base", "main",
+                "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND))
+        rows = []
+        jobs = self.lab / "jobs"
+        for path in jobs.glob("*-old/*__*/agent/trajectory.json"):
+            trial = path.parents[1]
+            job = trial.parent.name
+            files = (path, trial / "result.json", jobs / "proxy" / (job + ".jsonl"))
+            rows.append(dict(job=job, closed=True, status="scored", task=trial.name.split("__")[0], model="old", effort="xhigh",
+                             adapter_sha256="a"*64, sha256="b"*64, serving_id="c"*64, env={},
+                             evidence_hashes=[hashlib.sha256(f.read_bytes()).hexdigest() for f in files]))
+        write(self.lab / "scorecard/filled/ab-history.json", json.dumps(rows))
+        self.ok("evidence", "past")
+        view = self.lab / "climbs/past/candidates/001/view"
         files = {str(p.relative_to(view)): p.read_text() for p in view.rglob("*") if p.is_file()}
         self.assertEqual(sorted(f for f in files if not f.startswith("awl/")),
                          ["README.md", "history.md", "ledger.md", "levers.md", "signals.md", "trials/trial-1.md", "trials/trial-2.md"])
@@ -109,6 +122,8 @@ class Evidence(ClimbCase):
         self.assertIn("| 1 | fail |", files["signals.md"])
         self.assertIn("| 2 | pass |", files["signals.md"])
         self.assertNotIn("VISIBLE-OUTPUT", files["signals.md"])
+        self.assertIn("Historical", files["signals.md"])
+        self.assertIn("Historical", files["trials/trial-1.md"])
         self.assertIn("VISIBLE-OUTPUT", files["trials/trial-1.md"])
         self.assertIn("Result: failed.", files["trials/trial-1.md"])
         self.assertIn("Result: passed.", files["trials/trial-2.md"])
@@ -375,7 +390,7 @@ sys.exit(climb.main(["loop", "muse", "--steps", "1", "--draft-awl"]))
         path = next((self.lab / "jobs/awl-verify-5012-ref").glob("*__*")) / "agent/trajectory.json"
         write(path, json.dumps({"agent": {"name": "awl"}, "steps": []}))
         self.ok("evidence", "solo")
-        self.assertEqual(json.loads((self.lab / "climbs/solo/candidates/002/evidence.json").read_text())["trials"], 2)
+        self.assertEqual(json.loads((self.lab / "climbs/solo/candidates/002/evidence.json").read_text())["trials"], 0)
 
     def test_guard_on_solves_wins_over_cost(self):
         self.outcomes(c001=["fail", 100])

@@ -41,6 +41,7 @@ import urllib.request
 from functools import lru_cache
 from pathlib import Path
 
+import server
 import board_setup
 from score import _ts, grader_gave_up, paired_bootstrap, read_list, verifier_never_ran
 
@@ -778,6 +779,67 @@ def launch(t, lab, repo, lock):
         keeper.join()
 
 
+def serving_id(model, effort):
+    """A local deployment, not just an alias. Never persist container arguments, paths or credentials."""
+    if (os.getenv("HLAB_MODEL"), os.getenv("HLAB_EFFORT"), os.getenv("HLAB_CTX")) != (model, effort, "262144"):
+        return None
+
+    def inspect(name):
+        fmt = '{{.Id}} {{.State.StartedAt}} {{.State.Running}} {{range .NetworkSettings.Networks}}{{.IPAddress}},{{end}} {{json .Args}}'
+        raw = subprocess.check_output(["docker", "inspect", name, "--format", fmt], timeout=8, stderr=subprocess.DEVNULL, text=True)
+        ident, started, running, ips, args = raw.strip().split(" ", 4)
+        if running != "true" or not re.fullmatch("[0-9a-f]{64}", ident):
+            raise ValueError
+        return [ident, started], ips.split(","), json.loads(args)
+
+    try:
+        name = os.getenv("HLAB_PROXY_NAME", "hlab-proxy")
+        proxy, ips, args = inspect(name)
+        flag = lambda key: args[args.index(key) + 1]
+        if [flag(x) for x in ("--model", "--reasoning", "--ctx")] != [model, effort, "262144"]:
+            return None
+        gateway = re.fullmatch(r"http://([\w.-]+-gateway):[0-9]+", flag("--upstream"))
+        if not gateway:
+            return None
+        port = flag("--port")
+        relay = None
+        if os.environ["HLAB_PROXY"] not in [f"http://{ip}:{port}" for ip in ips if ip]:
+            relay, ips, relay_args = inspect(name + "-record")
+            if (os.environ["HLAB_PROXY"] not in [f"http://{ip}:{port}" for ip in ips if ip]
+                    or relay_args[relay_args.index("--to") + 1] != f"http://{name}:{port}"):
+                return None
+        gate, _, _ = inspect(gateway[1])
+        engine, _, argv = inspect(gateway[1].removesuffix("-gateway") + "-engine")
+        options = server.parse(" ".join(argv))
+        if (not re.fullmatch(server.FILE, options.get("model", ""))
+                or options.get("context") != "262144" or options.get("slots", "1") != "1"
+                or any(options.get(k) != "f16" for k in ("keys", "values"))):
+            return None
+        # Container IDs bind immutable launch arguments, image and mounts; StartedAt distinguishes restarts.
+        return hashlib.sha256(json.dumps([engine, gate, proxy, relay, model, effort, options]).encode()).hexdigest()
+    except (ValueError, TypeError, KeyError, IndexError, OSError, subprocess.SubprocessError):
+        return None
+
+
+def evidence_hashes(trial, proxy):
+    return [sha256(p) for p in (trial / "agent/trajectory.json", trial / "result.json", proxy)]
+
+
+def stamp(row, jobs, started):
+    """Only the launcher can associate a completed trajectory with both the binary and the deployment."""
+    if not started or row["status"] not in SCORED or started != serving_id(row["model"], row["effort"]):
+        return
+    try:
+        sampling = {"temperature", "top_p", "top_k", "min_p", "seed", "repeat_penalty", "presence_penalty", "frequency_penalty"}
+        if any(sampling.intersection(call["sent"]) for call in proxy_log(jobs, row["job"])):
+            return  # request overrides cannot be attributed to engine defaults
+        trial, = (jobs / row["job"]).glob("*__*/result.json")
+        row["evidence_hashes"] = evidence_hashes(trial.parent, jobs / "proxy" / (row["job"] + ".jsonl"))
+        row["serving_id"] = started
+    except (OSError, ValueError, TypeError, KeyError):
+        pass  # no complete evidence; scoring is independent
+
+
 def read_state(path):
     return {r.get("planned", r["job"]): r for r in json.loads(path.read_text())} if path.exists() else {}
 
@@ -957,12 +1019,14 @@ def run(exp, trials, state_path, lab, repo, only=None):
                 kept.write_bytes(os.urandom(1_000_000))
                 save(state_path, state)
                 print("start", one["job"], t["task"], flush=True)
+                started = None if "agent" in one or "setup" in one else serving_id(one["model"], one["effort"])
                 with Machine(lab) as machine:
                     code = launch(one, lab, repo, lock)
                 kept.unlink(missing_ok=True)
                 if "rules_sha256" in one and not recording():
                     one["relay_lost"] = True
                 row = state[job] = refresh(dict(one, closed=True, harbor_exit=code, load=machine.told(), **full(min(machine.room))), jobs)
+                stamp(row, jobs, started)
                 save(state_path, state)
                 print(json.dumps(dict(row, failed_tests=len(row["failed_tests"]))), flush=True)  # their names stay in the state file
             gaps = gaps + 1 if row["status"] == "infra" else 0
