@@ -686,7 +686,7 @@ What you have:
 - /work/evidence: evidence, read-only. Start with its README.md.
 There is no network and no Zig here. The build and the tests run after you finish. Read the code you change, keep its style, and stop when the edit is done."""
 OWN = """Read /work/evidence/signals.md and history.md, then check the trials and current source.
-Compare prior predictions with measured results. Pick ONE lever yourself. Look for a pattern that costs tokens or loses solves in more than one trial.
+Compare prior predictions with measured results, then pick ONE lever yourself. Look for a pattern that costs tokens or loses solves in more than one trial.
 Do not repeat a rejected change. Make the change, then write /work/awl/PROPOSAL.md with exactly these three lines:
 Lever: a short name
 Hypothesis: what the change should do, and why
