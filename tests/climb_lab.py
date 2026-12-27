@@ -141,7 +141,11 @@ class Model:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 model.seen.append((self.path, body["messages"][0]["content"], dict(self.headers)))
-                data = json.dumps({"code": model.codes.pop(0) if model.codes else "raise SystemExit(9)"}).encode()
+                answer = model.codes.pop(0) if model.codes else "raise SystemExit(9)"
+                if self.path.startswith("/run/draft-"):
+                    data = json.dumps({"model": body["model"], "choices": [{"finish_reason": "stop", "message": {"content": answer}}]}).encode()
+                else:
+                    data = json.dumps({"code": answer}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()

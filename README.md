@@ -44,6 +44,27 @@ The dry run uses invented results. For one real step on an idle GPU, run `python
 - With `--local` the usual cost rule must pass in both rounds. A gain cannot cancel a lost solve. Incomplete evidence cannot promote a candidate. This conservative screen can reject a good change because sampling varies. The ledger preserves the ordinary verdict when the screen changes it. The existing `--supervisor none` keeps the original scoring policy.
 - An accepted build becomes the next worker and reference within this climb. Nothing is merged. Review the patch before using it elsewhere. Changing lab code invalidates existing evaluator hashes, so keep active climbs in their own checkout.
 
+### Send an accepted local change to AWL for review
+
+Publication is off by default. On an idle machine with a trusted local proxy, authenticated Git over HTTPS and GitHub CLI access to AstralDrift/awl, choose **one** command.
+
+```bash
+# Run one live step and publish only if this run adds an accepted change
+python3 scripts/climb.py loop muse1 --steps 1 --hours 6 --draft-awl
+
+# Or review an already accepted stack, including after an interrupted push
+python3 scripts/climb.py draft-awl muse1
+```
+
+Both commands authorize local review inference and a public branch and draft PR on success. Keep the operator's AWL Git identity and hook prerequisites configured. Start from unpatched AWL main. If main moves, validate again on a fresh base. The review and publication phase can run past the loop time budget.
+
+1. The lab checks every accepted step against both rounds, the pinned configuration and the final binary and source hashes.
+2. A fresh Muse Glimmer 1.5 conversation gets the cumulative diff without the author conversation, shell access or GitHub credentials. It identifies a risk and selects an extra test suite. The lab rebuilds in isolation, requires the identical binary and reruns the gates plus the selected suite. The same model reviews those results in the new conversation. This offers a second look from the same weights. It does not establish independent model agreement.
+3. A rejection blocks publication of that diff. Review details stay in the climb folder. The verdict concerns publication only and leaves the experiment ledger intact.
+4. The lab uses a temporary clone, AWL's normal commit and push hooks and a branch derived from the base and diff. It opens one cumulative **draft** per distinct result. The diff, changed filenames, hashes and aggregate measurements become public. Raw logs and task lists stay local. Repeating the command reuses matching published work. A partial failure may leave a branch without a PR.
+
+Have a frontier model or maintainer review the diff and AWL CI before deciding whether to merge. The lab cannot mark a draft ready or merge it through these commands.
+
 ## Start a supervised climb
 
 A stronger model supervises: it reads the evidence, picks an idea and reviews the change. The local model, working in awl, writes it. Scripts test it, run the trials and decide; neither model can change a verdict. A hosted supervisor receives awl's source and redacted logs, and `--send-evidence` is your consent to that.
