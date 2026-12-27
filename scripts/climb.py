@@ -959,7 +959,7 @@ def judge(c, path, hypothesis, first=None):
     path.with_suffix(".md").write_text(ab.report(rows, ref, list(dict.fromkeys(exp["tasks"])), len(exp["tasks"])) + "\n")
     done = [r for r in rows if r["status"] in ab.SCORED]
     argv = ["add", str(path), "--hypothesis", hypothesis, "--lab", str(c.lab), "--file", str(c.ledger), *(["--confirms", first] if first else [])]
-    result = ab.decide(rows, ref, label, PRICE, read_list(ROOT / "tasks/confirm.txt"))
+    result = ab.legacy_decide(rows, ref, label, PRICE, read_list(ROOT / "tasks/confirm.txt"))
     if c.conf.get("retain_solves"):
         argv.append("--retain-solves")
         result["gaps"] = sum(r["status"] == "infra" for r in rows)

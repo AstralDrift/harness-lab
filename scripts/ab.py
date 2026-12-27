@@ -19,6 +19,7 @@ non-200 call is a note, not a gap, and a timeout without a verdict is a miss, as
 awl's too, of an experiment with another harness in it.
 """
 import argparse
+import paired_rule
 import ast
 import contextlib
 import fcntl
@@ -42,7 +43,7 @@ import board_setup
 from score import _ts, grader_gave_up, paired_bootstrap, read_list, verifier_never_ran
 
 COUNTS = ("calls", "tokens", "seconds", "prompt", "cached")
-IDENTITY = ("arm", "task", "sha256", "env", "model", "effort", "adapter_sha256", "patch_sha256", "rules_sha256")
+IDENTITY = ("policy_sha256", "retry_limit", "arm", "task", "sha256", "env", "model", "effort", "adapter_sha256", "patch_sha256", "rules_sha256")
 SCORED = ("scored", "timeout")
 PURPOSES = {"causes": "For finding causes, not a score. The tasks were picked by hand, so nothing here says which harness is better.",
             "shakedown": "A shakedown, not a score. awl was developed with these tasks, so its results here say little about new ones.",
@@ -88,7 +89,7 @@ def source(arm):
 def load(path, lab):
     exp = json.loads(Path(path).read_text())
     want = {"name": str, "model": str, "effort": str, "first_job": int, "tasks": list, "arms": list}
-    if set(exp) - {"rules", "setup", "purpose", "earlier"} != set(want) or any(type(exp[k]) is not t for k, t in want.items()):
+    if set(exp) - {"rules", "setup", "purpose", "earlier", "policy", "previous"} != set(want) or any(type(exp[k]) is not t for k, t in want.items()):
         raise Refused("experiment needs exactly these fields: " + ", ".join(f"{k} ({t.__name__})" for k, t in want.items()))
     if not re.fullmatch(r"[A-Za-z0-9_-]+", exp["name"]):
         raise Refused("name may hold letters, digits, _ and -")
@@ -102,6 +103,12 @@ def load(path, lab):
         raise Refused("earlier gives the number of awl's earlier trials for each task")
     if any((x.get("agent") == "pi-board") != ("setup" in exp) for x in exp["arms"] if "agent" in x):
         raise Refused(f"pi-board belongs to the setup {board_setup.NAME}, and is the only other harness there")
+    if "policy" in exp:
+        if (policy(exp["policy"]) != exp["policy"] or "rules" in exp or len(exp["arms"]) != 2
+                or exp["policy"]["batch"] != len(exp["tasks"])):
+            raise Refused("expected the frozen paired batch")
+    if "previous" in exp and ("policy" not in exp or not re.fullmatch(r"[a-zA-Z0-9_-]+", exp["previous"])):
+        raise Refused("invalid previous batch")
     if "rules" in exp:
         n = exp["rules"].get("rounds") if isinstance(exp["rules"], dict) and set(exp["rules"]) == {"rounds", "text"} else 0
         if type(n) is not int or n < 1 or len(exp["tasks"]) % n or exp["tasks"] != exp["tasks"][:len(exp["tasks"]) // n] * n or len(set(exp["tasks"])) * n != len(exp["tasks"]):
@@ -167,6 +174,7 @@ def plan(exp, adapter_sha):
                                **(dict(agent=arm["agent"], sha256=AGENTS[arm["agent"]][0], adapter_sha256=adapter_of(arm, None)) if "agent" in arm
                                   else dict(sha256=arm["sha256"], binary=arm["binary"], adapter_sha256=adapter_sha)), **setup,
                                **(dict(mixed=True) if mixed(exp["arms"]) else {}),
+                               **(dict(policy_sha256=rules_hash(exp), retry_limit=exp["policy"]["retries"]) if "policy" in exp else {}),
                                **(dict(rules_sha256=rules_hash(exp)) if "rules" in exp else {})))
     return trials
 
@@ -341,7 +349,7 @@ def numbers(exp):
 
 def owner(exp):
     """Who an experiment is, wherever its file lies. Without rules its file may still grow, so there the name has to do."""
-    return dict(experiment=exp["name"], rules_sha256=rules_hash(exp) if "rules" in exp else None)
+    return dict(experiment=exp["name"], rules_sha256=rules_hash(exp) if "rules" in exp or "policy" in exp else None)
 
 
 def claimed(exp, lab):
@@ -683,7 +691,7 @@ def launch(t, lab, repo, lock):
     if "setup" in t:
         env["HLAB_HISTORY"] = board_setup.history(lab, t["task"])
     cmd = ["harbor", "run", "--yes", "--job-name", t["job"], "--jobs-dir", str(lab / "jobs"),
-           "-p", str(task_folder(t, lab, t["task"]).parent), "-n", "1", "-k", "1", "-r", "0" if fair(t) else "2", "-e", "docker",
+           "-p", str(task_folder(t, lab, t["task"]).parent), "-n", "1", "-k", "1", "-r", "0" if fair(t) or "retry_limit" in t else "2", "-e", "docker",
            *place, *agent, "-i", t["task"]]
     # Harbor inherits the lock, so the slot stays taken if only this script dies.
     done = threading.Event()
@@ -783,6 +791,8 @@ def attempts(row):
 def again(t, row):
     """A trial that the model server or the machine spoiled is run once more, for every harness alike, and the last one counts.
     A gap that the harness made itself (its own effort in a request, a pass that left no trajectory) stays one."""
+    if "retry_limit" in t:
+        return row["status"] == "infra" and row.get("spoiled", False) and len(attempts(row)) < t["retry_limit"]
     return fair(t) and row["status"] == "infra" and row.get("spoiled", False) and sum(not x.get("stopped") for x in [*attempts(row), row]) < TRIES
 
 
@@ -907,6 +917,9 @@ def measured(path, lab):
     state = read_state(lab / "scorecard/filled" / f"ab-{exp['name']}.json")
     if not state:
         raise Refused("no trials yet")
+    pin = rules_hash(exp) if "policy" in exp else None
+    if any(r.get("policy_sha256") != pin for r in state.values()):
+        raise Refused("registered policy or schedule changed")
     want = rules_hash(exp) if "rules" in exp else None  # a file that lost its rules is another file too
     if other := sorted(r["job"] for r in state.values() if r.get("rules_sha256") != want):
         raise Refused(f"{Path(path).name} is not the file that {len(other)} trials ran under ({other[0]} first): its rules, tasks, arms or settings have changed since")
@@ -1040,7 +1053,41 @@ def pair_up(rows):
     return pairs, [p for p in pairs.values() if len(p) == 2 and all(x["status"] in SCORED for x in p.values())]
 
 
-def decide(rows, a, b, price, confirm=()):
+def policy(options):
+    try:
+        return vars(paired_rule.Plan(**options))
+    except (ValueError, TypeError) as exc:
+        raise Refused("invalid solves-v2 plan") from exc
+
+
+def observations(rows, a, b, price):
+    pairs, _ = pair_up(rows)
+    for pair in pairs.values():
+        if set(pair) != {a, b}:
+            raise Refused("missing arm")
+        x, y = pair[a], pair[b]
+        if any(r["status"] not in SCORED for r in (x, y)):
+            yield paired_rule.Pair(x["task"], None, None)
+            continue
+        elapsed = lambda r: r["window"][1] - r["window"][0]
+        yield paired_rule.Pair(x["task"], x["passed"], y["passed"], sum(cost(x, price)), sum(cost(y, price)), elapsed(x), elapsed(y))
+
+
+def decide(rows, a, b, price, *, settings=None, prior=()):
+    """Score all batches together. Cost and elapsed seconds only break observed solve ties."""
+    data = [*prior, *observations(rows, a, b, price)]
+    plan = paired_rule.Plan(**(settings if settings is not None else {"batch": len(data)}))
+    out = paired_rule.decide(data, plan)
+    both = out["retained"]
+    out.update(tasks=sorted({p.task for p in data if p.old is not None and p.new is not None}),
+               solves={a: both + out["lost"], b: both + out["won"]},
+               cost=dict(zip((a, b), out["cost"])), seconds=dict(zip((a, b), out["seconds"])),
+               cost_both_solved={a: sum(p.old_cost for p in data if p.old and p.new),
+                                 b: sum(p.new_cost for p in data if p.old and p.new)})
+    return out
+
+
+def legacy_decide(rows, a, b, price, confirm=()):
     """The accept rule for candidate b against reference a (skills/agent-optimisation, "Accept rule")."""
     done = pair_up(rows)[1]
     by_task = {}
@@ -1303,6 +1350,8 @@ def report(rows, ref=None, tasks=None, planned=None, price=(0.15, 0.03, 0.5), ex
     out.append(board_text(rows, tasks, price, scored, each))
     ended = not any(map(is_open, rows)) and len(rows) >= (planned * len(exp["arms"] if exp else arms) if planned else sum(r.get("job_trials", 0) for r in rows))
     pair = lambda x: [r for r in rows if r["arm"] in (ref, x)]
+    if exp and "policy" in exp:
+        out.append("Batch only. See the cumulative solves-v2 verdict in the ledger.")
     if exp and "rules" in exp:
         out[1:1] = ["Rules, fixed before the first trial (" + rules_hash(exp)[:12] + "):\n\n" + "\n".join("- " + x for x in exp["rules"]["text"]),
                     *([] if "purpose" in exp else [verdict(pair(x), exp, ref, x, price) for x in arms if x != ref])]

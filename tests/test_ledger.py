@@ -24,7 +24,7 @@ def rows(*pairs):
 
 
 def decide(*pairs, confirm=()):
-    got = ab.decide(rows(*pairs), "old", "new", PRICE, confirm)
+    got = ab.legacy_decide(rows(*pairs), "old", "new", PRICE, confirm)
     return got["verdict"], got["reason"]
 
 
@@ -32,7 +32,7 @@ class Rule(TestCase):
     def test_cheaper_with_equal_solves(self):
         pairs = [(t, 1, 1, 10, 6) for t in "abcdef"]
         self.assertEqual(decide(*pairs), ("accepted", "lower cost, no solve claim: pairs won 0, lost 0"))
-        got = ab.decide(rows(*pairs), "old", "new", PRICE)
+        got = ab.legacy_decide(rows(*pairs), "old", "new", PRICE)
         self.assertEqual((got["cost"], got["cost_ci"], got["ci_over"]), ({"old": 60, "new": 36}, [-4.0, -4.0, -4.0], "tasks"))
 
     def test_guardrail_beats_a_saving(self):
@@ -147,7 +147,7 @@ class Ledger(TestCase):
     def test_show_and_plateau(self):
         last = lambda *verdicts: ledger.show([self.line(str(i), v) for i, v in enumerate(verdicts)]).splitlines()[-1]
         self.assertEqual(ledger.show([self.line("one", "accepted")]).splitlines()[2],
-                         "| 1970-01-07 | one: new against old | 6 | 6 | 6 / 6 | 60 / 36 | -40% | accepted | lower cost, no solve claim: pairs won 0, lost 0 |")
+                         "| 1970-01-07 | one [cost-v1]: new against old | 6 | 6 | 6 / 6 | 60 / 36 | -40% | accepted | lower cost, no solve claim: pairs won 0, lost 0 |")
         self.assertEqual(last("rejected", "accepted", "rejected", "repeat", "rejected"),
                          "2 rejected in a row since the last accepted change. Plateau at 3.")
         self.assertEqual(last("accepted", "rejected", "rejected", "rejected"),
