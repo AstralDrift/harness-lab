@@ -214,8 +214,11 @@ def evaluator(home, lab, tasks):
                                   ("compose", "*")) for p in (ROOT / d).glob(pattern)]
     out = {str(p.relative_to(ROOT)): digest(p) for p in files if p.is_file()}
     out |= {"adapter/" + str(p.relative_to(home / "adapter")): digest(p) for p in (home / "adapter").rglob("*.py")}
+    conf = json.loads((home / "config.json").read_text())
+    if conf.get("dataset") == "deepswe":
+        out["dataset/gateway-net.yaml"] = digest(lab / "cache/gateway-net.yaml")
     for t in dict.fromkeys(tasks):
-        folder = lab / "cache/terminal-bench-2-1/tasks" / t
+        folder = ab.task_folder(conf, lab, t)
         out |= {f"dataset/{t}/{p.relative_to(folder)}": digest(p) for p in folder.rglob("*") if p.is_file()}
     out["config.json"] = digest(home / "config.json")
     return dict(sorted(out.items()))
@@ -307,8 +310,9 @@ def init(o):
     if isinstance(options, dict) and "batch" in options:
         raise ab.Refused("batch size comes from the task list and --repeats")
     settings = ab.policy(options) if o.rule != "legacy" else None
-    if o.repeats < 1:
-        raise ab.Refused("--repeats must be positive")
+    deep = o.dataset == "deepswe"
+    if deep and not (o.tasks and o.second_tasks):
+        raise ab.Refused("DeepSWE requires explicit --tasks and --second-tasks development lists")
     if o.local:
         o.supervisor = "none"
         if o.tasks is None and o.second_tasks is None:
@@ -332,9 +336,11 @@ def init(o):
         boss = saved
     else:
         boss = {"name": chosen}
-    tasks, second = (read_list(x) if Path(x).is_file() else [t for t in x.split(",") if t] for x in (o.tasks, o.second_tasks))
+    tasks, second = (read_list(x) if "," not in x and Path(x).is_file() else [t for t in x.split(",") if t] for x in (o.tasks, o.second_tasks))
     known = names(*DEVELOPMENT) - names(*WITHHELD, "vision-check", "smoke")
-    if bad := [t for t in tasks + second if t not in known]:
+    if deep:
+        ab.validate_deep(o.lab.resolve(), tasks + second)
+    elif bad := [t for t in tasks + second if t not in known]:
         raise ab.Refused(f"only development tasks may be used, not {', '.join(bad)}")
     schedule, again = ([t for _ in range(o.repeats) for t in dict.fromkeys(x)] for x in (tasks, second))
     if min(len(set(tasks)), len(set(second))) < ab.MIN_TASKS or min(len(schedule), len(again)) < ab.MIN_PAIRS:
@@ -348,7 +354,8 @@ def init(o):
     if shared := sorted(set(tasks) & set(second)):
         raise ab.Refused(f"the second trial needs other tasks than the first, not {', '.join(shared)}")
     lab, repo = o.lab.resolve(), o.awl.expanduser().resolve()
-    if missing := [t for t in set(tasks + second) if not (lab / "cache/terminal-bench-2-1/tasks" / t / "task.toml").is_file()]:
+    dataset = {"dataset": "deepswe"} if deep else {}
+    if missing := [t for t in set(tasks + second) if not (ab.task_folder(dataset, lab, t) / "task.toml").is_file()]:
         raise ab.Refused(f"not in the dataset: {', '.join(missing)}")
     mine = re.compile(rf"climb-{re.escape(o.name)}-(?:\d+|stack\d+|confirm\d+)(?:-second)?(?:-r\d+)?")
     if old := [x["name"] for x in ledger.read(LEDGER) if mine.fullmatch(x["name"])]:
@@ -376,6 +383,7 @@ def init(o):
     isolate.make_etc(home / "etc")
     conf = dict(name=o.name, base=base, lab=str(lab), awl=str(repo), model=o.model, effort=o.effort, tasks=schedule, second=again, first_job=o.first_job,
                 tools=tools(repo), supervisor=boss, retain_solves=o.local, policy=settings, max_calls=o.max_calls, max_repairs=o.max_repairs, worker_minutes=o.worker_minutes)
+    conf.update(dataset)
     hooks = tree / "tests/attribution.sh"
     if hooks.is_file():
         isolate.run(isolate.build(["bash", "tests/attribution.sh", "--install"], etc=home / "etc", tree=tree, tools={}, env={}, git="--bind"),
@@ -401,11 +409,11 @@ def init(o):
 
 # 1. evidence
 
-def answers(lab, task, instruction):
+def answers(lab, task, instruction, conf):
     """Long lines of the task's tests and solution that the instruction does not hold."""
     out = set()
     for part in ("tests", "solution"):
-        for p in (lab / "cache/terminal-bench-2-1/tasks" / task / part).rglob("*"):
+        for p in (ab.task_folder(conf, lab, task) / part).rglob("*"):
             if p.is_file() and p.stat().st_size < 1 << 20:
                 out |= {x.strip() for x in p.read_text(errors="replace").splitlines() if len(x.strip()) >= 40}
     return {x for x in out if x not in instruction}
@@ -431,6 +439,8 @@ def trajectory_text(data):
 def trials(c):
     """awl's finished development trials, newest first: (task, measured row, trajectory data)."""
     allowed, jobs, found, logs = names(*DEVELOPMENT) - names(*WITHHELD) - set(c.conf["second"]), c.lab / "jobs", [], {}
+    if c.conf.get("dataset") == "deepswe":
+        allowed = set(c.conf["tasks"]) - names(*WITHHELD) - set(c.conf["second"])
     for path in jobs.glob("*/*__*/agent/trajectory.json"):
         trial = path.parents[1]
         job = trial.parent.name
@@ -466,7 +476,7 @@ def tool_counts(data):
     return calls, repeated
 
 
-def pick(lab, found):
+def pick(lab, found, conf):
     """(chosen trials, how many were passed over because they hold answers): recent failures, then the costliest passes, one per task."""
     chosen, dropped = [], 0
     price = lambda x: sum(ab.cost(x[1], PRICE))
@@ -478,7 +488,7 @@ def pick(lab, found):
             if task in seen:
                 continue
             instruction, text = trajectory_text(data)
-            if any(x in text for x in answers(lab, task, instruction)):
+            if any(x in text for x in answers(lab, task, instruction, conf)):
                 dropped += 1  # the agent met the task's tests or solution, or wrote the same line
                 continue
             seen.add(task)
@@ -490,7 +500,7 @@ def evidence(c):
     shutil.rmtree(c.cand, ignore_errors=True)
     (c.view / "trials").mkdir(parents=True)
     paths, n = set(), 0
-    chosen, dropped = pick(c.lab, trials(c))
+    chosen, dropped = pick(c.lab, trials(c), c.conf)
     summary = ["# Selected development trials", "",
                "These are selected failures and costly passes, possibly from older builds. Check current source.",
                "Repeated calls have the same tool and arguments within a trial. State may have changed.",
@@ -512,8 +522,12 @@ def evidence(c):
         summary.append("No usable trials. Any idea from source alone is speculative.")
     (c.view / "signals.md").write_text(c.clean("\n".join(summary) + "\n"))
     confirm = names(*WITHHELD)
+    if c.conf.get("dataset"):
+        confirm.update(c.conf["second"])
     rows = ["| Experiment | Hypothesis | Tasks | Pairs | Cost change | Verdict | Reason |", "|---|---|---:|---:|---:|---|---|"]
     for x in ledger.read(c.ledger):
+        if c.conf.get("dataset") and (x.get("dataset") != c.conf["dataset"] or not set(x["tasks"]) <= set(c.conf["tasks"])):
+            continue
         if confirm & set(x.get("used", x["tasks"])):
             continue  # nothing about the confirm list reaches a model, not even that it ran
         a, b = x["cost"][x["reference"]["label"]], x["cost"][x["candidate"]["label"]]
@@ -627,7 +641,7 @@ def ask(c, kind, check=lambda answer: None, **fill):
 
 def every_task(c):
     """Task names of every list and of awl's own arena."""
-    return {t for p in (ROOT / "tasks").glob("*.txt") for t in read_list(p)} | {p.name for p in (c.dir / "adapter/arena/tasks").glob("*-*")}
+    return set(c.conf["tasks"] + c.conf["second"]) | {t for p in (ROOT / "tasks").glob("*.txt") for t in read_list(p)} | {p.name for p in (c.dir / "adapter/arena/tasks").glob("*-*")}
 
 
 def check_plan(c, plan):
@@ -887,7 +901,7 @@ def experiment(c, path, tasks, arms):
             exp = json.loads(other.read_text())
             used.append(exp["first_job"] + 2 * len(exp["tasks"]) - 1)
         first = max([c.conf["first_job"] - 1, *(n for n in used if n >= c.conf["first_job"])]) + 1
-        extra = {}
+        extra = {"dataset": "deepswe"} if c.conf.get("dataset") == "deepswe" else {}
         if c.conf.get("policy"):
             extra["policy"] = ab.policy(dict(c.conf["policy"], batch=len(tasks)))
             if c.s.get("previous") and path.parent != c.dir / "confirm":
@@ -926,7 +940,7 @@ def verify_look(c, path):
     reserved = path.parent == c.dir / "confirm"
     schedule = read_list(ROOT / "tasks/confirm.txt") * 3 if reserved else c.conf["second" if c.s["first"] else "tasks"]
     wanted = [arm("control", c.s["control"]), arm("stack", c.s["ref"])] if reserved else arms(c)
-    if (exp["name"] != path.stem or exp["tasks"] != schedule or exp.get("policy") != dict(c.conf["policy"], batch=len(schedule))
+    if (exp["name"] != path.stem or exp.get("dataset") != c.conf.get("dataset") or exp["tasks"] != schedule or exp.get("policy") != dict(c.conf["policy"], batch=len(schedule))
             or exp["model"] != c.conf["model"] or exp["effort"] != c.conf["effort"]
             or exp.get("previous") != (None if reserved else c.s.get("previous"))
             or exp["arms"] != [dict(a, env={}) for a in wanted]):
@@ -939,6 +953,8 @@ def trial(c):
     experiment(c, path, c.conf["second" if c.s["first"] else "tasks"], arms(c))
     if c.conf.get("policy"):
         verify_look(c, path)
+    elif c.conf.get("dataset") and ab.load(path, c.lab).get("dataset") != c.conf["dataset"]:
+        raise ab.Refused("dataset changed")
     if c.dry:
         exp = ab.load(path, c.lab)
         write_json(path.with_name("dry-rows.json"), stand_in(ab.plan(exp, digest(c.dir / "adapter/arena/harbor/awl_agent.py"))))
@@ -1192,6 +1208,8 @@ def dry_run(name):
 def confirm(c):
     """Control against the current stack on the frozen confirm list. Models never see the result."""
     c.verify()
+    if c.conf.get("dataset") == "deepswe":
+        raise ab.Refused("DeepSWE climbs use development tasks only")
     if not c.s["accepted"]:
         raise ab.Refused("nothing was accepted, so there is nothing to confirm")
     sha, tasks = c.s["ref"]["sha256"], read_list(ROOT / "tasks/confirm.txt")
@@ -1202,6 +1220,8 @@ def confirm(c):
     experiment(c, path, tasks * 3, [arm("control", c.s["control"]), arm("stack", c.s["ref"])])
     if c.conf.get("policy"):
         verify_look(c, path)
+    elif c.conf.get("dataset") and ab.load(path, c.lab).get("dataset") != c.conf["dataset"]:
+        raise ab.Refused("dataset changed")
     run_ab(c, path)
     stack = c.s.get("stack") or {}
     first = stack["name"] if stack.get("verdict") == "confirm" and stack["sha256"] == sha else None  # the stack trial used development tasks
@@ -1291,6 +1311,7 @@ def main(argv=None):
     q.add_argument("--reply", choices=("text", "claude", "codex", "antigravity", "gemini"), default="text")
     q.add_argument("--send-evidence", action="store_true", help="agree that awl source and trial logs go to the supervisor's provider")
     q = sub("init")
+    q.add_argument("--dataset", choices=("terminal", "deepswe"), default="terminal", help="Terminal-Bench 2.1 or DeepSWE v1.1 development only")
     q.add_argument("--awl", type=Path, default=Path("~/Dev/awl"))
     q.add_argument("--base", required=True)
     q.add_argument("--rule", choices=("solves-v2", "legacy"), default="solves-v2")

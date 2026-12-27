@@ -150,11 +150,13 @@ def show(lines):
 def accumulate(folder, history, exp, rows, hypothesis, price, first):
     """Private evidence stays with the experiment. The public ledger commits to its digest."""
     a, b = [x["label"] for x in exp["arms"]]
+    if first and first.get("dataset") != exp.get("dataset"):
+        raise ab.Refused("different dataset between stages")
     previous = exp.get("previous")
     prior, jobs = [], []
     if previous:
         old = next((x for x in history if x["name"] == previous), None)
-        if (not old or old["verdict"] != "promising" or old["hypothesis"] != hypothesis
+        if (not old or old.get("dataset") != exp.get("dataset") or old["verdict"] != "promising" or old["hypothesis"] != hypothesis
                 or old.get("confirms") != (first and first["name"]) or old["policy"] != exp["policy"]
                 or old["model"] != exp["model"] or old["effort"] != exp["effort"] or old["price"] != list(price)
                 or [old["reference"], old["candidate"]] != [{k: x[k] for k in ("label", "sha256", "env")} for x in exp["arms"]]):
@@ -180,6 +182,8 @@ def accumulate(folder, history, exp, rows, hypothesis, price, first):
     temporary = path.with_suffix(".pairs.tmp")
     temporary.write_bytes(raw)
     temporary.replace(path)
+    if "dataset" in exp:
+        line["dataset"] = exp["dataset"]
     line.update(previous=previous, evidence_sha256=hashlib.sha256(raw).hexdigest(), experiment_sha256=ab.rules_hash(exp))
     return line
 

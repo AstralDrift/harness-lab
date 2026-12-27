@@ -24,6 +24,7 @@ import ast
 import contextlib
 import fcntl
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -34,6 +35,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from functools import lru_cache
@@ -52,6 +54,9 @@ BUSY_LOAD, BUSY_MEMORY = 16, 2  # a machine is busy above this 1-minute load (ha
 BUSY = f"a 1-minute load above {BUSY_LOAD} at the start, at the end or on average (the machine has 32 CPUs, and the trial's own work counts), or less than {BUSY_MEMORY} GB of memory available at any time"
 MIN_PAIRS, MIN_TASKS = 6, 5  # the least evidence decide() accepts a change on
 COVERED = 0.9  # the share of planned pairs a comparison with rules needs for a verdict
+DEEP_PIN = "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea"  # v1.1, tasks/deepswe.txt
+DEEP_EXCLUDED = {"helm-unified-manifest-stream", "vulture-persistent-analysis-cache", "langchain-request-coalescing",
+                 "narwhals-rolling-window-suite", "skrub-duration-encoding"}
 HARBOR, DATASET = "0.24.0", "d49e28f1e4ddd13d289e85a5f312a66750951932"  # as in PROTOCOL.md and light.sh
 # Other harnesses: the pinned version, Harbor's arguments, and the files that make up the adapter. WINDOW is the arm's
 # setting of that name, by default the served window. Harbor's own pi gets neither window nor reply limit (pi_agent.py).
@@ -89,7 +94,7 @@ def source(arm):
 def load(path, lab):
     exp = json.loads(Path(path).read_text())
     want = {"name": str, "model": str, "effort": str, "first_job": int, "tasks": list, "arms": list}
-    if set(exp) - {"rules", "setup", "purpose", "earlier", "policy", "previous"} != set(want) or any(type(exp[k]) is not t for k, t in want.items()):
+    if set(exp) - {"dataset", "rules", "setup", "purpose", "earlier", "policy", "previous"} != set(want) or any(type(exp[k]) is not t for k, t in want.items()):
         raise Refused("experiment needs exactly these fields: " + ", ".join(f"{k} ({t.__name__})" for k, t in want.items()))
     if not re.fullmatch(r"[A-Za-z0-9_-]+", exp["name"]):
         raise Refused("name may hold letters, digits, _ and -")
@@ -97,6 +102,10 @@ def load(path, lab):
         raise Refused(f"the only setup is {board_setup.NAME}, at the effort {board_setup.EFFORT}")
     if not exp["tasks"] or len(exp["arms"]) < (1 if "setup" in exp else 2):
         raise Refused("needs at least one task and two arms")
+    if "dataset" in exp:
+        if exp["dataset"] != "deepswe" or "setup" in exp or mixed(exp["arms"]):
+            raise Refused("dataset is only for paired awl runs on DeepSWE v1.1")
+        deep_names(exp["tasks"])
     if exp.get("purpose", "causes") not in PURPOSES:
         raise Refused(f"a purpose is {' or '.join(PURPOSES)}, and without one the run gives a score")
     if not isinstance(exp.get("earlier", {}), dict):
@@ -163,7 +172,7 @@ def plan(exp, adapter_sha):
     With more arms the lead moves on by one."""
     trials, order, seen = [], list(dict.fromkeys(exp["tasks"])), {}
     patches = {a["label"]: sha256(source(a)) if "agent" not in a and source(a).is_file() else None for a in exp["arms"]}
-    n, setup = len(exp["arms"]), {k: exp[k] for k in ("setup",) if k in exp}
+    n, setup = len(exp["arms"]), {k: exp[k] for k in ("setup", "dataset") if k in exp}
     for i, task in enumerate(exp["tasks"]):
         lead = (order.index(task) + seen.get(task, 0)) % n
         seen[task] = seen.get(task, 0) + 1
@@ -284,7 +293,64 @@ def no_room(lab):
     return f"only {left:.0f} GB free on the disk of jobs/ or of Docker, and a try needs {ROOM}" if left < ROOM else None
 
 
+def deep_names(tasks):
+    reserved = {t for name in ("confirm", "heldout", "vision-check", "smoke") for t in read_list(HERE.parent / f"tasks/{name}.txt")}
+    if any(not isinstance(t, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", t) or t in reserved | DEEP_EXCLUDED for t in tasks):
+        raise Refused("only eligible DeepSWE development tasks may be used")
+
+
+def validate_deep(lab, tasks):
+    """Require tracked, unmodified task definitions from the offline v1.1 checkout."""
+    deep_names(tasks)
+    repo = lab / "cache/deep-swe"
+    if not (repo / ".git").exists():
+        raise Refused("missing cache/deep-swe checkout")
+    def git(*args):
+        p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+        if p.returncode:
+            raise Refused("could not verify cache/deep-swe")
+        return p.stdout.strip()
+    if git("rev-parse", "HEAD") != DEEP_PIN:
+        raise Refused(f"DeepSWE needs {DEEP_PIN}")
+    if git("status", "--porcelain", "--ignored=matching", "--untracked-files=all", "--", "tasks"):
+        raise Refused("cache/deep-swe/tasks has local changes")
+    for task in set(tasks):
+        folder = repo / "tasks" / task
+        meta = folder / "task.toml"
+        if not meta.is_file() or meta.resolve() != meta or any(p.is_symlink() for p in folder.rglob("*")):
+            raise Refused("missing or linked DeepSWE task data")
+        opts = tomllib.loads(meta.read_text())
+        if any(opts.get(role, {}).get("network_mode") != "no-network" for role in ("agent", "verifier")):
+            raise Refused("DeepSWE requires both agent and verifier offline")
+
+
+def deep_place(lab):
+    """Never attach main to the gateway network. Only the sidecar can reach the proxy."""
+    ip = os.environ.get("HLAB_PROXY_IP", "")
+    url = os.environ.get("HLAB_PROXY", "")
+    try:
+        address = ipaddress.IPv4Address(ip)
+    except ValueError:
+        raise Refused("DeepSWE requires the proxy IPv4 address") from None
+    if not address.is_private or address.is_unspecified or address.is_loopback or not re.fullmatch(rf"http://{re.escape(ip)}:[0-9]+", url):
+        raise Refused("DeepSWE needs HLAB_PROXY and HLAB_PROXY_IP for the same private proxy")
+    cache = lab / "cache"
+    networks = re.findall(r"^    name: ([a-zA-Z0-9_.-]+)$", (cache / "gateway-net.yaml").read_text(), re.M)
+    if len(networks) != 1:
+        raise Refused("cannot determine the gateway network for DeepSWE")
+    text = (HERE.parent / "compose/offline-net.yaml.in").read_text().replace("@NET@", networks[0])
+    overlay = cache / f"climb-offline-{hashlib.sha256(text.encode()).hexdigest()[:16]}.yaml"
+    if not overlay.exists():
+        with overlay.open("x") as f:
+            f.write(text)
+    if overlay.is_symlink() or overlay.read_text() != text:
+        raise Refused("offline network overlay was changed")
+    return ["--cpus", "ignore", "--extra-docker-compose", str(overlay), "--allow-agent-host", ip]
+
+
 def task_folder(row, lab, task):
+    if row.get("dataset") == "deepswe":
+        return lab / "cache/deep-swe/tasks" / task
     return board_setup.folder(lab, task) if "setup" in row else lab / "cache/terminal-bench-2-1/tasks" / task
 
 
@@ -418,7 +484,11 @@ def check(exp, trials, state, lab, adapter):
         bad.append(problem)
     elif "rules" in exp and os.environ.get("HLAB_PROXY") and not recording():
         bad.append("requests and replies would not be kept: take HLAB_PROXY from scripts/record-up.sh")
-    bad += unpinned(lab, "setup" not in exp or "tb" in map(board_setup.kind, exp["tasks"]))
+    deep = exp.get("dataset") == "deepswe"
+    bad += unpinned(lab, not deep and ("setup" not in exp or "tb" in map(board_setup.kind, exp["tasks"])))
+    if deep:
+        validate_deep(lab, exp["tasks"])
+        deep_place(lab)
     if problem := no_room(lab):
         bad.append(problem)
     if "setup" in exp:
@@ -461,6 +531,8 @@ def check(exp, trials, state, lab, adapter):
     for job, row in state.items():
         if job not in planned:
             bad.append(f"{job} was run but is no longer in the plan; use a new experiment name")
+        elif row.get("dataset") != planned[job].get("dataset"):
+            bad.append(f"{job} used another dataset")
         elif diff := [k for k in IDENTITY if k in row and row[k] != planned[job][k]]:
             bad.append(f"{job} was run with a different {', '.join(diff)}; use a new experiment name")
     for t in trials:
@@ -679,6 +751,8 @@ def launch(t, lab, repo, lock):
                AWL_REASONING=t["effort"], OPENAI_BASE_URL=url + "/v1", OPENAI_API_BASE=url + "/v1")
     agent = ["-a", "arena.harbor.awl_agent:Awl"]
     place = ["--cpus", "ignore", "--extra-docker-compose", str(lab / "cache/gateway-net.yaml")]
+    if t.get("dataset") == "deepswe":
+        place = deep_place(lab)
     if "setup" in t:  # `off` sends no effort
         place = board_setup.harbor_args(lab, t["task"], os.environ["HLAB_PROXY_IP"])
         env.update({"AWL_MAX_TOKENS": str(board_setup.REPLY), **t["env"]}, AWL_REASONING="off", PYTHONPATH=f"{HERE}:{repo}")
@@ -923,6 +997,8 @@ def measured(path, lab):
     want = rules_hash(exp) if "rules" in exp else None  # a file that lost its rules is another file too
     if other := sorted(r["job"] for r in state.values() if r.get("rules_sha256") != want):
         raise Refused(f"{Path(path).name} is not the file that {len(other)} trials ran under ({other[0]} first): its rules, tasks, arms or settings have changed since")
+    if any(row.get("dataset") != exp.get("dataset") for row in state.values()):
+        raise Refused("the dataset changed after the trial")
     return exp, [refresh(r, lab / "jobs") for r in state.values()]
 
 
