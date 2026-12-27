@@ -958,8 +958,8 @@ def experiment(c, path, tasks, arms):
         extra = {"dataset": "deepswe"} if c.conf.get("dataset") == "deepswe" else {}
         if c.conf.get("policy"):
             extra["policy"] = ab.policy(dict(c.conf["policy"], batch=len(tasks)))
-            if c.s.get("previous") and path.parent != c.dir / "confirm":
-                extra["previous"] = c.s["previous"]
+            if previous := c.s.get("confirm_previous" if path.parent == c.dir / "confirm" else "previous"):
+                extra["previous"] = previous
         write_json(path, dict(name=path.stem, model=c.conf["model"], effort=c.conf["effort"], first_job=first, tasks=tasks, arms=arms, **extra))
 
 
@@ -996,7 +996,7 @@ def verify_look(c, path):
     wanted = [arm("control", c.s["control"]), arm("stack", c.s["ref"])] if reserved else arms(c)
     if (exp["name"] != path.stem or exp.get("dataset") != c.conf.get("dataset") or exp["tasks"] != schedule or exp.get("policy") != dict(c.conf["policy"], batch=len(schedule))
             or exp["model"] != c.conf["model"] or exp["effort"] != c.conf["effort"]
-            or exp.get("previous") != (None if reserved else c.s.get("previous"))
+            or exp.get("previous") != c.s.get("confirm_previous" if reserved else "previous")
             or exp["arms"] != [dict(a, env={}) for a in wanted]):
         raise ab.Refused("experiment differs from the frozen look")
     return exp
@@ -1268,19 +1268,35 @@ def confirm(c):
         raise ab.Refused("nothing was accepted, so there is nothing to confirm")
     sha, tasks = c.s["ref"]["sha256"], read_list(ROOT / "tasks/confirm.txt")
     if c.s.get("confirming") != sha:
-        c.s.update(confirming=sha, confirms=c.s["confirms"] + 1)
+        stack = c.s.get("stack") or {}
+        first = stack["name"] if stack.get("verdict") == "confirm" and stack["sha256"] == sha else None
+        c.s.update(confirming=sha, confirms=c.s["confirms"] + 1, confirm_first=first,
+                   confirm_previous=None, confirm_look=1, confirm_terminal=None)
         c.save()
-    path = c.dir / f"confirm/climb-{c.conf['name']}-confirm{c.s['confirms']}.json"
+    if c.s.get("confirm_terminal"):
+        return c.s["confirm_terminal"]
+    look = c.s.get("confirm_look", 1)
+    if look > (c.conf.get("policy") or {"looks": 1})["looks"]:
+        raise ab.Refused("confirmation budget exhausted")
+    suffix = f"-r{look}" if look > 1 else ""
+    path = c.dir / f"confirm/climb-{c.conf['name']}-confirm{c.s['confirms']}{suffix}.json"
     experiment(c, path, tasks * 3, [arm("control", c.s["control"]), arm("stack", c.s["ref"])])
     if c.conf.get("policy"):
         verify_look(c, path)
     elif c.conf.get("dataset") and ab.load(path, c.lab).get("dataset") != c.conf["dataset"]:
         raise ab.Refused("dataset changed")
-    run_ab(c, path)
-    stack = c.s.get("stack") or {}
-    first = stack["name"] if stack.get("verdict") == "confirm" and stack["sha256"] == sha else None  # the stack trial used development tasks
-    line = judge(c, path, "The accepted changes together solve more of the confirm list than the control.", first)
-    return f"{line['name']}: {line['verdict']}. {change(line)}. {line['reason']}"
+    if not path.with_suffix(".pairs").exists():
+        run_ab(c, path)
+    line = judge(c, path, "The accepted changes together solve more of the confirm list than the control.", c.s.get("confirm_first"))
+    message = f"{line['name']}: {line['verdict']}. {change(line)}. {line['reason']}"
+    if line["verdict"] == "promising":
+        if line["look"] != look or look >= c.conf["policy"]["looks"]:
+            raise ab.Refused("unexpected confirmation look")
+        c.s.update(confirm_previous=line["name"], confirm_look=look + 1)
+    else:
+        c.s["confirm_terminal"] = message
+    c.save()
+    return message
 
 
 def setup(o):
