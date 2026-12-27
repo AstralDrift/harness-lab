@@ -1,0 +1,28 @@
+name: Sol Zig research
+on:
+  pull_request:
+    paths:
+      - 'research/sol/**'
+      - '.github/workflows/sol-zig-research.yml'
+permissions:
+  contents: read
+jobs:
+  native-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Zig 0.16.0
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/zig-env"
+          "$RUNNER_TEMP/zig-env/bin/pip" install 'ziglang==0.16.0'
+          echo "$RUNNER_TEMP/zig-env/bin" >> "$GITHUB_PATH"
+      - name: Run native research tests
+        run: |
+          set -euo pipefail
+          test "$(python -m ziglang version)" = 0.16.0
+          python -m ziglang test research/sol/intervals.zig
+          python -m ziglang test research/sol/bounds.zig
