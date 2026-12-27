@@ -125,3 +125,23 @@ class Promotion(TestCase):
             climb.decide(self.c)
         self.assertEqual(self.c.s["measurements"], [])
         self.assertEqual(self.c.s["ref"]["sha256"], "a"*64)
+
+    def test_missing_coverage_blocks_approval(self):
+        with mock.patch.object(awl_draft, "ask", side_effect=[PLAN, dict(decision="approve", reason="Looks fine to me.")]), \
+                mock.patch.object(climb, "review_build"), self.assertRaises(ab.Refused):
+            climb.decide(self.c)
+        self.assertEqual(self.c.s["accepted"], [])
+
+    def test_measurement_changes_invalidate_approval(self):
+        with mock.patch.object(awl_draft, "ask", side_effect=[PLAN, YES]), mock.patch.object(climb, "review_build"):
+            climb.decide(self.c)
+        (self.c.cand / "first.pairs").write_bytes(b"other")
+        with self.assertRaises(ab.Refused):
+            awl_draft.approved_stack(self.c, b"diff")
+
+    def test_second_round_never_visible_even_in_history(self):
+        h = dict(reason="sensitive result", measurements=["early", "sensitive second"], first_count=1)
+        shown = climb.visible_history(h, True)
+        self.assertEqual(shown["measurements"], ["early"])
+        self.assertNotIn("sensitive", str(shown))
+        self.assertNotIn("early", str(climb.visible_history(h, False)))
