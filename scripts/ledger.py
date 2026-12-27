@@ -51,6 +51,8 @@ def entry(name, hypothesis, rows, ref, planned, model, effort, price, confirm=()
             raise ab.Refused("invalid paired batch")
         if any(len(ab.attempts(r)) > policy["retries"] or r.get("retries", 0) for r in rows):
             raise ab.Refused("retry limit exceeded")
+        if first and ab.deployment(rows) != first.get("deployment"):
+            rows = [dict(r, verified=False) for r in rows]
         result = ab.decide(rows, ref, candidate, price, settings=policy, prior=prior)
         result["policy"] = policy
     line = dict(name=name, finished=datetime.fromtimestamp(done, timezone.utc).strftime("%Y-%m-%d"), hypothesis=hypothesis,
@@ -161,6 +163,8 @@ def accumulate(folder, history, exp, rows, hypothesis, price, first):
                 or old["model"] != exp["model"] or old["effort"] != exp["effort"] or old["price"] != list(price)
                 or [old["reference"], old["candidate"]] != [{k: x[k] for k in ("label", "sha256", "env")} for x in exp["arms"]]):
             raise ab.Refused("previous look missing, closed or incompatible")
+        if old.get("deployment") != ab.deployment(rows):
+            rows = [dict(r, verified=False) for r in rows]
         raw = (folder / f"{previous}.pairs").read_bytes()
         if hashlib.sha256(raw).hexdigest() != old["evidence_sha256"]:
             raise ab.Refused("previous evidence changed")
@@ -174,8 +178,12 @@ def accumulate(folder, history, exp, rows, hypothesis, price, first):
         raise ab.Refused("a job cannot count twice")
     line = entry(exp["name"], hypothesis, rows, a, 2*len(exp["tasks"]), exp["model"], exp["effort"], price,
                  first=first, policy=exp["policy"], prior=prior)
+    if not line["deployment"]:
+        rows = [dict(r, status="infra") for r in rows]
     pairs = [*prior, *ab.observations(rows, a, b, price)]
-    raw = json.dumps(dict(schedule=exp["tasks"], jobs=jobs, pairs=[vars(x) for x in pairs]), sort_keys=True).encode()
+    raw = json.dumps(dict(schedule=exp["tasks"], jobs=jobs, deployment=line["deployment"],
+                          previous=old["evidence_sha256"] if previous else None,
+                          artifacts=[r.get("evidence_hashes") for r in rows], pairs=[vars(x) for x in pairs]), sort_keys=True).encode()
     path = folder / (exp["name"] + ".pairs")
     if path.exists() and path.read_bytes() != raw:
         raise ab.Refused("this look already has different evidence")

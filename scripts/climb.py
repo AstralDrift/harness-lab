@@ -1022,7 +1022,7 @@ def trial(c):
 
 def stand_in(plan):
     """Made-up rows for a dry run: the candidate is a third cheaper."""
-    return [dict(t, status="scored", passed=1, prompt=30000 if t["arm"] == "ref" else 20000, cached=0, tokens=0, window=[0, 86400]) for t in plan]
+    return [dict(t, verified=True, serving_id="0"*64, status="scored", passed=1, prompt=30000 if t["arm"] == "ref" else 20000, cached=0, tokens=0, window=[0, 86400]) for t in plan]
 
 
 def flagged(c, rows, label):
@@ -1062,7 +1062,7 @@ def judge(c, path, hypothesis, first=None):
             raise ab.Refused(f"{name} is in the ledger with other trials than this climb's, so its verdict does not count here")
         return done
     if c.dry:
-        exp, rows = json.loads(path.read_text()), json.loads(path.with_name("dry-rows.json").read_text())
+        exp, rows = ab.load(path, c.lab), json.loads(path.with_name("dry-rows.json").read_text())
         history = ledger.read(c.ledger)
         control = ledger.first_trial(history, first) if first else None
         if exp.get("policy"):

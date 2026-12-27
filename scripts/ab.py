@@ -1049,6 +1049,38 @@ def old_rows(paths, jobs):
     return [refresh(r, jobs) for r in rows]
 
 
+def artifact_ok(row, jobs):
+    try:
+        result, = (jobs / row["job"]).glob("*__*/result.json")
+        return row.get("evidence_hashes") == evidence_hashes(result.parent, jobs / "proxy" / (row["job"] + ".jsonl"))
+    except (OSError, ValueError):
+        return False
+
+
+def checked_rows(exp, state, lab, adapter):
+    """Recheck private artifacts. Never trust a saved verification flag."""
+    expected = {t["job"]: t for t in plan(exp, adapter)}
+    binaries = {a["label"]: sha256(a["binary"]) if Path(a["binary"]).is_file() else None for a in exp["arms"]}
+    for job, saved in state.items():
+        row = refresh(saved, lab / "jobs")
+        t = expected.get(job)
+        valid = (t and row.get("closed") and row.get("trial_task") == t["task"]
+                 and binaries[t["arm"]] == t["sha256"] and t["patch_sha256"]
+                 and all(row.get(k) == t.get(k) for k in (*IDENTITY, "pair", "dataset"))
+                 and artifact_ok(row, lab / "jobs"))
+        yield dict(row, verified=bool(valid))
+
+
+def deployment(rows):
+    """A deployment and adapter are comparable only within a verified batch."""
+    identities = {(r.get("serving_id"), r.get("adapter_sha256")) for r in rows if r["status"] in SCORED}
+    if len(identities) != 1 or any(r.get("verified") is not True for r in rows if r["status"] in SCORED):
+        return None
+    identity = identities.pop()
+    if all(isinstance(x, str) and re.fullmatch("[0-9a-f]{64}", x) for x in identity):
+        return list(identity)
+
+
 def measured(path, lab):
     """An experiment file and its trials so far, read again from disk."""
     exp = load(path, lab)
@@ -1063,6 +1095,14 @@ def measured(path, lab):
         raise Refused(f"{Path(path).name} is not the file that {len(other)} trials ran under ({other[0]} first): its rules, tasks, arms or settings have changed since")
     if any(row.get("dataset") != exp.get("dataset") for row in state.values()):
         raise Refused("the dataset changed after the trial")
+    if pin:
+        adapter = Path(path).parent.parent.parent / "adapter/arena/harbor/awl_agent.py"
+        if Path(path).parent.name == "confirm":
+            adapter = Path(path).parent.parent / "adapter/arena/harbor/awl_agent.py"
+        if not adapter.is_file():
+            adapter = awl_repo() / "arena/harbor/awl_agent.py"
+        checked = list(checked_rows(exp, state, lab, sha256(adapter) if adapter.is_file() else None))
+        return exp, checked
     return exp, [refresh(r, lab / "jobs") for r in state.values()]
 
 
@@ -1215,9 +1255,13 @@ def observations(rows, a, b, price):
 
 def decide(rows, a, b, price, *, settings=None, prior=()):
     """Score all batches together. Cost and elapsed seconds only break observed solve ties."""
+    identity = deployment(rows)
+    if not identity:
+        rows = [dict(r, status="infra") for r in rows]
     data = [*prior, *observations(rows, a, b, price)]
     plan = paired_rule.Plan(**(settings if settings is not None else {"batch": len(data)}))
     out = paired_rule.decide(data, plan)
+    out["deployment"] = identity
     both = out["retained"]
     out.update(tasks=sorted({p.task for p in data if p.old is not None and p.new is not None}),
                solves={a: both + out["lost"], b: both + out["won"]},

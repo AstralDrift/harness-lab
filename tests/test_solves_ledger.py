@@ -5,7 +5,11 @@ from unittest import TestCase
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import ab
 import ledger
-from test_ledger import rows, PRICE
+from test_ledger import rows as raw_rows, PRICE
+
+
+def rows(*pairs):
+    return [dict(r, verified=True, serving_id="a"*64, adapter_sha256="b"*64) for r in raw_rows(*pairs)]
 
 
 class SolvesLedger(TestCase):
