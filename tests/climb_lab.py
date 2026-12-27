@@ -131,7 +131,7 @@ class Model:
     """The metering proxy and the model behind it: replies with the next queued code."""
 
     def __init__(self):
-        self.codes, self.seen = [], []
+        self.codes, self.seen, self.reviews = [], [], []
         model = self
 
         class H(BaseHTTPRequestHandler):
@@ -141,11 +141,13 @@ class Model:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 model.seen.append((self.path, body["messages"][0]["content"], dict(self.headers)))
-                answer = model.codes.pop(0) if model.codes else "raise SystemExit(9)"
                 if self.path.startswith("/run/draft-"):
+                    default = (dict(risk="Commands might run out of order", suite="test") if len(body["messages"]) == 2
+                               else dict(decision="approve", reason="Dependent commands are still ordered."))
+                    answer = json.dumps(model.reviews.pop(0) if model.reviews else default)
                     data = json.dumps({"model": body["model"], "choices": [{"finish_reason": "stop", "message": {"content": answer}}]}).encode()
                 else:
-                    data = json.dumps({"code": answer}).encode()
+                    data = json.dumps({"code": model.codes.pop(0) if model.codes else "raise SystemExit(9)"}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -241,6 +243,7 @@ class ClimbCase(TestCase):
         shutil.copytree(self.top / "fresh", self.top / "live", symlinks=True)
         self.model.codes.clear()
         self.model.seen.clear()
+        self.model.reviews.clear()
 
     @classmethod
     def climb(cls, *args, **kw):

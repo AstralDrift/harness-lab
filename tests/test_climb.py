@@ -286,8 +286,7 @@ class Steps(ClimbCase):
         write(self.here / "plan.json", json.dumps({"looks": 1}))
         self.ok("init", "muse", "--policy", str(self.here / "plan.json"), "--local", "--awl", str(self.awl), "--base", "main", "--tasks", ",".join(TASKS),
                 "--second-tasks", ",".join(SECOND), "--repeats", "1")
-        self.model.codes = [edit(), json.dumps(dict(risk="Commands might run out of order", suite="test")),
-                            json.dumps(dict(decision="approve", reason="Dependent commands are still ordered."))]
+        self.model.codes = [edit()]
         # Replace only the publication boundary. No authenticated client, repository or external network.
         code = """
 import sys
@@ -306,6 +305,16 @@ sys.exit(climb.main(["loop", "muse", "--steps", "1", "--draft-awl"]))
         self.assertEqual(len(self.ran()), 24)
         self.assertEqual(len([x for x in self.model.seen if x[0].startswith("/run/draft-")]), 2)
 
+
+    def test_veto_without_publication(self):
+        self.model.codes = [edit()]
+        self.model.reviews = [dict(reject="The change hides a failed command.")]
+        self.ok("loop", "solo")
+        state = self.state()
+        self.assertEqual((state["ref"], state["accepted"]), (state["control"], []))
+        self.assertIn("promotion blocked", self.last()["reason"])
+        self.assertEqual(self.ledger()[-1]["verdict"], "accepted")
+        self.assertEqual(len(state["skip_jobs"]), 12)
 
     def test_accepted(self):
         self.model.codes = [edit()]
@@ -398,6 +407,7 @@ sys.exit(climb.main(["loop", "muse", "--steps", "1", "--draft-awl"]))
         self.model.codes = [edit(f"Idea {i}.").replace("and act.", "and act. Idea " + "abc"[n - 1] + "." if n else "and act.", 1) for n, i in enumerate("abc")]
         self.outcomes(stack1=["pass", 9500])
         self.assertIn("the accepted stack does not beat the original control", self.fails(5, "loop", "solo", "--steps", "9"))
+        self.assertEqual(sum(path.startswith("/run/draft-") for path, *_ in self.model.seen), 6)
         self.assertEqual([x["name"] for x in self.ledger()], [f"climb-solo-{n}" for n in ("001", "001-second", "002", "002-second", "003", "003-second", "stack1")])
         line = self.ledger()[-1]
         self.assertEqual((line["reference"]["sha256"], line["candidate"]["sha256"]), (self.state()["control"]["sha256"], self.state()["ref"]["sha256"]))

@@ -27,6 +27,8 @@ class Promotion(TestCase):
         c.s = dict(step=1, kind="step", phase="decide", first="first", repeat=0, ref=dict(sha256="a"*64),
                    accepted=[], rejected=0, since_stack=0, history=[], skip_jobs=[], plan=dict(lever="l", hypothesis="h"))
         c.values, c.withheld = [], climb.diffgate.NEVER
+        c.tree = c.dir
+        c.s["control"] = c.s["ref"]
         c.verify = mock.Mock()
         c.cand.mkdir(parents=True)
         (c.lab / "jobs").mkdir()
@@ -41,7 +43,7 @@ class Promotion(TestCase):
                          won=4, lost=0, gaps=0)
         c.ledger = c.dir / "ledger.jsonl"
         c.ledger.write_text(json.dumps(dict(self.line, name="first", verdict="confirm")) + "\n" + json.dumps(self.line) + "\n")
-        for patcher in [mock.patch.object(climb, "judge", return_value=self.line), mock.patch.object(ab, "other_harbor", return_value=False)]:
+        for patcher in [mock.patch.object(climb, "git", return_value="Pinned rules"), mock.patch.object(climb, "judge", return_value=self.line), mock.patch.object(ab, "other_harbor", return_value=False)]:
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -66,6 +68,9 @@ class Promotion(TestCase):
         with mock.patch.object(awl_draft, "ask", side_effect=[PLAN, YES]) as ask, mock.patch.object(climb, "review_build", side_effect=check_ref) as build:
             climb.decide(c)
             self.assertEqual(len(c.s["accepted"]), 1)
+            prompt = ask.call_args_list[0].args[2][1]["content"]
+            for part in ("Pinned rules", "Hypothesis: h", "Diff:\ndiff"):
+                self.assertIn(part, prompt)
             approved = c.s
             c.s = json.loads(prior)  # process died before the atomic state write
             climb.decide(c)

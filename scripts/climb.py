@@ -22,6 +22,7 @@ Nothing here commits, pushes, opens a pull request or touches the model server. 
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -1059,8 +1060,20 @@ def decide(c):
         c.s["rejected"] += 1
         return finish(c, "rejected" if verdict == "rejected" else "inconclusive twice", f"{reason}; {change(line)}", trialled=True)
     binary = c.cand / "awl"
-    c.s["ref"] = dict(patch=str(c.cand / "candidate.patch"), binary=str(binary), sha256=digest(binary))
-    c.s["accepted"].append(dict(step=c.s["step"], name=line["name"], lever=plan["lever"], change=change(line), sha256=c.s["ref"]["sha256"]))
+    sha = digest(binary)
+    accepted = dict(step=c.s["step"], name=line["name"], lever=plan["lever"], change=change(line), sha256=sha)
+    if not c.dry:
+        try:
+            accepted["review_sha256"] = before_promotion(c, line, sha)
+        except awl_draft.ReviewRejected as e:
+            c.s["skip_jobs"] += [t["job"] for p in c.cand.glob("climb-*.json") for t in ab.plan(ab.load(p, c.lab), "") if t["arm"] != "ref"]
+            c.s["rejected"] += 1
+            return finish(c, "rejected", f"measurement passed, promotion blocked: {e}", trialled=True)
+        except Busy:
+            c.s["measurements"].pop()  # this same decide phase will be retried in memory
+            raise
+    c.s["ref"] = dict(patch=str(c.cand / "candidate.patch"), binary=str(binary), sha256=sha)
+    c.s["accepted"].append(accepted)
     c.s.update(rejected=0, since_stack=c.s["since_stack"] + 1)
     return finish(c, "accepted", f"{reason}; {change(line)}", trialled=True)
 
@@ -1345,25 +1358,53 @@ def main(argv=None):
     return code
 
 
+def review_build(c, patch, sha, suite, log):
+    folder = c.dir / "recheck"
+    folder.mkdir(exist_ok=True)
+    change = folder / "candidate.patch"
+    change.write_bytes(patch)
+    restore(c.tree, c.conf["base"], change)
+    binary, failure = build(c.dir, c.conf, c.tree, folder / "gate.log", extra=suite)
+    shutil.copyfile(folder / "gate.log", log)
+    if failure or digest(binary) != sha:
+        raise awl_draft.ReviewRejected("review build or tests failed, or binary differs. See recheck/gate.log")
+
+
+def before_promotion(c, line, sha):
+    """The trial verdict remains immutable, even when promotion fails."""
+    patch = (c.cand / "candidate.patch").read_bytes()
+    if not (0 < len(patch) <= 64000 and c.clean(patch.decode()) == patch.decode()):
+        raise awl_draft.ReviewRejected("review diff too large or contains redacted data")
+    previous = c.s["ref"]["sha256"]
+    expected = awl_draft.subject(c, c.s["step"], line["name"], previous, sha, patch)
+    source = hashlib.sha256(f"commit {c.conf['base']}\n".encode() + patch).hexdigest()
+    first = next((r for r in ledger.read(c.ledger) if r["name"] == line.get("confirms")), None)
+    if not first or first["verdict"] != "confirm" or first["name"] != c.s["first"]:
+        raise ab.Refused("missing first measurement for promotion")
+    for trial in (first, line):
+        if (trial["reference"]["sha256"] != previous or trial["candidate"]["sha256"] != sha
+                or trial.get("patches", {}).get(trial["candidate"]["label"]) != source):
+            raise ab.Refused("candidate no longer matches both measured artifacts")
+    rules = git(c.tree, "show", c.conf["base"] + ":AGENTS.md", ok=False)
+    context = c.clean(RULES + "\n" + rules + "\nHypothesis: " + c.s["plan"]["hypothesis"])
+    expected["context"] = hashlib.sha256(context.encode()).hexdigest()
+    endpoint(c.lab)
+    with slot(c.lab):
+        if (c.dir / "STOP").exists():
+            raise ab.Refused("stopped before promotion review")
+        awl_draft.review(c, patch, lambda suite, log: review_build(c, patch, sha, suite, log), write_json, expected=expected, context=context)
+        c.verify()
+        if (c.dir / "STOP").exists() or (c.cand / "candidate.patch").read_bytes() != patch or digest(c.cand / "awl") != sha:
+            raise ab.Refused("stopped or candidate changed during promotion review")
+        return digest(c.cand / "promotion.json")
+
+
 def draft_awl(c):
     patch, table = awl_draft.candidate(c)
-    endpoint(c.lab)
-
-    def retest(suite, log):
-        folder = c.dir / "recheck"
-        folder.mkdir(exist_ok=True)
-        change = folder / "candidate.patch"
-        change.write_bytes(patch)
-        restore(c.tree, c.conf["base"], change)
-        binary, failure = build(c.dir, c.conf, c.tree, folder / "gate.log", extra=suite)
-        if failure or digest(binary) != c.s["ref"]["sha256"]:
-            raise ab.Refused("review build or tests failed, or binary differs. See recheck/gate.log")
-        shutil.copyfile(folder / "gate.log", log)
-
     with slot(c.lab):
-        suite = awl_draft.review(c, patch, retest, write_json)
+        suite = awl_draft.approved_stack(c, patch)
         if awl_draft.candidate(c) != (patch, table) or ab.other_harbor():
-            raise ab.Refused("the candidate or model slot changed during review")
+            raise ab.Refused("the candidate or model slot changed before publication")
         url = awl_draft.publish(c, patch, table, suite)
         c.log(f"AWL pull request: {url}")
         return url
