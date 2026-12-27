@@ -9,6 +9,7 @@
   climb.py review NAME --approve | --repair TEXT | --reject TEXT  [--reason TEXT]
   climb.py note NAME --text TEXT        add an explanation to the climb's log
   climb.py loop NAME --steps N --hours H [--dry-run]     unattended; safe to repeat after an interruption
+  climb.py draft-awl NAME               review and publish the current accepted local stack as a draft PR
   climb.py resume NAME --reason TEXT    go on after a plateau or another stop
   climb.py confirm NAME                 the confirm list, control against the current stack. Never part of the loop
 
@@ -33,6 +34,7 @@ import time
 from pathlib import Path
 
 import ab
+import awl_draft
 import diffgate
 import isolate
 import ledger
@@ -259,11 +261,15 @@ def tools(repo):
     return out
 
 
-def build(home, conf, tree, log):
+def build(home, conf, tree, log, extra=None):
     """Build and check the clone in a box. Returns (binary's path or None, failure text or None)."""
     env = {"ZIG_GLOBAL_CACHE_DIR": "/work/awl/.zig-cache/global", "XDG_CACHE_HOME": "/tmp/cache"}
     log.write_text("")
-    for name, target in GATE:
+    gates = list(GATE)
+    if extra:
+        require_target = {"test": "unit tests", "check": "check"}[extra]
+        gates.append((require_target, [extra, "--cache-dir", ".zig-cache/review"]))
+    for name, target in gates:
         flags = [*BUILD, f"-Dcommit={conf['base']}"] if name in ("build", "check") else []
         command = ["nice", "-n", "19", "zig", "build", *target, *flags]
         code, why = isolate.run(isolate.build(command, etc=home / "etc", tree=tree, tools=conf["tools"], env=env),
@@ -1246,7 +1252,10 @@ def main(argv=None):
     q.add_argument("--steps", type=int, default=1)
     q.add_argument("--hours", type=float, default=12)
     q.add_argument("--wait", type=float, default=60, help="seconds between tries while the slot is busy")
-    q.add_argument("--dry-run", action="store_true")
+    publication = q.add_mutually_exclusive_group()
+    publication.add_argument("--dry-run", action="store_true")
+    publication.add_argument("--draft-awl", action="store_true", help="review and publish an AWL draft PR after a completed local loop with new acceptances")
+    sub("draft-awl")
     sub("resume").add_argument("--reason", required=True)
     o = p.parse_args(argv)
     c, code, message = None, 0, ""
@@ -1278,9 +1287,41 @@ def main(argv=None):
     return code
 
 
+def draft_awl(c):
+    patch, table = awl_draft.candidate(c)
+    endpoint(c.lab)
+
+    def retest(suite, log):
+        folder = c.dir / "recheck"
+        folder.mkdir(exist_ok=True)
+        change = folder / "candidate.patch"
+        change.write_bytes(patch)
+        restore(c.tree, c.conf["base"], change)
+        binary, failure = build(c.dir, c.conf, c.tree, folder / "gate.log", extra=suite)
+        if failure or digest(binary) != c.s["ref"]["sha256"]:
+            raise ab.Refused("review build or tests failed, or binary differs. See recheck/gate.log")
+        shutil.copyfile(folder / "gate.log", log)
+
+    with slot(c.lab):
+        suite = awl_draft.review(c, patch, retest, write_json)
+        if awl_draft.candidate(c) != (patch, table) or ab.other_harbor():
+            raise ab.Refused("the candidate or model slot changed during review")
+        url = awl_draft.publish(c, patch, table, suite)
+        c.log(f"AWL pull request: {url}")
+        return url
+
+
 def act(c, o):
+    if o.command == "draft-awl":
+        return draft_awl(c)
     if o.command == "loop":
-        return loop(c, o.steps, o.hours, o.wait)
+        if o.draft_awl and (not c.conf.get("retain_solves") or c.s["control"]["patch"] or o.steps < 1 or c.conf["model"] != "muse-glimmer-1.5"):
+            raise ab.Refused("--draft-awl needs a positive step count and an unpatched --local climb")
+        start, before = c.s["step"], len(c.s["accepted"])
+        message = loop(c, o.steps, o.hours, o.wait)
+        if o.draft_awl and c.s["step"] == start + o.steps and len(c.s["accepted"]) > before:
+            message += "\n" + draft_awl(c)
+        return message
     if o.command == "confirm":
         return confirm(c)
     if o.command == "resume":
