@@ -73,7 +73,7 @@ class Init(ClimbCase):
         old = self.ledger()
         shutil.rmtree(self.lab / "climbs/solo")
         shutil.rmtree(self.lab / "scorecard/filled")
-        again = ["init", "solo", "--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1"]
+        again = ["init", "solo", "--rule", "legacy", "--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1"]
         self.assertIn("the ledger holds climb-solo-001 of an earlier climb", self.fails(1, *again))
         # A verdict that got under this experiment's name some other way is not taken for its own.
         write(self.lab / "scorecard/experiments.jsonl", "")
@@ -271,6 +271,17 @@ class Gate(ClimbCase):
 
 
 class Steps(ClimbCase):
+    def test_two_nights_without_a_conclusion(self):
+        write(self.here / "plan.json", json.dumps({"looks": 2}))
+        self.ok("init", "even", "--local", "--policy", str(self.here / "plan.json"), "--awl", str(self.awl),
+                "--base", "main", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1")
+        self.outcomes(c001=["pass", 9000])
+        self.model.codes = [edit()]
+        self.ok("loop", "even")
+        self.assertEqual([(x["verdict"], x["pairs"]) for x in self.ledger()], [("promising", 6), ("inconclusive", 12)])
+        self.assertEqual(self.state("even")["rejected"], 0)
+        self.assertEqual(self.state("even")["ref"], self.state("even")["control"])
+
     def test_local_review_before_draft(self):
         write(self.here / "plan.json", json.dumps({"looks": 1}))
         self.ok("init", "muse", "--policy", str(self.here / "plan.json"), "--local", "--awl", str(self.awl), "--base", "main", "--tasks", ",".join(TASKS),

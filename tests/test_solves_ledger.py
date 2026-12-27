@@ -13,3 +13,35 @@ class SolvesLedger(TestCase):
         data = rows(*[(str(i), int(i == 0), int(i != 0), 10, 30) for i in range(28)])
         result = ledger.entry("a", "h", data, "old", 56, "m", "e", PRICE, policy=ab.policy({}))
         self.assertEqual((result["rule"], result["verdict"]), ("solves-v2", "confirm"))
+
+    def test_look_chain(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            data = rows(*[(str(i), 1, 1, 10, 10) for i in range(8)])
+            exp = dict(name="start", model="m", effort="e", tasks=list("01234567"), policy=ab.policy(dict(batch=8, looks=2)),
+                       arms=[dict(label=a, sha256=a*2, env={}) for a in ("old", "new")])
+            first = ledger.accumulate(directory, [], exp, data, "h", PRICE, None)
+            self.assertEqual(first["verdict"], "promising")
+            exp.update(name="again", previous="start")
+            with self.assertRaises(ab.Refused):
+                ledger.accumulate(directory, [first], exp, data, "h", PRICE, None)
+            more = [dict(r, job="next"+r["job"]) for r in data]
+            second = ledger.accumulate(directory, [first], exp, more, "h", PRICE, None)
+            self.assertEqual((second["pairs"], second["verdict"]), (16, "inconclusive"))
+            (directory / "start.pairs").write_text("[]")
+            with self.assertRaises(ab.Refused):
+                ledger.accumulate(directory, [first], exp, more, "h", PRICE, None)
+
+    def test_retry_cap(self):
+        t = dict(retry_limit=1)
+        gap = dict(status="infra", spoiled=True)
+        self.assertTrue(ab.again(t, gap))
+        self.assertFalse(ab.again(t, dict(gap, first={})))
+        self.assertFalse(ab.again(t, dict(gap, status="scored", passed=0)))
+
+    def test_legacy_display(self):
+        old = ledger.read(ledger.FILE)
+        before = repr(old)
+        self.assertIn("[cost-v1]", ledger.show(old))
+        self.assertEqual(before, repr(old))

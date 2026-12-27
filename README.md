@@ -1,6 +1,6 @@
 # harness-lab
 
-A coding agent is a model plus a harness: the program that gives the model its tools, its prompt and its memory. This lab makes one harness, [awl](https://github.com/AstralDrift/awl), solve the same tasks for fewer tokens without losing solves. The model stays the same, Muse Glimmer 1.5 on one graphics card. Each idea is one change to awl, measured against the version before it on the same Terminal-Bench tasks, and kept only if it wins twice, on different tasks.
+A coding agent is a model plus a harness: the program that gives the model its tools, its prompt and its memory. This lab makes one harness, [awl](https://github.com/AstralDrift/awl), solve more tasks, using cost and elapsed time to break ties. The model stays the same, Muse Glimmer 1.5 on one graphics card. Each idea is one change to awl, measured against the version before it on the same Terminal-Bench tasks, and kept only if it wins twice, on different tasks.
 
 ## Result so far
 
@@ -41,7 +41,8 @@ The dry run uses invented results. For one real step on an idle GPU, run `python
 
 - Defaults are Muse Glimmer 1.5 at xhigh effort and the two disjoint development sets below. Each round uses eight tasks twice per arm, or 32 task executions before retries. Supply both task lists to override them.
 - The worker sees a compact summary in `signals.md` and its previous predictions beside measured outcomes in `history.md`. Repeated tool calls can be necessary. The selected trajectories can come from older builds.
-- With `--local` the usual cost rule must pass in both rounds. A gain cannot cancel a lost solve. Incomplete evidence cannot promote a candidate. This conservative screen can reject a good change because sampling varies. The ledger preserves the ordinary verdict when the screen changes it. The existing `--supervisor none` keeps the original scoring policy.
+- New climbs use [solves-v2](paired-rule.md). Pass `--policy PATH` at init with JSON overrides, for example `{"looks":3,"retries":1,"alpha":0.05,"min_tasks":5,"min_gain":0.02,"saving":0.05,"warning_ratio":2,"time_weight":0.25}`. The frozen task count times repeats sets pairs per look. A stage permits at most that many pairs times looks. Each arm gets up to the registered technical retries. Use `--rule legacy` for reproduction only.
+- One night can end between phases with STOP. After checking status and removing your STOP file, repeat the loop command to continue the same step. A promising result adds a full batch without discarding earlier observations. Preserve the private `.pairs` files. Inconclusive results never count toward the rejection streak. Do not extend an exhausted plan.
 - An accepted build becomes the next worker and reference within this climb. Nothing is merged. Review the patch before using it elsewhere. Changing lab code invalidates existing evaluator hashes, so keep active climbs in their own checkout.
 
 ### Send an accepted local change to AWL for review

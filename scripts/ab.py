@@ -1069,7 +1069,7 @@ def observations(rows, a, b, price):
         if any(r["status"] not in SCORED for r in (x, y)):
             yield paired_rule.Pair(x["task"], None, None)
             continue
-        elapsed = lambda r: r["window"][1] - r["window"][0]
+        elapsed = lambda r: r["agent_s"] if r.get("agent_s") is not None else r["window"][1] - r["window"][0]
         yield paired_rule.Pair(x["task"], x["passed"], y["passed"], sum(cost(x, price)), sum(cost(y, price)), elapsed(x), elapsed(y))
 
 

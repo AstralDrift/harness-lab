@@ -4,8 +4,8 @@ description: >
   Hill-climb a coding-agent harness (awl by default) on a local model, toward the Harness
   Leaderboard's score: the macro-average resolve rate over Terminal-Bench 2.1 and DeepSWE v1.1,
   with cost on the other axis. Sets targets from the public board and the other harnesses on the
-  same model, changes one lever at a time, accepts a change on lower paired token cost, shown twice on
-  different tasks, with solves as a guardrail, keeps a ledger, and turns every accepted change into a pull request
+  same model, changes one lever at a time, prioritizes more solves over cost and time on
+  two disjoint cohorts, keeps a ledger, and turns every accepted change into a pull request
   with its proof. Use when asked to improve, tune, hill-climb or self-improve an agent harness,
   to find what limits awl's score, or to prepare a leaderboard submission.
   Triggers: harness hill climb, agent optimisation, self-improve awl, beat pi, leaderboard rank.
@@ -105,22 +105,11 @@ If you are the worker: `/work/evidence/README.md` lists what you have. Make one 
 
 ### Accept rule
 
-Small samples can show a cost change. They cannot show a small change in solve rate. So cost decides and solves are a guardrail. `ab.decide` applies this to the complete pairs of one trial, in order:
-
-1. Fewer than 6 pairs: repeat.
-2. The candidate lost 2 or more pairs more than it won: reject, whatever it saved.
-3. On the whole confirm list, a sign test under 0.05, a task-level interval above 0 and at most 10% more cost: accept, and the higher solve rate may be claimed.
-4. The 95% interval of the cost difference reaches 0: reject. The interval resamples tasks, or pairs when there are fewer than 5 tasks.
-5. No pair solved by both arms: reject. Giving up sooner is no saving, so a trial in which nothing was solved shows none.
-   Dearer on the pairs the reference solved: reject. The saving came from failing early. Here a pair that the candidate
-   failed counts if it was dearer, and never as a saving. So one more solve can never turn an acceptance into a rejection.
-6. Fewer than 5 tasks: repeat on more tasks. Otherwise accept as a cost win, with no claim about solves.
+Use solves-v2 for new climbs. Freeze the ordered tasks, repeats, settings and look budget before trials. Gain in solves comes first even at greater cost. Compare resources only for observed task ties. Carry promising batches forward unchanged. An exhausted or incomplete comparison is inconclusive and cannot count as a rejection. A technical failure is never a lost pair. See paired-rule.md for decision thresholds and synthetic power. Historical cost-v1 and retention-v1 outcomes stay final.
 
 **One success is not enough.** simple041 looked 27% cheaper over 24 pairs and was rejected on 13 other tasks. So `ledger.py add` records a first success as `confirm`. The change counts as accepted only after a second trial that passes the same rule on tasks the first did not use: `ledger.py add second.json --confirms FIRST --hypothesis "..."`. The ledger refuses a shared task, another build, setting or price, and another try once the second trial has an answer. `--verdict` can only make a verdict stricter. Lines from before 2026-12-23 stay as they are.
 
-T0 and the integrity check must also pass, in both trials. Know what the guardrail misses. In a simulation of 24 independent pairs at an 80% solve rate it rejects 29% of harmless changes, 62% of those that lose 10 points and 86% of those that lose 20. Three attempts on the confirm list detect a gain of 20 points about a third of the time and 30 points about 70%. Several accepted changes can therefore hide a loss: compare the stack with the original control before a release.
-
-"Repeat" means a new experiment name with fresh pairs, planned in advance. Record both.
+T0 and integrity checks must pass. Compare the frozen stack against the original control before release.
 
 ### Lever order
 

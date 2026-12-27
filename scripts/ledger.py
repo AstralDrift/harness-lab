@@ -177,7 +177,9 @@ def accumulate(folder, history, exp, rows, hypothesis, price, first):
     path = folder / (exp["name"] + ".pairs")
     if path.exists() and path.read_bytes() != raw:
         raise ab.Refused("this look already has different evidence")
-    path.write_bytes(raw)
+    temporary = path.with_suffix(".pairs.tmp")
+    temporary.write_bytes(raw)
+    temporary.replace(path)
     line.update(previous=previous, evidence_sha256=hashlib.sha256(raw).hexdigest(), experiment_sha256=ab.rules_hash(exp))
     return line
 
@@ -232,9 +234,10 @@ def main(argv=None):
         if o.verdict:
             if line.get("policy") and o.verdict != "rejected":
                 raise ab.Refused("only an integrity rejection may override solves-v2")
-            if STRICT.index(o.verdict) <= STRICT.index(line["verdict"]):
+            if (not line.get("policy") or o.verdict != line["verdict"]) and STRICT.index(o.verdict) <= STRICT.index(line["verdict"]):
                 raise ab.Refused(f"the rule says {line['verdict']}, and a verdict can only be made stricter, not {o.verdict}")
-            line.update(rule_verdict=line["verdict"], rule_reason=line["reason"], verdict=o.verdict, reason=o.reason)
+            if o.verdict != line["verdict"]:
+                line.update(rule_verdict=line["verdict"], rule_reason=line["reason"], verdict=o.verdict, reason=o.reason)
         add(o.file, line)
         print(show([line]).splitlines()[2])
         return 0

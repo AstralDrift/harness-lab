@@ -302,7 +302,10 @@ LOCAL_SPLITS = (
 def init(o):
     if o.rule == "legacy" and o.policy:
         raise ab.Refused("--policy requires solves-v2")
-    settings = ab.policy(json.loads(o.policy.read_text()) if o.policy else {}) if o.rule != "legacy" else None
+    options = json.loads(o.policy.read_text()) if o.policy else {}
+    if isinstance(options, dict) and "batch" in options:
+        raise ab.Refused("batch size comes from the task list and --repeats")
+    settings = ab.policy(options) if o.rule != "legacy" else None
     if o.repeats < 1:
         raise ab.Refused("--repeats must be positive")
     if o.local:
