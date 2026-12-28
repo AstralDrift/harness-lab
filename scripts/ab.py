@@ -117,6 +117,10 @@ def load(path, lab):
         if (policy(exp["policy"]) != exp["policy"] or "rules" in exp or len(exp["arms"]) != 2
                 or exp["policy"]["batch"] != len(exp["tasks"])):
             raise Refused("expected the frozen paired batch")
+        try:
+            paired_rule.validate_schedule(paired_rule.Plan(**exp["policy"]), exp["tasks"], second="previous" in exp)
+        except ValueError as e:
+            raise Refused(str(e)) from e
     if "previous" in exp and ("policy" not in exp or not re.fullmatch(r"[a-zA-Z0-9_-]+", exp["previous"])):
         raise Refused("invalid previous batch")
     if "rules" in exp:
