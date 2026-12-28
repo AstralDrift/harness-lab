@@ -17,7 +17,10 @@ from score import read_list
 LEDGER = "scorecard/experiments.jsonl"
 BEFORE_THE_RULE = {"simple041"}  # accepted when one trial was enough
 LOOSENED = {"todo041"}  # overridden to a milder verdict when that was allowed
-PRIVATE = re.compile(r"/home/(?!climb\b)\w+|/Users/\w+|[\w.+-]+@[\w-]+\.[a-z]{2,}\b|\b192\.168\.\d+\.\d+|-----BEGIN [A-Z ]*PRIVATE KEY"
+# Not private: made-up home folders, git@github.com, and addresses in the domains reserved for examples.
+PRIVATE = re.compile(r"/home/(?!(?:climb|user)\b)\w+|/Users/\w+"
+                     r"|\b(?!git@github\.com\b)[\w.+-]+@(?!(?:[\w-]+\.)*example(?:\.(?:com|org))?(?!\.?[\w-]))[\w-]+\.[a-z]{2,}\b"
+                     r"|\b192\.168\.\d+\.\d+|-----BEGIN [A-Z ]*PRIVATE KEY"
                      r"|\b(?:gh[pousr]_|github_pat_|hf_|sk-)\w{20,}")
 
 
@@ -111,6 +114,13 @@ class Repository(TestCase):
         for name in git("ls-files", "-z").split("\0"):
             if name and (ROOT / name).is_file():
                 self.assertEqual(PRIVATE.findall((ROOT / name).read_text()), [], name)
+
+    def test_what_counts_as_private(self):
+        for text in ("/home/" + "dana/x", "/home/" + "users/x", "dana@" + "mail.com", "Dana <d.x+y@" + "a-b.org>", "x@" + "example.company", "x@" + "example.net", "x@" + "my-example.com",
+                     "git@" + "gitlab.com", "x@" + "example.com.evil.io"):
+            self.assertTrue(PRIVATE.search(text), text)
+        for text in ("/home/user/x", "/home/climb", "git@github.com:a/b", "sam@example.com", "sam@example.org.", "deploy@docs.ledger.example:/var"):
+            self.assertIsNone(PRIVATE.search(text), text)
 
     def test_a_fresh_clone_has_the_folder_a_command_writes_to(self):
         """The shell opens `> cache/FILE` before the command runs that would create cache/, which git ignores."""
