@@ -140,6 +140,14 @@ class Ladder(ClimbCase):
         self.assertEqual(self.state("pilot")["gate_repairs"], 1)
         self.assertIn("and act. Fine now.", self.source(1, 2))
 
+    def test_writer_runs_the_checks_while_it_works(self):
+        self.prepare_loop()
+        look = "import subprocess\nseen = subprocess.run(['zig', 'build', 'lint'], capture_output=True, text=True).stderr\n"
+        self.model.codes = [edit("BREAK_LINT", False) + look + "assert 'made-up lint failure' in seen, seen\np.write_text(p.read_text().replace('BREAK_LINT', 'Fine.'))"]
+        self.until("review", "pilot")
+        self.assertEqual(self.state("pilot")["gate_repairs"], 0)
+        self.assertIn("zig build test", self.model.seen[-1][1])
+
     def test_malformed_role_reply_is_asked_again(self):
         self.prepare_loop()
         self.model.reviews.insert(1, dict(lever="only this"))

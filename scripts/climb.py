@@ -56,6 +56,7 @@ OMIT = ("arena/", ".github/")  # not shown to a model: awl's own benchmark with 
 FAILING, COSTLY, TRIAL_CHARS = 3, 3, 40_000
 MAX_INFRA, MAX_FAILED, STACK_EVERY = 3, 5, 3
 BUILD = ["-Doptimize=ReleaseSmall", "-Dcpu=baseline"]
+ZIG = {"ZIG_GLOBAL_CACHE_DIR": "/work/awl/.zig-cache/global", "XDG_CACHE_HOME": "/tmp/cache"}  # writable in every box
 GATE = (("build", []), ("unit tests", ["test"]), ("lint", ["lint"]), ("check", ["check"]))
 LEAK = re.compile(r"(?<![\w.])/(?:tests|solution|logs/verifier)\b|terminal-bench|harbor-framework")
 SECRET = [(re.compile(p, f), r) for p, f, r in (
@@ -276,7 +277,6 @@ def tools(repo):
 
 def build(home, conf, tree, log, extra=None):
     """Build and check the clone in a box. Returns (binary's path or None, failure text or None)."""
-    env = {"ZIG_GLOBAL_CACHE_DIR": "/work/awl/.zig-cache/global", "XDG_CACHE_HOME": "/tmp/cache"}
     log.write_text("")
     gates = list(GATE)
     if extra:
@@ -285,7 +285,7 @@ def build(home, conf, tree, log, extra=None):
     for name, target in gates:
         flags = [*BUILD, f"-Dcommit={conf['base']}"] if name in ("build", "check") else []
         command = ["nice", "-n", "19", "zig", "build", *target, *flags]
-        code, why = isolate.run(isolate.build(command, etc=home / "etc", tree=tree, tools=conf["tools"], env=env),
+        code, why = isolate.run(isolate.build(command, etc=home / "etc", tree=tree, tools=conf["tools"], env=ZIG),
                                 timeout=1200, out=home / "build.out", err=home / "build.err")
         text = (home / "build.out").read_text(errors="replace") + (home / "build.err").read_text(errors="replace")
         with open(log, "a") as f:
@@ -977,7 +977,10 @@ WORK = """Change the source of awl in this folder (/work/awl). {goal}
 What you have:
 - /work/awl: awl's source, yours to change. /work/evidence/awl: the same source unchanged, so `diff -r /work/evidence/awl /work/awl` shows your change.
 - /work/evidence: evidence, read-only. Start with its README.md.
-There is no network and no Zig here. The build and the tests run after you finish. Read the code you change, keep its style, and stop when the edit is done."""
+There is no network. Read the code you change and keep its style. Before you stop, run these here and fix what your change broke:
+- `zig fmt src`, then `zig build types` (seconds) and `zig build test` (about a minute)
+- `sh tests/lint.sh`: ignore what it says about arena/, .github/ and git, which are not here
+The same checks run again after you finish, and a failure there costs a whole round."""
 OWN = """Read /work/evidence/signals.md and history.md, then check the trials and current source.
 Compare prior predictions with measured results, then pick ONE lever yourself. Look for a pattern that costs tokens or loses solves in more than one trial.
 Do not repeat a rejected change. Make the change, then write /work/awl/PROPOSAL.md with exactly these three lines:
@@ -1043,7 +1046,7 @@ def propose(c):
     run = f"climb-{c.conf['name']}-{c.s['step']:03d}-r{c.s['round']}"
     env = dict(AWL_URL=f"http://127.0.0.1:{isolate.PORT}", AWL_MODEL=c.conf["model"], AWL_KEY="local", AWL_REASONING=c.conf["effort"], AWL_MAX_TOKENS="0",
                AWL_MODE="auto", AWL_SANDBOX="off", AWL_NETWORK="off", AWL_AGY="off", AWL_MCP="off", AWL_ACCOUNTS="off",
-               XDG_STATE_HOME="/state", XDG_CONFIG_HOME="/state/config")
+               XDG_STATE_HOME="/state", XDG_CONFIG_HOME="/state/config", **ZIG)
     if not c.dry:
         endpoint(c.lab)
         if os.environ.get("HLAB_EFFORT") != c.conf["effort"]:
@@ -1066,7 +1069,7 @@ def propose(c):
             prompt = WORK.format(goal=GOAL, rules=RULES, task=task)
             command = ["/usr/bin/python3", "-c", f"PORT = {isolate.PORT}\n{STAND_IN}"] if c.dry else ["/opt/awl", "-p", prompt]
             argv = isolate.worker(command, etc=c.dir / "etc", tree=here / "tree", evidence=c.view, state=here / "state", relay_dir=here / "relay",
-                                  binary=c.s["ref"]["binary"], env=env)
+                                  binary=c.s["ref"]["binary"], env=env, tools=c.conf["tools"])
             code, why = isolate.run(argv, timeout=left, out=here / f"answer-{i}.md", err=here / f"worker-{i}.log",
                                     poll=None if c.dry else lambda: "slot" if ab.other_harbor() else None)
             if why == "slot":

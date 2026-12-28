@@ -97,7 +97,8 @@ def write(c, here, prompt, before, run):
                   reply="Return a JSON object mapping each changed relative path to its complete new text, or to null to delete a file you added.")
     def local():
         with climb.slot(c.lab):
-            if decisions.local(c, c.s["ref"]["binary"], tree, prompt, seconds=c.conf["worker_minutes"] * 60, evidence=c.view, run=run, logs=here):
+            if decisions.local(c, c.s["ref"]["binary"], tree, prompt, seconds=c.conf["worker_minutes"] * 60, evidence=c.view, run=run, logs=here,
+                               tools=c.conf["tools"]):
                 raise climb.Rejected(f"the worker timed out: a round has {c.conf['worker_minutes']} minutes")
         return {name: new for name, (_, new) in climb.collect(before, tree).items()}
     changed = exchange(c, "write", f"write-{c.s['round']}", packet, local)
@@ -157,11 +158,11 @@ def grade(c, folder, binary, case):
     with tempfile.TemporaryDirectory() as tmp:
         project = Path(tmp) / "work"
         climb.restore(c.tree, BASE, None)
-        shutil.copytree(c.tree / "src", project / "src", symlinks=True)
+        shutil.copytree(c.tree, project, symlinks=True, ignore=lambda folder, names: {".git", ".github", "arena"} & set(names) if Path(folder) == c.tree else ())
         before = (project / name).read_text()
         with contextlib.nullcontext() if c.dry else climb.slot(c.lab):
-            if why := decisions.local(c, binary, project, f"Repair only {name}. Preserve tests. {prompt}",
-                                      seconds=c.conf["worker_minutes"] * 60, logs=folder):
+            if why := decisions.local(c, binary, project, f"Repair only {name}. Preserve tests. {prompt} Check with `zig fmt src` and `zig build test`.",
+                                      seconds=c.conf["worker_minutes"] * 60, logs=folder, tools=c.conf["tools"]):
                 return why
         if (project / "src").is_symlink():
             return "scope"
