@@ -1,9 +1,14 @@
+import contextlib
+import shutil
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import climb
 import decisions as d
 
 
@@ -16,16 +21,52 @@ class Replay(TestCase):
         self.tree.mkdir()
         (self.tree / "source").write_text("before")
         self.cases = [dict(task=t, split=s, project=str(self.tree), question="Does order matter?",
-                           answer="yes", was_right=r) for t, s in [("sample", "dev"), ("alternate", "once")] for r in (False, True)]
+                           answer=a, was_right=r) for t, s in [("sample", "dev"), ("alternate", "once")]
+                      for r, a in ((False, "yes"), (True, "yes"), (True, "no"))]
+
+    def freeze(self, cases):
+        return d.freeze(cases, lambda task: self.home / "dataset" / task)
 
     def test_balance_and_task_split(self):
-        d.freeze(self.cases)
+        self.freeze(self.cases)
         for cases in (self.cases[1:], self.cases + [dict(self.cases[0], split="once")]):
             with self.assertRaises(ValueError):
-                d.freeze(cases)
+                self.freeze(cases)
+
+    def test_one_answer_for_everything_cannot_pass(self):
+        with self.assertRaisesRegex(ValueError, "always giving one answer"):
+            self.freeze([x for x in self.cases if x["answer"] == "yes"])
+
+    def test_leaving_everything_open_cannot_pass(self):
+        for old in ("yes", "no", "open"):
+            got = d.replay(self.freeze(self.cases), "dev", ["a", "b"], self.home / old, lambda b, *x: old if b == "a" else "open")
+            self.assertEqual((got["passed"], got["fixed"]), (False, 0))
+
+    def test_question_names_code_but_no_task(self):
+        ask = lambda q: self.freeze([dict(x, question=q) for x in self.cases])
+        ask("Does `limit=0` in parse_header() mean no limit?")
+        for q in ("Is this sample right?", "Will the grader read it?", "Is " + next(iter(d.misses.reserved())) + " like it?"):
+            with self.assertRaisesRegex(ValueError, "names no task"):
+                ask(q)
+
+    def test_project_with_the_graders_files_is_refused(self):
+        hidden = self.home / "dataset/sample/tests/test.patch"
+        hidden.parent.mkdir(parents=True)
+        hidden.write_text("+++ b/test_order\n+    assert order(rows) == list(rows)\n")
+        self.freeze(self.cases)
+        (self.tree / "test_order").write_text("def test():\n    assert order(rows) == list(rows)\n")
+        with self.assertRaisesRegex(ValueError, "tests or solution"):
+            self.freeze(self.cases)
+
+    def test_unclear_reply_is_open(self):
+        file = self.tree / ".decision"
+        self.assertEqual(d.answer(self.tree), "open")
+        for text, want in (("Yes.\n", "yes"), ("no", "no"), ("maybe", "open"), ("yes, because the project says so", "open"), ("yes " * 40, "open")):
+            file.write_text(text)
+            self.assertEqual(d.answer(self.tree), want)
 
     def test_fresh_snapshot_hidden_key_resume_and_harm(self):
-        frozen = d.freeze(self.cases)
+        frozen = self.freeze([x for x in self.cases if x["answer"] == "yes"] + [x for x in self.cases if x["answer"] == "no"])
         calls = []
         def run(binary, tree, question):
             self.assertEqual(question, "Does order matter?")
@@ -39,10 +80,10 @@ class Replay(TestCase):
         with self.assertRaises(InterruptedError):
             d.replay(*args)
         report = d.replay(*args)
-        self.assertEqual(calls, list("abbba"))
-        self.assertEqual((report["left_open"], report["harm"]), (2, 2))
+        self.assertEqual(calls, list("abbbaab"))
+        self.assertEqual((report["left_open"], report["harm"]), (3, 2))
         self.assertEqual(d.replay(*args), report)
-        self.assertEqual(len(calls), 5)
+        self.assertEqual(len(calls), 7)
         self.assertEqual(d.grade("no", "yes", "yes"), "fixed")
         self.assertEqual(d.grade("yes", "no", "yes"), "turned_wrong")
         self.assertEqual(d.grade("no", "no", "yes"), "still_wrong")
@@ -50,12 +91,22 @@ class Replay(TestCase):
         with self.assertRaises(ValueError):
             d.replay(frozen, "dev", ["a", "b"], self.home / "new", run)
 
-    def test_once_cannot_move_to_another_run(self):
-        from unittest.mock import patch
+    def test_once_is_asked_once(self):
         arms = [self.home / x for x in ("old", "new")]
         for x in arms:
             x.write_text(x.name)
-        with patch.object(d.misses, "PRIVATE", self.home), patch.object(d, "replay", return_value={}):
-            d.paired(None, self.cases, "once", self.home / "one", arms, 1, "a")
+        asked = []
+        def lookup(c, binary, tree, question):
+            asked.append(binary)
+            return "yes"
+        c = SimpleNamespace(lab=self.home, dir=self.home / "climb", conf=dict(model="m", effort="e"))
+        with (patch.object(d.misses, "PRIVATE", self.home / "private"), patch.object(d, "lookup", lookup),
+              patch.object(d.ab, "serving_id", lambda *a: "a"), patch.object(climb, "slot", lambda lab: contextlib.nullcontext())):
+            run = lambda folder: d.paired(c, self.freeze(self.cases), "once", self.home / folder, arms, 1, "a")
+            first = run("climb/once")
+            count = len(asked)
+            shutil.rmtree(self.home / "climb", ignore_errors=True)
+            self.assertEqual(run("climb/once"), first)
+            self.assertEqual(len(asked), count)
             with self.assertRaises(ValueError):
-                d.paired(None, self.cases, "once", self.home / "two", arms, 1, "a")
+                run("other/once")
