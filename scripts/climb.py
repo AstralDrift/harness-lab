@@ -274,11 +274,11 @@ def tools(repo):
     return out
 
 
-def build(home, conf, tree, log, extra=None):
-    """Build and check the clone in a box. Returns (binary's path or None, failure text or None)."""
+def build(home, conf, tree, log, extra=None, only=len(GATE)):
+    """Build and check the clone in a box, with the first `only` gates. Returns (binary's path or None, failure text or None)."""
     env = {"ZIG_GLOBAL_CACHE_DIR": "/work/awl/.zig-cache/global", "XDG_CACHE_HOME": "/tmp/cache"}
     log.write_text("")
-    gates = list(GATE)
+    gates = list(GATE[:only])
     if extra:
         require_target = {"test": "unit tests", "check": "check"}[extra]
         gates.append((require_target, [extra, "--cache-dir", ".zig-cache/review"]))
@@ -315,6 +315,8 @@ LOCAL_SPLITS = (
 
 def ladder_plan(path, tasks, second, place):
     spec = json.loads(path.read_text())
+    if any(Path(p).resolve().parent != (misses.PRIVATE / "misses").resolve() for p in spec["misses"]):
+        raise ValueError("misses are records that scripts/misses.py wrote: it compares their words with the hidden tests")
     notes = [json.loads(Path(p).read_text()) for p in spec["misses"]]
     targets = list(dict.fromkeys(misses.eligible(item["task"]) for item in notes))
     if not targets or not set(targets) <= set(tasks) or not spec["solved"]:
@@ -341,7 +343,7 @@ def ladder_plan(path, tasks, second, place):
         raise ValueError("unreachable ladder mark")
     if cases and any(sum(x["split"] == part for x in cases) < fixed for part in ("dev", "once")):
         raise ValueError("unreachable decision mark")
-    return dict(notes=[misses.view(x) for x in notes], targets=targets, cases=cases, skip=skip,
+    return dict(notes=[misses.view(x, tasks + second) for x in notes], targets=targets, cases=cases, skip=skip,
                 min_wins=wins, min_fixed=fixed)
 
 
@@ -425,7 +427,12 @@ def measure_rung(c, path, exp, pilot):
         return result is not None
 
     with path.with_suffix(".log").open("a") as log, contextlib.redirect_stdout(log):
-        ab.run(exp, jobs, state, c.lab, repo, guard=guard)
+        try:
+            ab.run(exp, jobs, state, c.lab, repo, guard=guard)
+        except ab.Refused as e:  # as run_ab() reads the same messages
+            if (c.dir / "STOP").exists():
+                raise
+            raise (Busy if "model slot" in str(e) else Infra)(str(e)) from None
     audit(c, "misses" if pilot else "bundle", pairs=len(deltas), wins=deltas.count(1), losses=deltas.count(-1))
     return result
 
@@ -438,11 +445,15 @@ def screen(c):
             audit(c, "skipped decisions", reason=plan["skip"])
         else:
             arms_ = [Path(c.s["ref"]["binary"]), c.cand / "awl"]
-            counts = decisions.paired(c, plan["cases"], part, c.cand / part, arms_, plan["min_fixed"], stamp(c))
+            try:
+                counts = decisions.paired(c, plan["cases"], part, c.cand / part, arms_, plan["min_fixed"], stamp(c))
+            except decisions.Used as e:
+                raise Unmeasured(str(e)) from None
             audit(c, part, **counts)
             if not counts["passed"]:
                 outcome = "harm" if counts["harm"] else "better odds" if counts["fixed"] else "no difference"
-                return finish(c, outcome, f"{part} decision mark missed", trialled=True)
+                # Which of the two sets it was stays in attempts.jsonl: the next proposal reads this reason.
+                return finish(c, outcome, "decision mark missed", trialled=True)
             if part == "dev":
                 c.s["rung"] = "once"
                 return "development decisions passed"
@@ -583,6 +594,10 @@ def init(o):
     if failure:
         raise ab.Refused(f"the reference itself does not pass awl's checks, so no candidate could: {failure[-1500:]}")
     keep_source(binary, base, patch.read_text() if patch else "")
+    if ladder:
+        say("checking the past bugs that every accepted awl has to repair")
+        improver.controls(home, conf, tree)
+        restore(tree, base, patch)
     if o.binary and digest(o.binary) != digest(binary):
         raise ab.Refused("--binary is not what the base commit and patch build to. Leave it out to use the fresh build, or fix the patch")
     write_json(home / "config.json", conf)
@@ -1416,7 +1431,7 @@ def decide(c):
         except awl_draft.ReviewRejected as e:
             c.s["skip_jobs"] += [t["job"] for p in c.cand.glob("climb-*.json") for t in ab.plan(ab.load(p, c.lab), "") if t["arm"] != "ref"]
             c.s["rejected"] += 1
-            return finish(c, "rejected", f"measurement passed, promotion blocked: {e}", trialled=True)
+            return finish(c, "rejected", f"measurement passed, promotion blocked: {e}", trialled=True, result="blocked by review")
         except (Busy, Infra):
             c.s["measurements"].pop()  # this same decide phase will be retried in memory
             raise
@@ -1426,7 +1441,8 @@ def decide(c):
         if digest(old) != c.s["ref"]["sha256"]:
             raise ab.Refused("reference changed")
         try:
-            previous_scores, proposed_scores = improver.score(c, old), improver.score(c, binary)
+            deployment = serving(c)
+            previous_scores, proposed_scores = (improver.score(c, x, deployment) for x in (old, binary))
         except (Busy, Infra):
             c.s["measurements"].pop()
             raise
@@ -1455,7 +1471,8 @@ def finish(c, outcome, reason, trialled=False, result=None):
         c.s["history"][-1]["result"] = result
         if result == "better odds":
             c.s.setdefault("shortlist", []).append(dict(step=c.s["step"], patch=c.s["frozen"]))
-        c.s["history"][-1]["stage"] = c.s.get("rung", c.s["phase"]) if trialled else c.s["phase"]
+        stage = c.s.get("rung", c.s["phase"]) if trialled else c.s["phase"]
+        c.s["history"][-1]["stage"] = "decisions" if stage in ("dev", "once") else stage  # not which set: the next proposal reads it
         audit(c, "finished", result=result, outcome=outcome, reason=c.clean(reason))
     if trialled:
         c.s.update(failed=0, phase="explain")

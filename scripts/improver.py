@@ -135,25 +135,42 @@ BUGS = (
 )
 
 
-def grade(c, folder, binary, case):
+GATES = 2  # build and unit tests. Lint of an old commit objects to the clone around it: newer hooks, a log that went on
+
+
+def known_test(tree, case):
     import climb
-    name, prefix, prompt = case
-    conf = dict(c.conf, base=BASE)
-    source = c.tree / name
-    blocks = diffgate.test_blocks(climb.git(c.tree, "show", TESTS + ":" + name))
+    name, prefix, _ = case
+    blocks = diffgate.test_blocks(climb.git(tree, "show", TESTS + ":" + name))
     block, = [lines for key, lines in blocks.items() if key.startswith('test "' + prefix)]
-    def build(tag, text, inject):
-        climb.restore(c.tree, BASE, None)
-        source.write_text(text + ("\n" + "\n".join(block) + "\n" if inject else ""))
-        _, failure = climb.build(c.dir, conf, c.tree, folder / (tag + ".log"))
-        return failure
-    climb.restore(c.tree, BASE, None)
-    original = source.read_text()
-    if build("clean", original, False):
-        raise ab.Refused("historical control fails its own gates")
-    red = build("red", original, True)
-    if not red or not red.startswith("unit tests failed"):
-        raise ab.Refused("known regression is not red")
+    return "\n" + "\n".join(block) + "\n"
+
+
+def controls(home, conf, tree):
+    """At init, not after days of trials: the old commit passes without the known tests, and each of them fails on it."""
+    import climb
+    old = dict(conf, base=BASE)
+    (home / "controls").mkdir()  # build() leaves its binary beside the log, so not in bin/
+    for sha in (BASE, TESTS):
+        if not climb.git(tree, "rev-parse", "-q", "--verify", sha + "^{commit}", ok=False):
+            raise ab.Refused(f"the awl repository has no commit {sha[:12]} on a branch, and the repair check needs it: fetch its main")
+    for case in (None, *BUGS):
+        climb.restore(tree, BASE, None)
+        if case:
+            with open(tree / case[0], "a") as f:
+                f.write(known_test(tree, case))
+        _, failure = climb.build(home, old, tree, home / "controls/build.log", only=GATES)
+        if case is None and failure:
+            raise ab.Refused(f"the repair check's old awl fails without any change: {failure[-1500:]}")
+        if case and not (failure or "").startswith("unit tests failed"):
+            raise ab.Refused(f"the known test of {case[0]} does not fail on the old awl")
+
+
+def grade(c, folder, binary, case):
+    """How one awl did on one past bug: "fixed", or where it ended. It never sees the known test, which is added after its work."""
+    import climb
+    name, _, prompt = case
+    source = c.tree / name
     with tempfile.TemporaryDirectory() as tmp:
         project = Path(tmp) / "work"
         climb.restore(c.tree, BASE, None)
@@ -163,21 +180,24 @@ def grade(c, folder, binary, case):
             if why := decisions.local(c, binary, project, f"Repair only {name}. Preserve tests. {prompt}",
                                       seconds=c.conf["worker_minutes"] * 60, logs=folder):
                 return why
-        if (project / "src").is_symlink():
-            return "scope"
-        after = climb.regular(project / name).decode()
+        try:
+            if (project / "src").is_symlink():
+                return "scope"
+            after = climb.regular(project / name).decode()
+        except (OSError, UnicodeDecodeError, climb.Rejected):
+            return "scope"  # deleted, no longer text, or no longer a file
         if after == before:
             return "unchanged"
-        changes = {name: (before, after)}
-        if diffgate.problems(changes, climb.every_task(c), [], c.conf["model"]):
+        if diffgate.problems({name: (before, after)}, climb.every_task(c), [], c.conf["model"]):
             return "scope"
-        error = build("graded", after, True)
+        source.write_text(after + known_test(c.tree, case))
+        _, error = climb.build(c.dir, dict(c.conf, base=BASE), c.tree, folder / "graded.log", only=GATES)
         return error.split(" failed", 1)[0] if error else "fixed"
 
 
-def score(c, binary):
+def score(c, binary, deployment):
+    """`deployment`: the model server that both awls of a comparison are scored on."""
     import climb
-    deployment = climb.serving(c)
     sha = ab.sha256(binary)
     home = c.home / "repairs" / deployment / sha
     scores = []
