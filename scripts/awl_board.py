@@ -5,6 +5,7 @@ import contextlib
 from arena.harbor.awl_agent import Awl as AwlAgent
 
 import board_setup
+import web_filter
 
 STOP_SECONDS, WAIT_SECONDS = 20, 30  # for the command in the container, and for all of it: Docker may not answer at all
 # Bash alone, since an image may lack ps and pkill. Harbor starts awl with `docker exec`, so awl's shell has the parent 0 as the main process
@@ -53,6 +54,7 @@ exit 1
 
 
 class Awl(board_setup.NoHistory, AwlAgent):
+    @web_filter.filtered
     async def run(self, instruction, environment, context):
         """At its time limit awl is stopped with everything it started. Harbor ends only its own `docker exec` client there, and the grader
         starts at once in the same container: awl went on asking the model and changing files under it. The board's runner

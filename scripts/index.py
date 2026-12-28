@@ -19,6 +19,7 @@ import ab
 import board_setup
 import records
 import server
+import web_filter
 
 FLOOR = {"tb": 85, "swe": 110}  # tasks with a verdict that the board asks for
 TITLE = {k: x.title for k, x in board_setup.DATASETS.items()}
@@ -86,8 +87,9 @@ def scores(kind, by):
     return [interval(kind, [sum(x) / len(x) for x in way], runs) if len(way) > 1 else None for way in (strict, board)]
 
 
-def score_text(rows, wanted, arm="awl", known=None, planned=None):
+def score_text(rows, wanted, arm="awl", known=None, planned=None, web=False):
     """rows: measured trials of one harness. wanted: {kind: tasks of the board}. planned: {task: attempts}, by default one each.
+    web: whether the run had the board's web filter too.
     An attempt that is still to be run again after the server or the machine spoiled it is not a miss, and there is no score before it."""
     out, mine = [f"| | {arm}, here | 95% interval | {arm}, counted the board's way | 95% interval | Pi, published | 95% interval |", "|---|---:|---|---:|---|---:|---|"], {}
     lines, runs = [], 1
@@ -116,7 +118,7 @@ def score_text(rows, wanted, arm="awl", known=None, planned=None):
                 out.append(f"| of these, the {len(fresh)} {what} | {' | '.join(map(cells, scores(kind, fresh)))} | not published | |")
         could = f"- {TITLE[kind]}: {arm} could use localhost inside the container and the board's Pi could not"
         if kind == "tb":
-            lines.append(could + ", and that Pi reached the web only over HTTP and HTTPS through a filter. How many tasks that touches is not known.")
+            lines.append(could + (". " if web else ", and that Pi reached the web only over HTTP and HTTPS through a filter. ") + "How many tasks that touches is not known.")
         elif touched := len(by.keys() & set(LOCALHOST)):
             lines.append(f"{could}. {touched} tasks may be touched by that (tasks/deepswe-localhost.txt), "
                          "so the score is given without them too. The board publishes no results per task, so there is no such figure for Pi.")
@@ -205,7 +207,7 @@ def main(argv=None):
     p.add_argument("experiments", nargs="+", type=Path)
     p.add_argument("--lab", type=Path, default=Path(__file__).resolve().parents[1])
     o = p.parse_args(argv)
-    lab, rows, builds, purpose, known, planned, histories, engines, lost = o.lab.resolve(), [], {}, None, {}, {}, [], {}, False
+    lab, rows, builds, purpose, known, planned, histories, engines, lost, web = o.lab.resolve(), [], {}, None, {}, {}, [], {}, False, True
     try:
         for file in o.experiments:
             exp, got = ab.measured(file, lab)
@@ -219,6 +221,7 @@ def main(argv=None):
                     planned.setdefault(a["label"], {}).setdefault(t, 0)
                     planned[a["label"]][t] += 1
             histories.append(ab.history(exp))
+            web = web and web_filter.ruled(exp) is not None
             for r in got:
                 builds.setdefault(r["arm"], set()).add((r["sha256"], str(sorted(r["env"].items()))))
             rows += got
@@ -253,7 +256,7 @@ def main(argv=None):
                       + (", ".join(r["task"] for r in mine if r["passed"]) or "none") + ". Not solved: " + (", ".join(r["task"] for r in mine if r["passed"] == 0) or "none")
                       + ". No verdict: " + (", ".join(r["task"] for r in mine if r["passed"] is None) or "none") + ".\n")
             else:
-                print(score_text(mine, {k: board_setup.tasks(lab, k) for k, rs in kinds.items() if rs}, arm, known, planned.get(arm)) + "\n")
+                print(score_text(mine, {k: board_setup.tasks(lab, k) for k, rs in kinds.items() if rs}, arm, known, planned.get(arm), web) + "\n")
             for kind, rs in kinds.items():
                 if rs and (text := effort_text(rs, kind, arm)):
                     print(text + "\n")

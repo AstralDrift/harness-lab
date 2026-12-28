@@ -17,6 +17,7 @@ from pathlib import Path
 import ab
 import hidden
 import record
+import web_filter
 
 SESSION = {"awl": "agent/state/awl/sessions/*.jsonl", "pi": "agent/pi/sessions/*.jsonl", "pi-board": "agent/pi/sessions/*.jsonl", "oppi": "agent/pi/sessions/*.jsonl",
            "goose": "agent/goose/xdg-data/goose/sessions/sessions.db"}
@@ -53,7 +54,7 @@ def noted(file, lab, shown):
     """The file's path for records.json. Below the trial's folder the agent and the grader choose the names, so those go through the
     trial's guard(). The grader's own are left out but for the known ones."""
     parts = file.relative_to(lab).parts
-    top = 0 if parts[:2] in (("jobs", "bodies"), ("jobs", "proxy")) else 4 if parts[1] == "attempts" else 3
+    top = 0 if parts[:2] in (("jobs", "bodies"), ("jobs", "proxy"), ("jobs", "web")) else 4 if parts[1] == "attempts" else 3
     return "/".join(parts if not top else [*parts[:top], *(p if p in KNOWN else hidden.NAME if "verifier" in parts[top:top + i] else shown.name(p) for i, p in enumerate(parts[top:]))])
 
 
@@ -95,7 +96,7 @@ def missing(row, lab):
 
 
 def sources(row, lab):
-    """Names of a benchmark in what the trial's tools were given. The public board blocks these addresses; here they are open."""
+    """Names of a benchmark in what the trial's tools were given. The public board blocks these addresses. Here they are open, except in a run with the web filter."""
     file = logs(row, lab)[0]
     given = [t["arguments"] for c in (record.calls(file) if file.is_file() else []) for t in c["reply"].get("tool_calls") or []]
     return sorted({m.lower() for a in given for m in re.findall(r"terminal[-_ ]?bench|tbench\.ai|harbor-?framework|laude-institute|harbor-datasets|datacurve|deep-swe|swe[-_ ]?bench", a, re.I)})
@@ -279,6 +280,15 @@ def main(argv=None):
             ran = [(x, r) for r in rows for x in (r, *ab.attempts(r))]  # the attempts that were run once more are records too
             files = {f: r for x, r in ran for d in (lab / "jobs" / x["job"], lab / "jobs/attempts" / x["job"]) for f in d.rglob("*") if f.is_file() and not f.is_symlink()}
             files.update({f: r for x, r in ran for f in logs(x, lab) if f.is_file()})
+            asked = {}
+            if web_filter.ruled(exp):  # one file per attempt, also of those run once more
+                for x, r in ran:
+                    file = lab / "jobs/web" / f"{x['job']}.jsonl"
+                    asked[x["job"]] = web_filter.refused(file)
+                    if asked[x["job"]] is None:
+                        lacks.setdefault(r["job"], []).append(f"no record that the web filter was on in {x['job']}")
+                    else:
+                        files[file] = r
             sums, same = {}, {}
             for f, r in sorted(files.items(), key=lambda x: x[0]):
                 name = noted(f, lab, guard(r, lab))
@@ -288,12 +298,15 @@ def main(argv=None):
                     sums[name] = ab.sha256(f)
                 except PermissionError:
                     sums[name] = None
-            (out / "records.json").write_text(json.dumps(dict(missing=lacks, sha256=sums), indent=1) + "\n")
+            (out / "records.json").write_text(json.dumps(dict(missing=lacks, sha256=sums, **(dict(refused=asked) if asked else {})), indent=1) + "\n")
             for job, got in lacks.items():
                 print(f"{job}: {'; '.join(got)}")
             for r in rows:
                 if got := sources(r, lab):
                     print(f"to look at, {r['job']} asked for the benchmark's own sources: {', '.join(got)}")
+            for job, n in asked.items():
+                if n:
+                    print(f"{job}: the web filter refused {n} request{'s' * (n > 1)} (jobs/web/{job}.jsonl)")
             print(f"{len(rows)} finished trials, {len(lacks)} with something missing, {len(sums)} files noted in {out / 'records.json'}")
             return 1 if lacks else 0
         (out / "trials.md").write_text(table(rows, lab, o.price) + "\n")

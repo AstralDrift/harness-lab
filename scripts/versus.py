@@ -26,6 +26,7 @@ import board_setup
 import index
 import release_check
 import server
+import web_filter
 from score import read_list
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -157,15 +158,16 @@ def check_rules(tasks, draw, known, settings, engine=None):
         STOP])
 
 
-def board_rules(tasks, rounds, harnesses, purpose=None, known=None, settings=(), engine=None):
+def board_rules(tasks, rounds, harnesses, purpose=None, known=None, settings=(), engine=None, web=None):
     """The same under the public board's setup, where a task mostly comes once. scripts/index.py gives the scores.
-    `engine`: the file with the model server's arguments."""
+    `engine`: the file with the model server's arguments. `web`: the web filter's list, where the run has one."""
     out = [f"Setup: the public local model board's ({board_setup.NAME}, scripts/board_setup.py): {board_setup.WINDOW} tokens of context, replies of up to {board_setup.REPLY}, "
            f"no effort or sampling named in any request, {limits(tasks)}.",
            server.rule(engine),
            *swe_rules(tasks, not purpose), *new_rules(tasks),
-           *(["Localhost on Terminal-Bench: here an agent can reach a server that it starts in its container. The board's Pi could not, and it reached the web only over HTTP and HTTPS through a filter. "
+           *(["Localhost on Terminal-Bench: here an agent can reach a server that it starts in its container. The board's Pi could not" + (". " if web else ", and it reached the web only over HTTP and HTTPS through a filter. ") +
               "How many tasks that touches is not known."] if "tb" in map(board_setup.kind, tasks) else []),
+           *([web_filter.rule(web)] if web else []),
            "Git history: on a DeepSWE task every remote, branch and tag later than the task's base commit is removed from /app/.git before the agent starts, and the later commits themselves where git gc works, "
            "for every harness, as the board's runner does it. "
            "A Terminal-Bench task keeps its /app/.git as it ships, for every harness, since the board's runner removes nothing there.",
@@ -249,6 +251,7 @@ def main(argv=None):
     p.add_argument("--set", choices=("tb", "swe", "full", "sample", "wide20", "check"), help="the tasks, with --setup")
     p.add_argument("--window", nargs="+", default=[], help="HARNESS=TOKENS: the window it is told, by default the served one")
     p.add_argument("--server", type=Path, help="with --setup: the file with the engine's arguments, for the rules (scripts/local-llm.sh gives it)")
+    p.add_argument("--web", type=Path, metavar="LIST", help="with --set tb: the run has the web filter with this list (scripts/web_filter.py list)")
     p.add_argument("--rounds", type=int, help="default: 3, or 1 with --setup")
     p.add_argument("--awl-repo", type=Path, default=Path(os.environ.get("AWL_REPO") or Path.home() / "Dev/awl"), help="repository that holds COMMIT (default: AWL_REPO, else ~/Dev/awl)")
     p.add_argument("--tasks", type=Path, help="default: tasks/wide20.txt")
@@ -258,6 +261,8 @@ def main(argv=None):
         p.error("--setup takes --set or --tasks, --harness in place of --against, and sets the window itself")
     if not o.setup and (o.set or o.harness or o.go_on or o.beside):
         p.error("--set, --harness, --go-on and --beside go with --setup")
+    if o.web and o.set != "tb":
+        p.error("--web goes with --set tb")
     if not o.setup and o.first_job is None:
         p.error("--first-job is needed")
     if o.setup and o.env:
@@ -297,8 +302,9 @@ def main(argv=None):
         how = dict(rules=rules(tasks, o.rounds, o.against))
         if o.setup:
             purpose = "check" if draw else "causes" if o.tasks else "shakedown" if o.set in board_setup.LISTS else None
+            web = json.loads(o.web.read_text()) if o.web else None
             told = [awl_settings(o.awl_repo.expanduser(), commit)] if awl else []
-            how = dict(setup=o.setup, rules=check_rules(tasks, draw, known, told, o.server) if draw else board_rules(tasks, o.rounds, who, purpose, known, [*told, *([PI_SETTINGS] if o.against else [])], o.server), **(dict(purpose=purpose) if purpose else {}))
+            how = dict(setup=o.setup, rules=check_rules(tasks, draw, known, told, o.server) if draw else board_rules(tasks, o.rounds, who, purpose, known, [*told, *([PI_SETTINGS] if o.against else [])], o.server, web), **(dict(purpose=purpose) if purpose else {}))
         exp = dict(name=o.name, model="muse-glimmer-1.5", effort=board_setup.EFFORT if o.setup else "xhigh", first_job=next_job(lab) if o.first_job is None else o.first_job,
                    earlier={t: known[t] for t in tasks if t in known}, **how, tasks=tasks * o.rounds,
                    arms=[*awl, *(dict(label=a, agent="pi-board" if o.setup else a, env={"WINDOW": windows[a]} if a in windows else {}) for a in o.against)])
