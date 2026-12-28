@@ -136,6 +136,25 @@ class Ladder(ClimbCase):
         self.assertEqual(self.state("pilot")["rung"], "bundle")
         self.assertEqual([x.split()[0].partition("-ref")[2] for x in self.ran() if "-ref" in x], ["", "-again"])
 
+    def test_kill_and_a_machine_failure_on_one_trial_still_end_in_a_verdict(self):
+        """In the bundle rung the ledger checks the number of tries again."""
+        self.to_misses()
+        self.ok("next", "pilot")
+        self.outcomes(**{"ref": ["fail", 9000], "ref-again": ["crash", 0], "ref-again-2": ["fail", 9000]})
+        write(self.here / "hold", "")
+        before = len(self.ran())
+        p = self.start("next", "pilot")
+        self.wait_for(lambda: len(self.ran()) > before)
+        first = self.ran()[-1].split()[0]
+        self.assertTrue(first.endswith("-ref"))
+        p.kill()
+        p.wait()
+        (self.here / "hold").unlink()
+        self.wait_for(lambda: list((self.lab / "jobs").glob(first + "/*/result.json")))
+        self.wait_for(lambda: self.climb("next", "pilot").returncode == 0)
+        self.ok("next", "pilot")  # decide
+        self.assertEqual(self.state("pilot")["first"], "climb-pilot-001")
+
     def test_model_away_for_a_moment_does_not_end_the_night(self):
         self.to_misses()
         write(self.here / "away", "")
@@ -220,6 +239,16 @@ class Ladder(ClimbCase):
         self.outcomes(ref=["restart", 9000])
         self.ok("next", "pilot")
         self.assertEqual((self.last("pilot")["result"], len(self.ran())), ("not measured", 1))
+
+    def test_server_restarted_between_two_decisions_ends_the_step(self):
+        self.prepare_loop()
+        self.model.codes = [edit(), "import time\ntime.sleep(2)\n" + passing()[0]]
+        self.until("trial", "pilot")
+        p = self.start("next", "pilot")
+        self.wait_for(lambda: not self.model.codes)
+        write(self.here / "restarted", "")
+        self.assertEqual(p.wait(20), 0)
+        self.assertEqual(self.last("pilot")["result"], "not measured")
 
     def test_busy_slot_waits(self):
         self.prepare_loop()
