@@ -163,6 +163,15 @@ class Replay(TestCase):
             self.assertEqual(self.one(local, serving=serving, folder=f"hiccup{i}")["harm"], 1)
             self.assertEqual(asked, ["old", "new"])
 
+    def test_a_server_that_died_is_not_an_open_answer(self):
+        tries = []
+        def local(c, binary, tree, prompt):
+            tries.append(1)
+            raise climb.Infra("awl exited with 1")
+        with self.assertRaisesRegex(climb.Infra, "serving"):  # the proxy still answers, and the engine behind it is gone
+            self.one(local, serving=lambda *a: None if tries else "a", folder="dead")
+        self.assertFalse(list((self.home / "dead").glob("0-*.json")))
+
     def test_each_try_gets_a_fresh_project(self):
         seen = []
         def local(c, binary, tree, prompt):

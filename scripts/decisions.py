@@ -233,7 +233,7 @@ def paired(c, cases, part, folder, arms, minimum, deployment):
             def ask():
                 with tempfile.TemporaryDirectory() as tmp:  # a fresh project for each try
                     return lookup(c, binary, shutil.copytree(tree, Path(tmp) / "project"), question)
-            answer = twice(c, ask, note) or "open"  # failed twice: no decision came of it
-            check(answered=True)
-            return answer
+            answer = twice(c, ask, note)
+            check(answered=answer is not None)
+            return answer or "open"  # failed twice on a server that is there: no decision came of it
     return replay(cases, part, hashes, folder, run, minimum=minimum, early=True)
