@@ -87,7 +87,7 @@ both arms (with two of them, the first is the one compared with):
 
 `cases/NAME.py` has the task, the gap in a sentence for the reader (`GAP`), the hidden checks, and scripted edits: `GOOD`, `WRONG` (the obvious solution
 that falls into the trap) and `MORE`. A project is a folder in `projects/`; `history.txt` has its commits. The task text must not hint at the trap.
-`python3 research/test_gaps.py "$AWL_REPO/zig-out/bin/awl"` runs in CI, against awl's main.
+`python3 research/test_gaps.py "$AWL_REPO/zig-out/bin/awl"` runs in CI, against the awl commit that `ci.yml` names.
 
 ## Limits
 

@@ -14,7 +14,7 @@ Records and small test sets about how awl behaves, moved here from awl's `arena/
 
 `gaps/` and `fleet/` run awl from `AWL_REPO` (default `~/Dev/awl`): its binary in `zig-out/bin/awl`, its settings table and its scripted model. Each folder's README has the commands. Results go to `research/results/`, which is gitignored. Whatever asks a model waits for a free slot, like every run here.
 
-Checks without a model, also in CI:
+Checks without a model. CI runs them too, against the awl commit that `.github/workflows/ci.yml` names, so awl's changes never turn this repository red:
 
 ```bash
 python3 research/test_stats.py
