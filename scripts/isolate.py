@@ -66,9 +66,9 @@ def _box(etc, env):
 
 
 def mounts(tools):
-    """(PATH, bwrap options) for `tools`: {name: (folder, path of its program's folder inside it)}."""
+    """(PATH, bwrap options) for `tools`: {name: (folder, path of its program's folder inside it)}, or (one program file, ".")."""
     path = ":".join([*(f"/opt/{n}/{sub}".rstrip("/.") for n, (_, sub) in tools.items()), "/usr/bin", "/bin"])
-    return path, [x for name, (folder, _) in tools.items() for x in ("--ro-bind", str(folder), f"/opt/{name}")]
+    return path, [x for name, (folder, _) in tools.items() for x in ("--ro-bind", str(folder), f"/opt/{name}/{name}" if Path(folder).is_file() else f"/opt/{name}")]
 
 
 def worker(command, *, etc, tree, evidence, state, relay_dir, binary, env, tools=None):

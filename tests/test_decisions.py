@@ -47,6 +47,15 @@ class Replay(TestCase):
             got = d.replay(self.freeze(self.cases), "dev", ["a", "b"], self.home / old, lambda b, *x: old if b == "a" else "open")
             self.assertEqual((got["passed"], got["fixed"]), (False, 0))
 
+    def test_only_a_past_mistake_counts_as_fixed(self):
+        answers = dict(a=iter(("no", "no", "no")), b=iter(("no", "yes", "no")))  # the mistake stays; unchanged awl slips on one control
+        got = d.replay(self.freeze(self.cases), "dev", ["a", "b"], self.home / "slip", lambda b, *x: next(answers[b]))
+        self.assertEqual((got["fixed"], got["kept_right"], got["harm"], got["passed"]), (0, 2, 0, False))
+
+    def test_stops_when_the_mistakes_left_are_too_few(self):
+        got = d.replay(self.freeze(self.cases), "dev", ["a", "b"], self.home / "few", lambda b, *x: "no", early=True)
+        self.assertEqual((got["pairs"], got["passed"]), (1, False))
+
     def test_question_names_code_but_no_task(self):
         ask = lambda q: self.freeze([dict(x, question=q) for x in self.cases])
         ask("Does `limit=0` in parse_header() mean no limit?")
@@ -115,6 +124,27 @@ class Replay(TestCase):
             self.assertEqual(len(asked), count)
             with self.assertRaises(d.Used):
                 run("other/once")
+
+    def test_stop_keeps_a_finished_answer(self):
+        arms = [self.home / x for x in ("old", "new")]
+        for x in arms:
+            x.write_text(x.name)
+        c = SimpleNamespace(lab=self.home, dir=self.home / "climb", conf=dict(model="m", effort="e"), dry=False)
+        c.dir.mkdir()
+        asked = []
+        def lookup(c, binary, tree, question):
+            asked.append(question)
+            if len(asked) == 1:
+                (c.dir / "STOP").touch()
+            return "yes"
+        with (patch.object(d, "lookup", lookup), patch.object(d.ab, "serving_id", lambda *a: "a"),
+              patch.object(climb, "slot", lambda lab: contextlib.nullcontext())):
+            run = lambda: d.paired(c, self.freeze(self.cases), "dev", self.home / "dev", arms, 1, "a")
+            with self.assertRaisesRegex(d.ab.Refused, "stop file"):
+                run()
+            (c.dir / "STOP").unlink()
+            run()
+            self.assertEqual(len(asked), 2)  # the mistake is out of reach after its pair, and no lookup was repeated
 
     def test_awl_that_fails_twice_leaves_the_decision_open(self):
         """Else a change that crashes or hangs would be asked until it answers, and its failures would count for nothing."""

@@ -59,7 +59,7 @@ import os, sys, types
 import ab_real
 ab_real.other_harbor = lambda: os.path.exists(os.environ["CLIMB_TEST"] + "/busy")
 ab_real.serving_id = lambda model, effort: ("b" if os.path.exists(os.environ["CLIMB_TEST"] + "/restarted") else "a")*64
-ab_real.reach = lambda model: None
+ab_real.reach = lambda model: "no answer from the model" if os.path.exists(os.environ["CLIMB_TEST"] + "/away") else None
 ab_real.unpinned = lambda *a, **k: []
 ab_real.shutil.disk_usage = lambda path: types.SimpleNamespace(free=1e11)
 sys.modules[__name__] = ab_real
