@@ -19,7 +19,7 @@ class Misses(TestCase):
         fake_trials.trial(self.root, "trial", "sample", "fail")
         self.result = self.awl("trial")
         # The task's hidden files, as the dataset's checkout holds them.
-        dataset = self.root / "cache/terminal-bench-2-1"
+        dataset = self.root / "dataset"
         tests = dataset / "tasks/sample/tests"
         tests.mkdir(parents=True)
         (tests / "test_outputs.py").write_text("def test_a():\n    fail('the ledger keeps duplicate rows after merging')\n")
@@ -31,11 +31,12 @@ class Misses(TestCase):
 
     def awl(self, job):
         result = next(self.root.glob(job + "/*/result.json"))
+        (result.parent / "config.json").write_text(json.dumps({"task": {"path": str(self.root / "dataset/tasks/sample")}}))
         (result.parent / "agent/trajectory.json").write_text('{"agent": {"name": "awl"}, "steps": []}')
         return result
 
     def record(self, result, note):
-        return misses.record(self.root, result, note, self.analysis, lab=self.root)
+        return misses.record(self.root, result, note, self.analysis)
 
     def test_one_per_miss(self):
         path = self.record(self.result, self.note)
@@ -65,7 +66,7 @@ class Misses(TestCase):
 
     def test_words_of_the_hidden_tests_are_refused(self):
         self.refused("own words", self.result, dict(behavior="The ledger keeps duplicate rows after merging."))
-        subprocess.run(["rm", "-r", str(self.root / "cache")], check=True)
+        subprocess.run(["rm", "-r", str(self.root / "dataset")], check=True)
         self.refused("nothing can be compared", self.result, self.note)
 
     def test_only_a_graded_run_of_awl(self):
