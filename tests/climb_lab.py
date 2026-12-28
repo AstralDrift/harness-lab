@@ -57,7 +57,7 @@ AB = '''"""The real ab.py, apart from the checks that look at this machine."""
 import os, sys, types
 import ab_real
 ab_real.other_harbor = lambda: os.path.exists(os.environ["CLIMB_TEST"] + "/busy")
-ab_real.serving_id = lambda model, effort: "a"*64
+ab_real.serving_id = lambda model, effort: ("b" if os.path.exists(os.environ["CLIMB_TEST"] + "/restarted") else "a")*64
 ab_real.reach = lambda model: None
 ab_real.unpinned = lambda *a, **k: []
 ab_real.shutil.disk_usage = lambda path: types.SimpleNamespace(free=1e11)

@@ -95,7 +95,7 @@ def source(arm):
 def load(path, lab):
     exp = json.loads(Path(path).read_text())
     want = {"name": str, "model": str, "effort": str, "first_job": int, "tasks": list, "arms": list}
-    if set(exp) - {"dataset", "rules", "setup", "purpose", "earlier", "policy", "previous"} != set(want) or any(type(exp[k]) is not t for k, t in want.items()):
+    if set(exp) - {"dataset", "rules", "setup", "purpose", "earlier", "policy", "previous", "retries"} != set(want) or any(type(exp[k]) is not t for k, t in want.items()):
         raise Refused("experiment needs exactly these fields: " + ", ".join(f"{k} ({t.__name__})" for k, t in want.items()))
     if not re.fullmatch(r"[A-Za-z0-9_-]+", exp["name"]):
         raise Refused("name may hold letters, digits, _ and -")
@@ -121,6 +121,8 @@ def load(path, lab):
             paired_rule.validate_schedule(paired_rule.Plan(**exp["policy"]), exp["tasks"], second="previous" in exp)
         except ValueError as e:
             raise Refused(str(e)) from e
+    if "retries" in exp and (type(exp["retries"]) is not int or not 0 <= exp["retries"] <= 5 or {"policy", "rules", "setup"} & set(exp)):
+        raise Refused("retries is a small number, only where no rules set it")
     if "previous" in exp and ("policy" not in exp or not re.fullmatch(r"[a-zA-Z0-9_-]+", exp["previous"])):
         raise Refused("invalid previous batch")
     if "rules" in exp:
@@ -189,6 +191,7 @@ def plan(exp, adapter_sha):
                                   else dict(sha256=arm["sha256"], binary=arm["binary"], adapter_sha256=adapter_sha)), **setup,
                                **(dict(mixed=True) if mixed(exp["arms"]) else {}),
                                **(dict(policy_sha256=rules_hash(exp), retry_limit=exp["policy"]["retries"]) if "policy" in exp else {}),
+                               **(dict(retry_limit=exp["retries"]) if "retries" in exp else {}),
                                **(dict(rules_sha256=rules_hash(exp)) if "rules" in exp else {})))
     return trials
 
