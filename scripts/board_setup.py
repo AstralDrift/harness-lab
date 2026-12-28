@@ -68,7 +68,7 @@ class Dataset(NamedTuple):
 DATASETS = {
     "tb": Dataset("Terminal-Bench 2.1", "2.5"),
     "swe": Dataset("DeepSWE v1.0", "2.5", SWE_PIN, offline=True, strip=True),
-    "tb4": Dataset("Terminal-Bench 4.1", "1", "2ee8702131e674644c4f4fe775227d9a26e557e8"),
+    "tb4": Dataset("Terminal-Bench 4.1", "1", "2ee8702131e674644c4f4fe775227d9a26e557e8", grader=("--verifier", "tb4_verifier:Verifier")),
     # UV_PYTHON: the grader asks for any Python from 3.11 on, and on 3.15 it can end while it imports modal, before it grades (Harbor issue 3631).
     "ml": Dataset("SWE-bench Multilingual 1.0", "2.5", "17126d1830c9285c204325d6ce28200c3b3b53e3", offline=True, strip=True, grader=("--verifier-env", "UV_PYTHON=3.13")),
 }

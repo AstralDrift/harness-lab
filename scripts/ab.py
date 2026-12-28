@@ -66,7 +66,7 @@ AGENTS = {"pi": ("Pi 1.2.0", ["-a", "pi_agent:Pi", *PI], ["pi_agent.py"]),
           "oppi": ("Oppi 69332e8 on Pi 1.2.0", ["-a", "oppi_agent:Oppi", *PI], ["oppi_agent.py", "pi_agent.py"]),
           "goose": ("goose v1.63.0", ["-a", "goose", "--effort", "max", "--ak", "version=v1.63.0", "--ak", "context_limit=WINDOW"], []),
           "pi-board": ("Pi 1.10.0", ["-a", "pi_agent:BoardPi", "--ak", "version=1.10.0", "--ak", "model_api=openai-completions", "--ak", "context_window=WINDOW",
-                                     "--ak", f"max_tokens={board_setup.REPLY}"], ["pi_agent.py", "board_setup.py"])}  # for board_setup.NAME alone
+                                     "--ak", f"max_tokens={board_setup.REPLY}"], ["pi_agent.py", "board_setup.py", "tb4_verifier.py"])}  # for board_setup.NAME alone
 HERE = Path(__file__).resolve().parent
 LOOK = 0.5  # seconds between two looks at the running trial's folder
 TRIES = 2  # for every harness, when the model server or the machine spoils an attempt
@@ -169,7 +169,7 @@ def adapter_of(t, repo):
     """What Harbor runs this trial through, as one hash."""
     if "agent" not in t:
         own = sha256(repo / "arena/harbor/awl_agent.py")
-        return hashlib.sha256(own.encode() + b"".join((HERE / f).read_bytes() for f in ("awl_board.py", "board_setup.py"))).hexdigest() if "setup" in t else own
+        return hashlib.sha256(own.encode() + b"".join((HERE / f).read_bytes() for f in ("awl_board.py", "board_setup.py", "tb4_verifier.py"))).hexdigest() if "setup" in t else own
     files = b"".join((HERE / f).read_bytes() for f in AGENTS[t["agent"]][2])
     return hashlib.sha256(json.dumps(AGENTS[t["agent"]][1]).encode() + files).hexdigest()
 

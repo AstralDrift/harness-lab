@@ -250,6 +250,7 @@ class Harbor(Datasets):
         args = {t: " ".join(board_setup.harbor_args(self.lab, t, "10.0.0.9")) for t in (tb4, ml)}
         self.assertIn("--timeout-multiplier 1 --environment-build-timeout-multiplier 3 --cpus limit --override-cpus 8 --memory limit --override-memory-mb 8192", args[tb4])
         self.assertIn("gateway-net.yaml", args[tb4])
+        self.assertEqual([t for t in args if "--verifier tb4_verifier:Verifier " in args[t]], [tb4])
         self.assertNotIn("--allow-agent-host", args[tb4])
         self.assertIn("--timeout-multiplier 2.5 ", args[ml])
         self.assertRegex(args[ml], r"--verifier-env UV_PYTHON=3\.13 --extra-docker-compose \S+/offline-net\.yaml --allow-agent-host 10\.0\.0\.9$")
