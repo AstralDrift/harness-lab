@@ -56,6 +56,11 @@ class Replay(TestCase):
         got = d.replay(self.freeze(self.cases), "dev", ["a", "b"], self.home / "few", lambda b, *x: "no", early=True)
         self.assertEqual((got["pairs"], got["passed"]), (1, False))
 
+    def test_a_change_that_fixed_something_is_also_asked_the_previous_successes(self):
+        cases = self.freeze([self.cases[0], dict(self.cases[0], answer="no"), *self.cases[1:]])
+        got = d.replay(cases, "dev", ["a", "b"], self.home / "part", lambda b, *x: "open" if b == "a" else "yes", minimum=2, early=True)
+        self.assertEqual((got["fixed"], got["harm"]), (1, 1))
+
     def test_question_names_code_but_no_task(self):
         ask = lambda q: self.freeze([dict(x, question=q) for x in self.cases])
         ask("Does `limit=0` in parse_header() mean no limit?")
@@ -124,6 +129,41 @@ class Replay(TestCase):
             self.assertEqual(len(asked), count)
             with self.assertRaises(d.Used):
                 run("other/once")
+
+    def one(self, local, serving="a", folder="dev"):
+        """The development set with a stand-in for awl's run."""
+        arms = [self.home / x for x in ("old", "new")]
+        for x in arms:
+            x.write_text(x.name)
+        c = SimpleNamespace(lab=self.home, dir=self.home / "climb", conf=dict(model="m", effort="e"), dry=False)
+        with (patch.object(d, "local", local), patch.object(d.ab, "serving_id", lambda *a: serving), patch.object(d.ab, "reach", lambda model: None),
+              patch.object(climb, "slot", lambda lab: contextlib.nullcontext())):
+            return d.paired(c, self.freeze(self.cases), "dev", self.home / folder, arms, 1, "a")
+
+    def test_an_answer_given_before_a_crash_stands(self):
+        asked = []
+        def local(c, binary, tree, prompt, **kw):
+            asked.append(binary.name)
+            (tree / ".decision").write_text("yes" if binary.name == "old" else "no")
+            if binary.name == "new":
+                raise climb.Infra("awl exited with 1")
+        self.assertEqual(self.one(local)["harm"], 1)
+        self.assertEqual(asked, ["old", "new"])
+
+    def test_each_try_gets_a_fresh_project(self):
+        seen = []
+        def local(c, binary, tree, prompt, **kw):
+            seen.append((tree / "source").read_text())
+            (tree / "source").write_text("half done")
+            raise climb.Infra("awl exited with 1")
+        self.assertFalse(self.one(local)["passed"])
+        self.assertEqual(set(seen), {"before"})
+
+    def test_server_gone_waits_and_server_changed_ends(self):
+        with self.assertRaises(climb.Infra):
+            self.one(None, serving=None, folder="gone")
+        with self.assertRaises(d.Moved):
+            self.one(None, serving="b", folder="moved")
 
     def test_stop_keeps_a_finished_answer(self):
         arms = [self.home / x for x in ("old", "new")]

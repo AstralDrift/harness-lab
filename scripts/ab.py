@@ -947,7 +947,7 @@ def is_open(row):
 def cut_short(row, jobs):
     """Whether an attempt that this script did not see the end of came to none: it left no result, half of one, one without a verdict
     (Harbor names the first exception, so a stop during the grading may read as the agent's timeout), or one that says it was cancelled."""
-    return fair(row) and row["status"] == "infra" and row.get("spoiled", False) and (
+    return (fair(row) or "retry_limit" in row) and row["status"] == "infra" and row.get("spoiled", False) and (
         row.get("exception") in ("CancelledError", "KeyboardInterrupt") or row["reason"] == "unreadable result.json"
         or row["reason"].startswith("no verifier result") or not any((jobs / row["job"]).glob("*__*/result.json")))
 
