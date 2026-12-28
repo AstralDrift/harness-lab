@@ -43,6 +43,9 @@ class SolvesLedger(TestCase):
         self.assertTrue(ab.again(t, gap))
         self.assertFalse(ab.again(t, dict(gap, first={})))
         self.assertFalse(ab.again(t, dict(gap, status="scored", passed=0)))
+        killed = dict(t, job="none", status="infra", spoiled=True, reason="Harbor ended without a trial result")
+        self.assertTrue(ab.cut_short(killed, Path("nowhere")))  # Harbor died with the lab: that is no try either
+        self.assertTrue(ab.again(t, dict(gap, first=dict(stopped=True))))
 
     def test_legacy_display(self):
         old = ledger.read(ledger.FILE)
