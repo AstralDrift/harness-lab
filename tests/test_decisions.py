@@ -136,7 +136,7 @@ class Replay(TestCase):
         for x in arms:
             x.write_text(x.name)
         c = SimpleNamespace(lab=self.home, dir=self.home / "climb", conf=dict(model="m", effort="e"), dry=False)
-        with (patch.object(d, "local", local), patch.object(d.ab, "serving_id", lambda *a: serving), patch.object(d.ab, "reach", lambda model: None),
+        with (patch.object(d, "local", local), patch.object(d.ab, "serving_id", serving if callable(serving) else lambda *a: serving), patch.object(d.ab, "reach", lambda model: None),
               patch.object(climb, "slot", lambda lab: contextlib.nullcontext())):
             return d.paired(c, self.freeze(self.cases), "dev", self.home / folder, arms, 1, "a")
 
@@ -149,6 +149,19 @@ class Replay(TestCase):
                 raise climb.Infra("awl exited with 1")
         self.assertEqual(self.one(local)["harm"], 1)
         self.assertEqual(asked, ["old", "new"])
+
+    def test_an_answer_is_not_asked_again_when_the_machine_hiccups(self):
+        for i, stopped in enumerate((False, True)):
+            asked, away = [], []
+            def local(c, binary, tree, prompt, **kw):
+                asked.append(binary.name)
+                (tree / ".decision").write_text("yes" if binary.name == "old" else "no")
+                if binary.name == "new" and stopped:
+                    raise climb.Busy("another harbor run started")
+                away.append(binary.name == "new")
+            serving = lambda *a: None if away and away.pop() else "a"  # it cannot be read once, right after the answer
+            self.assertEqual(self.one(local, serving=serving, folder=f"hiccup{i}")["harm"], 1)
+            self.assertEqual(asked, ["old", "new"])
 
     def test_each_try_gets_a_fresh_project(self):
         seen = []
