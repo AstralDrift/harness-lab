@@ -999,7 +999,7 @@ def run(exp, trials, state_path, lab, repo, only=None, *, guard=None):
             if row and (row.get("closed") or (jobs / row["job"]).exists() or (jobs / "proxy" / (row["job"] + ".jsonl")).exists()):
                 seen = row.get("closed")
                 row = refresh(dict(row, closed=True, **({} if seen else full(free(lab)))), jobs)
-                if not seen and cut_short(row, jobs):
+                if not seen and (guard or fair(row)) and cut_short(row, jobs):  # elsewhere a registered limit on tries counts every one
                     row.update(stopped=True, reason=STOPPED)
                 if guard and row["status"] in SCORED and "evidence_hashes" not in row:
                     # This script was killed while the trial ran, so nobody saw which model server it ended on. It uses up no try.
