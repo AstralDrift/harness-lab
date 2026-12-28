@@ -183,10 +183,10 @@ def lookup(c, binary, tree, question):
     try:
         late = local(c, binary, tree, "Answer only this decision. Inspect the project without implementing a fix. "
                      "Write only yes, no or open (insufficient evidence) into .decision. Question: " + question)
-    except climb.Infra:
+    except (climb.Infra, climb.Busy):
         if not (tree / ".decision").exists():
             raise
-        late = None  # it answered before it failed, and that answer stands: asking again could only replace it
+        late = None  # it answered before it failed or was stopped, and that answer stands: asking again could only replace it
     return "open" if late else answer(tree)
 
 
@@ -218,13 +218,13 @@ def paired(c, cases, part, folder, arms, minimum, deployment):
     def run(sha, tree, question):
         with climb.slot(c.lab):
             binary = arms[hashes.index(sha)]
-            def check():
+            def check(answered=False):
                 if ab.sha256(binary) != sha:
                     raise ab.Refused("the binary changed between two decisions")
                 current = ab.serving_id(c.conf["model"], c.conf["effort"])
-                if not current:
+                if not current and not answered:  # an answer is kept: the check before the next question finds a real change
                     raise climb.Infra("cannot verify serving configuration")
-                if current != deployment:
+                if current and current != deployment:
                     raise Moved("the model server was started again or changed between two decisions")
             def note(error):
                 with open(folder / "failed.jsonl", "a") as f:
@@ -236,6 +236,6 @@ def paired(c, cases, part, folder, arms, minimum, deployment):
                 with tempfile.TemporaryDirectory() as tmp:  # a fresh project for each try
                     return lookup(c, binary, shutil.copytree(tree, Path(tmp) / "project"), question)
             answer = twice(c, ask, note) or "open"  # failed twice: no decision came of it
-            check()
+            check(answered=True)
             return answer
     return replay(cases, part, hashes, folder, run, minimum=minimum, early=True)

@@ -1,6 +1,7 @@
 import sys
+import tempfile
 from pathlib import Path
-from unittest import TestCase
+from unittest import TestCase, mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import ab
@@ -46,6 +47,22 @@ class SolvesLedger(TestCase):
         killed = dict(t, job="none", status="infra", spoiled=True, reason="Harbor ended without a trial result")
         self.assertTrue(ab.cut_short(killed, Path("nowhere")))  # Harbor died with the lab: that is no try either
         self.assertTrue(ab.again(t, dict(gap, first=dict(stopped=True))))
+
+    def test_only_the_ladder_gives_a_killed_try_back(self):
+        """Without it the registered number of tries is a limit, whatever ended them."""
+        for guard in (None, lambda job, row: False):
+            with tempfile.TemporaryDirectory() as tmp:
+                lab = Path(tmp)
+                (lab / "jobs/job").mkdir(parents=True)  # Harbor began and left no result
+                t = dict(job="job", pair=0, task="t", retry_limit=1)
+                ab.save(lab / "state", {"job": t})
+                with (mock.patch.object(ab, "claim"), mock.patch.object(ab, "other_harbor", return_value=True), mock.patch.object(ab, "halt"),
+                      mock.patch.object(ab, "check", return_value=["enough"])):
+                    (lab / "arena/harbor").mkdir(parents=True)
+                    (lab / "arena/harbor/awl_agent.py").write_text("")
+                    with self.assertRaisesRegex(ab.Refused, "enough"):
+                        ab.run({}, [t], lab / "state", lab, lab, guard=guard)
+                self.assertEqual(ab.read_state(lab / "state")["job"].get("stopped", False), bool(guard))
 
     def test_legacy_display(self):
         old = ledger.read(ledger.FILE)
