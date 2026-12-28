@@ -448,6 +448,8 @@ def screen(c):
             except decisions.Used as e:
                 audit(c, part, refused=str(e))
                 raise Unmeasured("this very change was measured before") from None
+            except decisions.Moved as e:
+                raise Unmeasured(str(e)) from None
             audit(c, part, **counts)
             if not counts["passed"]:
                 outcome = "harm" if counts["harm"] else "better odds" if counts["fixed"] else "no difference"

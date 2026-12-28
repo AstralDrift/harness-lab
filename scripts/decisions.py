@@ -17,6 +17,10 @@ class Used(ValueError):
     """The one-use set was asked for this very change before, elsewhere."""
 
 
+class Moved(ValueError):
+    """The model server is no longer the one that the first decisions were asked on."""
+
+
 def fingerprint(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
@@ -129,7 +133,8 @@ def replay(cases, part, binaries, folder, run, *, minimum=1, max_harm=0, early=F
         # one answer passes whenever unchanged awl misses the previous successes too.
         counts["harm"] += int(answers[1] != key and (answers[0] == key or case["was_right"]))
         counts["pairs"] += 1
-        if early and (counts["harm"] > max_harm or counts["fixed"] + sum(not x["was_right"] for x in todo[i+1:]) < minimum):
+        # Out of reach. But what fixed something is asked on: only the previous successes tell better odds from harm.
+        if early and (counts["harm"] > max_harm or not counts["fixed"] and sum(not x["was_right"] for x in todo[i+1:]) < minimum):
             break
     counts["passed"] = counts["harm"] <= max_harm and counts["fixed"] >= minimum
     misses.save(folder / "summary.json", counts, replace=True)
@@ -174,10 +179,15 @@ def answer(tree):
 def lookup(c, binary, tree, question):
     if (tree / ".decision").exists():
         raise ValueError("project already contains a reply")
-    if local(c, binary, tree, "Answer only this decision. Inspect the project without implementing a fix. "
-             "Write only yes, no or open (insufficient evidence) into .decision. Question: " + question):
-        return "open"  # it had its time
-    return answer(tree)
+    import climb
+    try:
+        late = local(c, binary, tree, "Answer only this decision. Inspect the project without implementing a fix. "
+                     "Write only yes, no or open (insufficient evidence) into .decision. Question: " + question)
+    except climb.Infra:
+        if not (tree / ".decision").exists():
+            raise
+        late = None  # it answered before it failed, and that answer stands: asking again could only replace it
+    return "open" if late else answer(tree)
 
 
 def twice(c, work, note):
@@ -209,16 +219,23 @@ def paired(c, cases, part, folder, arms, minimum, deployment):
         with climb.slot(c.lab):
             binary = arms[hashes.index(sha)]
             def check():
-                if (ab.sha256(binary) != sha or not deployment
-                        or ab.serving_id(c.conf["model"], c.conf["effort"]) != deployment):
-                    raise ab.Refused("decision deployment changed")
+                if ab.sha256(binary) != sha:
+                    raise ab.Refused("the binary changed between two decisions")
+                current = ab.serving_id(c.conf["model"], c.conf["effort"])
+                if not current:
+                    raise climb.Infra("cannot verify serving configuration")
+                if current != deployment:
+                    raise Moved("the model server was started again or changed between two decisions")
             def note(error):
                 with open(folder / "failed.jsonl", "a") as f:
                     f.write(json.dumps(dict(binary=sha, error=error)) + "\n")
             if (c.dir / "STOP").exists():  # only before a lookup: a finished answer is always kept
                 raise ab.Refused("stop file found, stopped before the next decision")
             check()
-            answer = twice(c, lambda: lookup(c, binary, tree, question), note) or "open"  # failed twice: no decision came of it
+            def ask():
+                with tempfile.TemporaryDirectory() as tmp:  # a fresh project for each try
+                    return lookup(c, binary, shutil.copytree(tree, Path(tmp) / "project"), question)
+            answer = twice(c, ask, note) or "open"  # failed twice: no decision came of it
             check()
             return answer
     return replay(cases, part, hashes, folder, run, minimum=minimum, early=True)
