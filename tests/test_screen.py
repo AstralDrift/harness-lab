@@ -27,3 +27,35 @@ class Screen(TestCase):
         plan = rule.Plan(batch=24, mode="bundle")
         self.assertEqual(rule.decide(rows, plan)["verdict"], "confirm")
         self.assertEqual(rule.decide(rows, plan, second=True)["verdict"], "promising")
+
+    def test_standalone_experiment_refuses_impossible_plan(self):
+        import ab
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "screen.json"
+            arms = [dict(label=a, binary=a, sha256=a*64) for a in "ab"]
+            exp = dict(name="test", model="m", effort="e", first_job=1, arms=arms,
+                       tasks=list("abcdef")*4, policy=ab.policy(dict(batch=24)))
+            path.write_text(json.dumps(exp))
+            with self.assertRaisesRegex(ab.Refused, "positive threshold"):
+                ab.load(path, path.parent)
+
+    def test_flip_tail_matches_exhaustive_arm_swaps(self):
+        from itertools import product
+        for deltas in product(range(-2, 3), repeat=4):
+            if sum(deltas) > 0:
+                scores = [sum(d*s for d, s in zip(deltas, signs)) for signs in product((-1, 1), repeat=4)]
+                self.assertEqual(rule.flip_tail(deltas), sum(s >= sum(deltas) for s in scores)/len(scores))
+
+    def test_campaign_stops_at_precommitted_budget(self):
+        import random
+        from simulate_bundles import campaign
+        for looks in (1, 3):
+            plan = rule.Plan(batch=24, looks=looks, mode="bundle")
+            for select in (True, False):
+                for seed in range(40):
+                    verdict, pairs = campaign(random.Random(seed), .1, plan, select=select)
+                    self.assertIn(verdict, ("no bundle", "accepted", "inconclusive", "rejected"))
+                    self.assertLessEqual(pairs, 24*(1+select+looks))
+                    self.assertEqual(pairs % 24, 0)
