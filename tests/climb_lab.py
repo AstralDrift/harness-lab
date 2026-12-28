@@ -57,8 +57,8 @@ AB = '''"""The real ab.py, apart from the checks that look at this machine."""
 import os, sys, types
 import ab_real
 ab_real.other_harbor = lambda: os.path.exists(os.environ["CLIMB_TEST"] + "/busy")
-ab_real.serving_id = lambda model, effort: "a"*64
-ab_real.reach = lambda model: None
+ab_real.serving_id = lambda model, effort: ("b" if os.path.exists(os.environ["CLIMB_TEST"] + "/restarted") else "a")*64
+ab_real.reach = lambda model: "no answer from the model" if os.path.exists(os.environ["CLIMB_TEST"] + "/away") else None
 ab_real.unpinned = lambda *a, **k: []
 ab_real.shutil.disk_usage = lambda path: types.SimpleNamespace(free=1e11)
 sys.modules[__name__] = ab_real
@@ -82,6 +82,8 @@ kind, prompt = outcomes.get(job.split("-", 3)[3]) or outcomes["else"]
 if kind == "crash":
     sys.exit(1)
 fake_trials.trial(lab / "jobs", job, task, kind, calls=[fake_trials.call(11, 200, prompt, 0, 0)])
+if kind == "restart":  # a miss, and the model server comes back as another one
+    (here / "restarted").touch()
 if kind == "ungraded":
     trial = next((lab / "jobs" / job).glob("*__*"))
     (trial / "verifier/ctrf.json").unlink()

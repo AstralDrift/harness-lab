@@ -95,7 +95,7 @@ def source(arm):
 def load(path, lab):
     exp = json.loads(Path(path).read_text())
     want = {"name": str, "model": str, "effort": str, "first_job": int, "tasks": list, "arms": list}
-    if set(exp) - {"dataset", "rules", "setup", "purpose", "earlier", "policy", "previous"} != set(want) or any(type(exp[k]) is not t for k, t in want.items()):
+    if set(exp) - {"dataset", "rules", "setup", "purpose", "earlier", "policy", "previous", "retries"} != set(want) or any(type(exp[k]) is not t for k, t in want.items()):
         raise Refused("experiment needs exactly these fields: " + ", ".join(f"{k} ({t.__name__})" for k, t in want.items()))
     if not re.fullmatch(r"[A-Za-z0-9_-]+", exp["name"]):
         raise Refused("name may hold letters, digits, _ and -")
@@ -121,6 +121,8 @@ def load(path, lab):
             paired_rule.validate_schedule(paired_rule.Plan(**exp["policy"]), exp["tasks"], second="previous" in exp)
         except ValueError as e:
             raise Refused(str(e)) from e
+    if "retries" in exp and (type(exp["retries"]) is not int or not 0 <= exp["retries"] <= 5 or {"policy", "rules", "setup"} & set(exp)):
+        raise Refused("retries is a small number, only where no rules set it")
     if "previous" in exp and ("policy" not in exp or not re.fullmatch(r"[a-zA-Z0-9_-]+", exp["previous"])):
         raise Refused("invalid previous batch")
     if "rules" in exp:
@@ -189,6 +191,7 @@ def plan(exp, adapter_sha):
                                   else dict(sha256=arm["sha256"], binary=arm["binary"], adapter_sha256=adapter_sha)), **setup,
                                **(dict(mixed=True) if mixed(exp["arms"]) else {}),
                                **(dict(policy_sha256=rules_hash(exp), retry_limit=exp["policy"]["retries"]) if "policy" in exp else {}),
+                               **(dict(retry_limit=exp["retries"]) if "retries" in exp else {}),
                                **(dict(rules_sha256=rules_hash(exp)) if "rules" in exp else {})))
     return trials
 
@@ -932,7 +935,7 @@ def again(t, row):
     """A trial that the model server or the machine spoiled is run once more, for every harness alike, and the last one counts.
     A gap that the harness made itself (its own effort in a request, a pass that left no trajectory) stays one."""
     if "retry_limit" in t:
-        return row["status"] == "infra" and row.get("spoiled", False) and len(attempts(row)) < t["retry_limit"]
+        return row["status"] == "infra" and row.get("spoiled", False) and sum(not x.get("stopped") for x in [*attempts(row), row]) <= t["retry_limit"]
     return fair(t) and row["status"] == "infra" and row.get("spoiled", False) and sum(not x.get("stopped") for x in [*attempts(row), row]) < TRIES
 
 
@@ -944,7 +947,7 @@ def is_open(row):
 def cut_short(row, jobs):
     """Whether an attempt that this script did not see the end of came to none: it left no result, half of one, one without a verdict
     (Harbor names the first exception, so a stop during the grading may read as the agent's timeout), or one that says it was cancelled."""
-    return fair(row) and row["status"] == "infra" and row.get("spoiled", False) and (
+    return (fair(row) or "retry_limit" in row) and row["status"] == "infra" and row.get("spoiled", False) and (
         row.get("exception") in ("CancelledError", "KeyboardInterrupt") or row["reason"] == "unreadable result.json"
         or row["reason"].startswith("no verifier result") or not any((jobs / row["job"]).glob("*__*/result.json")))
 
@@ -967,7 +970,7 @@ def stop_after():
     return int(text) if text else math.inf
 
 
-def run(exp, trials, state_path, lab, repo, only=None):
+def run(exp, trials, state_path, lab, repo, only=None, *, guard=None):
     """`only`: the pairs to run now, by default all."""
     jobs, gaps, before, ended, most = lab / "jobs", 0, None, 0, stop_after()
     adapter = repo / "arena/harbor/awl_agent.py"
@@ -996,12 +999,17 @@ def run(exp, trials, state_path, lab, repo, only=None):
             if row and (row.get("closed") or (jobs / row["job"]).exists() or (jobs / "proxy" / (row["job"] + ".jsonl")).exists()):
                 seen = row.get("closed")
                 row = refresh(dict(row, closed=True, **({} if seen else full(free(lab)))), jobs)
-                if not seen and cut_short(row, jobs):
+                if not seen and (guard or fair(row)) and cut_short(row, jobs):  # elsewhere a registered limit on tries counts every one
                     row.update(stopped=True, reason=STOPPED)
+                if guard and row["status"] in SCORED and "evidence_hashes" not in row:
+                    # This script was killed while the trial ran, so nobody saw which model server it ended on. It uses up no try.
+                    row.update(blank("infra", "the lab was killed during the trial"), spoiled=True, stopped=True)
                 state[job] = row
                 save(state_path, state)
                 print("have", row["job"], row["status"], flush=True)
                 if not again(t, state[job]):
+                    if guard and guard(job, row):
+                        return
                     continue
             if bad := check(exp, trials, state, lab, adapter.read_text()):
                 raise Refused("\n".join(bad))
@@ -1033,6 +1041,8 @@ def run(exp, trials, state_path, lab, repo, only=None):
                 stamp(row, jobs, started)
                 save(state_path, state)
                 print(json.dumps(dict(row, failed_tests=len(row["failed_tests"]))), flush=True)  # their names stay in the state file
+            if guard and guard(job, row):
+                return
             gaps = gaps + 1 if row["status"] == "infra" else 0
             if gaps == MAX_GAPS:
                 raise Refused(f"{MAX_GAPS} infrastructure gaps in a row; fix the setup, then run again to go on")
