@@ -13,6 +13,10 @@ import isolate
 import misses
 
 
+class Used(ValueError):
+    """The one-use set was asked for this very change before, elsewhere."""
+
+
 def fingerprint(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
@@ -120,7 +124,9 @@ def replay(cases, part, binaries, folder, run, *, minimum=1, max_harm=0, early=F
                 raise ValueError("corrupt decision")
         key = case["answer"]
         counts[grade(answers[0], answers[1], key)] += 1
-        counts["harm"] += int(answers[0] == key and answers[1] != key)
+        # What awl had right must be right with the change, whatever unchanged awl says today: else a change that always gives
+        # one answer passes whenever unchanged awl misses the previous successes too.
+        counts["harm"] += int(answers[1] != key and (answers[0] == key or case["was_right"]))
         counts["pairs"] += 1
         if early and (counts["harm"] > max_harm or counts["fixed"] + len(todo)-i-1 < minimum):
             break
@@ -163,12 +169,11 @@ def answer(tree):
 
 
 def lookup(c, binary, tree, question):
-    import climb
     if (tree / ".decision").exists():
         raise ValueError("project already contains a reply")
     if local(c, binary, tree, "Answer only this decision. Inspect the project without implementing a fix. "
              "Write only yes, no or open (insufficient evidence) into .decision. Question: " + question):
-        raise climb.Infra("a decision was not finished in time")
+        return "open"  # it had its time
     return answer(tree)
 
 
@@ -179,7 +184,10 @@ def paired(c, cases, part, folder, arms, minimum, deployment):
         # One owner per frozen candidate, even across climb restarts and new names. The answers stay here too:
         # a climb whose folder was lost reads them again instead of asking again.
         used = misses.PRIVATE / "used" / hashes[1]
-        bind(used / "owner.json", [str(folder.resolve()), hashes, fingerprint(cases), deployment])
+        try:
+            bind(used / "owner.json", [str(folder.resolve()), hashes, fingerprint(cases), deployment])
+        except ValueError:
+            raise Used("this change was already asked the one-use decisions, in another step or on another model server") from None
         folder = used
     bind(folder / "deployment.json", deployment)
     def run(sha, tree, question):
@@ -190,7 +198,17 @@ def paired(c, cases, part, folder, arms, minimum, deployment):
                         or not deployment or ab.serving_id(c.conf["model"], c.conf["effort"]) != deployment):
                     raise ab.Refused("stopped or decision deployment changed")
             check()
-            answer = lookup(c, binary, tree, question)
+            for attempt in range(2):
+                try:
+                    answer = lookup(c, binary, tree, question)
+                    break
+                except climb.Infra as e:
+                    with open(folder / "failed.jsonl", "a") as f:
+                        f.write(json.dumps(dict(binary=sha, error=str(e))) + "\n")
+                    check()
+                    if problem := ab.reach(c.conf["model"]):
+                        raise climb.Infra(problem) from None  # not awl's fault
+                    answer = "open"  # it failed twice while the model answers: no decision came of it
             check()
             return answer
     return replay(cases, part, hashes, folder, run, minimum=minimum, early=True)

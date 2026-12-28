@@ -11,7 +11,6 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-import ab
 import diffgate
 import hidden
 from score import read_list, verifier_never_ran
@@ -66,7 +65,7 @@ def save(path, data, *, replace=False):
     return path
 
 
-def record(folder, result, note, analysis, lab=ROOT):
+def record(folder, result, note, analysis):
     if result.name != "result.json" or {"tests", "solution"} & set(result.resolve().parts):
         raise ValueError("expected finished Harbor result")
     raw = result.read_bytes()
@@ -89,8 +88,8 @@ def record(folder, result, note, analysis, lab=ROOT):
     key = hashlib.sha256(json.dumps([data.get("id"), task, start]).encode()).hexdigest()
     item = dict(task=task, result_sha256=hashlib.sha256(raw).hexdigest(), **note, **analysis)
     said = view(item)
-    kind = {"dataset": "deepswe"} if data["task_name"].startswith("datacurve/") else {}
-    guard = hidden.Guard(ab.task_folder(kind, lab, task), trial / "verifier")
+    place = Path(json.loads((trial / "config.json").read_text())["task"]["path"])  # the very files this trial was graded with
+    guard = hidden.Guard(place if place.name == task else None, trial / "verifier")
     if guard.blind:
         raise ValueError(guard.blind)
     if any(guard.holds(said[k]) or guard.answered(said[k]) for k in FIELDS[:3]):
