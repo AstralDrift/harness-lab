@@ -5,13 +5,13 @@ awl improves itself here: a missed task gives the cause, the local model changes
 | Rung | What runs | Passes when | Time on the GPU |
 |---|---|---|---|
 | a | awl's build, tests, lint and check | all pass, with up to `--max-repairs` repairs | none, but the writing takes up to 45 min a round |
-| b | saved decisions, unchanged against changed awl: first the development set, then the one-use set | at least `min_fixed` fixed, and nothing turned from right to wrong or open | about 1.5 min per lookup, two per decision |
+| b | saved decisions, unchanged against changed awl: first the development set, then the one-use set | at least `min_fixed` fixed, and every decision that awl had right before is right | about 1.5 min per lookup, two per decision |
 | c | whole runs of the missed tasks, unchanged against changed awl | wins less losses reach `min_wins` | about 17 min per pair |
 | d | the [frozen check](discovery.md): all of list A, then all of list B, which hold solved tasks too | the fixed rule, then a review | about 17 min per pair, up to three looks at B |
 
-Marks are fixed at `init`. A rung ends as soon as its mark is out of reach. A step ends as **fix**, **better odds** (kept for a later bundle), **no difference** or **harm**; **not measured** means that it broke off without an answer: it failed rung a, a trial is missing, or the model server was started again.
+Marks are fixed at `init`. A rung ends as soon as its mark is out of reach. A step ends as **fix**, **better odds** (kept for a later bundle), **no difference** or **harm**; **not measured** means that it broke off without an answer: it failed rung a, a trial is missing, the model server was started again, or the same change used its one-use set before. **Blocked by review** means a gain that the reviewer refused.
 
-After rung d the old and the new awl each repair the same past bugs of awl. A new one that lost a repair is not kept. Otherwise it writes the next change.
+After rung d the old and the new awl each repair the same past bugs of awl. A new one that lost a repair is not kept. Otherwise it writes the next change. `init` proves that those bugs can still be built and that their tests fail.
 
 ## Prepare
 

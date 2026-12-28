@@ -46,7 +46,7 @@ Small numbers from one model: leads, not laws.
 ## Weak points of the loop
 
 - **Few changes will be accepted.** By the simulation in discovery.md a true gain of 10 points is accepted in 14% of campaigns, a gain of 3 points in 2%. That is why better odds are kept for a bundle.
-- **The one-use decisions are used once per frozen change, not once.** Each new change is asked them again, and the history tells the next proposal at which rung the last one ended. Over many steps they turn into development data. Renew them now and then.
+- **The one-use decisions are used once per frozen change, not once.** Each new change is asked them again, and the history tells the next proposal that the decisions stopped the last one, though not which set. Over many steps they turn into development data. Renew them now and then.
 - **The repair check is two old bugs, one try each.** A new awl that misses one of them by bad luck is not kept.
 - Decisions must be put as yes or no, and awl looks them up apart from the work. A change that acts only during a whole run needs `skip`.
 
