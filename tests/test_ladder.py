@@ -1,9 +1,11 @@
 import fcntl
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 from unittest import TestCase
+from unittest.mock import patch
 
 from climb_lab import BRIEF, ClimbCase, TASKS, SECOND, edit, write
 import fake_trials
@@ -197,6 +199,26 @@ class Ladder(ClimbCase):
         self.until("review", "pilot")
         self.assertEqual(self.state("pilot")["gate_repairs"], 1)
         self.assertIn("and act. Fine now.", self.source(1, 2))
+
+    def test_writer_runs_the_checks_while_it_works(self):
+        self.prepare_loop()
+        look = "import subprocess\nseen = subprocess.run(['zig', 'build', 'lint'], capture_output=True, text=True).stderr\n"
+        self.model.codes = [edit("BREAK_LINT", False) + look + "assert 'made-up lint failure' in seen, seen\np.write_text(p.read_text().replace('BREAK_LINT', 'Fine.'))"]
+        self.until("review", "pilot")
+        self.assertEqual(self.state("pilot")["gate_repairs"], 0)
+        self.assertIn("zig build test", self.model.seen[-1][1])
+
+    def test_tools_from_a_personal_folder_come_alone(self):
+        home = self.here / "personal"
+        write(home / "ruff", "#!/bin/sh\necho checked\n", 0o755)
+        write(home / "deploy.sh", "TOKEN=x\n")
+        with patch.dict(os.environ, PATH=f"{home}:{self.here / 'bin'}:{os.environ['PATH']}"):
+            tools = climb.tools(self.here)
+        path, options = climb.isolate.mounts(tools)
+        self.assertIn(str(home / "ruff"), options)
+        self.assertNotIn(str(home), options)
+        argv = climb.isolate.build(["sh", "-c", "ruff; ls /opt/ruff"], etc=climb.isolate.make_etc(self.here / "etc"), tree=self.awl, tools=tools, env={})
+        self.assertEqual(subprocess.run(argv, capture_output=True, text=True).stdout, "checked\nruff\n")
 
     def test_malformed_role_reply_is_asked_again(self):
         self.prepare_loop()

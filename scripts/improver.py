@@ -97,7 +97,8 @@ def write(c, here, prompt, before, run):
                   reply="Return a JSON object mapping each changed relative path to its complete new text, or to null to delete a file you added.")
     def local():
         with climb.slot(c.lab):
-            if decisions.local(c, c.s["ref"]["binary"], tree, prompt, seconds=c.conf["worker_minutes"] * 60, evidence=c.view, run=run, logs=here):
+            if decisions.local(c, c.s["ref"]["binary"], tree, prompt, seconds=c.conf["worker_minutes"] * 60, evidence=c.view, run=run, logs=here,
+                               tools=c.conf["tools"]):
                 raise climb.Rejected(f"the worker timed out: a round has {c.conf['worker_minutes']} minutes")
         return {name: new for name, (_, new) in climb.collect(before, tree).items()}
     changed = exchange(c, "write", f"write-{c.s['round']}", packet, local)
@@ -177,9 +178,10 @@ def grade(c, folder, binary, case):
         before = source.read_text()
         def work():
             shutil.rmtree(project, ignore_errors=True)
-            shutil.copytree(c.tree / "src", project / "src", symlinks=True)
-            return decisions.local(c, binary, project, f"Repair only {name}. Preserve tests. {prompt}",
-                                   seconds=c.conf["worker_minutes"] * 60, logs=folder) or "ended"
+            shutil.copytree(c.tree, project, symlinks=True,
+                            ignore=lambda folder, names: {".git", ".github", "arena"} & set(names) if Path(folder) == c.tree else ())
+            return decisions.local(c, binary, project, f"Repair only {name}. Preserve tests. {prompt} Check with `zig fmt src` and `zig build test`.",
+                                   seconds=c.conf["worker_minutes"] * 60, logs=folder, tools=c.conf["tools"]) or "ended"
         with contextlib.nullcontext() if c.dry else climb.slot(c.lab):
             end = decisions.twice(c, work, lambda error: climb.audit(c, "repair failed", case=name, error=error))
         if end != "ended":

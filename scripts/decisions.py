@@ -141,10 +141,10 @@ def replay(cases, part, binaries, folder, run, *, minimum=1, max_harm=0, early=F
     return counts
 
 
-def local(c, binary, tree, prompt, *, seconds=300, evidence=None, run=None, logs=None, stand_in=None):
+def local(c, binary, tree, prompt, *, seconds=300, evidence=None, run=None, logs=None, stand_in=None, tools=None):
     """Run one awl on a disposable project. It sees that and the `evidence` folder, if any. The caller owns the model slot.
     `run`: its name in the proxy's request log. `logs`: a folder that keeps what it printed. `stand_in`: Python to run in a dry run
-    in place of awl, in the same box, with no model behind the relay.
+    in place of awl, in the same box, with no model behind the relay. `tools`: awl's build tools, for a run that changes awl's source.
     Returns "timed out" or None. A failed run raises Infra, so that the climb tries again and stops after a few."""
     import climb
     with tempfile.TemporaryDirectory() as tmp:
@@ -154,10 +154,10 @@ def local(c, binary, tree, prompt, *, seconds=300, evidence=None, run=None, logs
         env = dict(AWL_URL=f"http://127.0.0.1:{isolate.PORT}", AWL_MODEL=c.conf["model"], AWL_KEY="local",
                    AWL_REASONING=c.conf["effort"], AWL_MAX_TOKENS="0", AWL_DEADLINE=str(seconds-20), AWL_MODE="auto", AWL_SANDBOX="off",
                    AWL_NETWORK="off", AWL_AGY="off", AWL_MCP="off", AWL_ACCOUNTS="off", XDG_STATE_HOME="/state",
-                   XDG_CONFIG_HOME="/state/config")
+                   XDG_CONFIG_HOME="/state/config", **(climb.ZIG if tools else {}))
         with isolate.Relay(home / "relay", None if c.dry else os.environ["HLAB_PROXY"], run or "lookup-" + uuid.uuid4().hex):
             argv = isolate.worker(["/usr/bin/python3", "-c", stand_in or "pass"] if c.dry else ["/opt/awl", "-p", prompt], etc=c.dir / "etc", tree=tree, evidence=evidence or home / "empty",
-                                  state=home / "state", relay_dir=home / "relay", binary=binary, env=env)
+                                  state=home / "state", relay_dir=home / "relay", binary=binary, env=env, tools=tools)
             err = (logs or home) / "worker.log"
             code, why = isolate.run(argv, timeout=seconds, out=(logs or home) / "answer.md", err=err,
                                     poll=None if c.dry else lambda: "slot" if ab.other_harbor() else None)

@@ -65,20 +65,25 @@ def _box(etc, env):
     return argv
 
 
-def worker(command, *, etc, tree, evidence, state, relay_dir, binary, env):
+def mounts(tools):
+    """(PATH, bwrap options) for `tools`: {name: (folder, path of its program's folder inside it)}, or (one program file, ".")."""
+    path = ":".join([*(f"/opt/{n}/{sub}".rstrip("/.") for n, (_, sub) in tools.items()), "/usr/bin", "/bin"])
+    return path, [x for name, (folder, _) in tools.items() for x in ("--ro-bind", str(folder), f"/opt/{name}/{name}" if Path(folder).is_file() else f"/opt/{name}")]
+
+
+def worker(command, *, etc, tree, evidence, state, relay_dir, binary, env, tools=None):
     """`command` runs in /work/awl. It can write there, in /state (its own session files) and in a private /tmp."""
-    return [*_box(etc, env), "--unshare-user", "--disable-userns", "--bind", str(tree), "/work/awl", "--ro-bind", str(evidence), "/work/evidence",
+    path, programs = mounts(tools or {})
+    return [*_box(etc, {**env, "PATH": path}), *programs, "--unshare-user", "--disable-userns", "--bind", str(tree), "/work/awl", "--ro-bind", str(evidence), "/work/evidence",
             "--bind", str(state), "/state", "--ro-bind", str(relay_dir), "/relay", "--ro-bind", str(binary), "/opt/awl",
             "--ro-bind", str(Path(__file__).resolve()), "/opt/isolate.py", "--chdir", "/work/awl", "--",
             "/usr/bin/python3", "-I", "/opt/isolate.py", "inner", "/relay/sock", str(PORT), "--", *command]
 
 
 def build(command, *, etc, tree, tools, env, git="--ro-bind"):
-    """`tools`: {name: (folder, path of its program's folder inside it)}. Nested sandboxes stay possible: awl's own check uses one."""
-    argv = _box(etc, {**env, "PATH": ":".join(f"/opt/{n}/{sub}".rstrip("/.") for n, (_, sub) in tools.items()) + ":/usr/bin:/bin"})
-    for name, (folder, _) in tools.items():
-        argv += ["--ro-bind", str(folder), f"/opt/{name}"]
-    return [*argv, "--bind", str(tree), "/work/awl", git, str(tree / ".git"), "/work/awl/.git", "--chdir", "/work/awl", "--", *command]
+    """`tools`: as for mounts(). Nested sandboxes stay possible: awl's own check uses one."""
+    path, programs = mounts(tools)
+    return [*_box(etc, {**env, "PATH": path}), *programs, "--bind", str(tree), "/work/awl", git, str(tree / ".git"), "/work/awl/.git", "--chdir", "/work/awl", "--", *command]
 
 
 def supervisor(command, *, view, at, hide):
