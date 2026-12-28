@@ -175,12 +175,17 @@ def grade(c, folder, binary, case):
     with tempfile.TemporaryDirectory() as tmp:
         project = Path(tmp) / "work"
         climb.restore(c.tree, BASE, None)
-        shutil.copytree(c.tree, project, symlinks=True, ignore=lambda folder, names: {".git", ".github", "arena"} & set(names) if Path(folder) == c.tree else ())
-        before = (project / name).read_text()
+        before = source.read_text()
+        def work():
+            shutil.rmtree(project, ignore_errors=True)
+            shutil.copytree(c.tree, project, symlinks=True,
+                            ignore=lambda folder, names: {".git", ".github", "arena"} & set(names) if Path(folder) == c.tree else ())
+            return decisions.local(c, binary, project, f"Repair only {name}. Preserve tests. {prompt} Check with `zig fmt src` and `zig build test`.",
+                                   seconds=c.conf["worker_minutes"] * 60, logs=folder, tools=c.conf["tools"]) or "ended"
         with contextlib.nullcontext() if c.dry else climb.slot(c.lab):
-            if why := decisions.local(c, binary, project, f"Repair only {name}. Preserve tests. {prompt} Check with `zig fmt src` and `zig build test`.",
-                                      seconds=c.conf["worker_minutes"] * 60, logs=folder, tools=c.conf["tools"]):
-                return why
+            end = decisions.twice(c, work, lambda error: climb.audit(c, "repair failed", case=name, error=error))
+        if end != "ended":
+            return end or "awl failed"
         try:
             if (project / "src").is_symlink():
                 return "scope"
