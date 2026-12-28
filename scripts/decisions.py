@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 
 import ab
+import diffgate
 import isolate
 import misses
 
@@ -30,7 +31,30 @@ def snapshot(root):
     return fingerprint(files)
 
 
-def freeze(cases):
+def graded(project, place):
+    """Whether the project holds every long line of one file of the task's tests or solution (of a patch, every line it adds)."""
+    have = {line.strip() for p in project.rglob("*") if p.is_file() for line in p.read_text(errors="replace").splitlines()}
+    for part in ("tests", "solution"):
+        for p in (place / part).rglob("*"):
+            lines = p.read_text(errors="replace").splitlines() if p.is_file() else ()
+            if p.suffix in (".patch", ".diff"):
+                lines = [x[1:] for x in lines if x.startswith("+") and not x.startswith("+++")]
+            long = {x.strip() for x in lines if len(x.strip()) >= 20}
+            if long and long <= have:
+                return True
+    return False
+
+
+def question(text, task):
+    """awl under test reads this, and nobody who changes awl does. So it may name code of the project, but no task or benchmark."""
+    if (not isinstance(text, str) or not 10 <= len(text.strip()) <= 2000 or "\0" in text
+            or diffgate.task_pattern({task} | misses.reserved()).search(text) or diffgate.BENCHMARK.search(text)):
+        raise ValueError("a question has 10 to 2000 characters and names no task or benchmark")
+    return text.strip()
+
+
+def freeze(cases, place):
+    """`place`: a task's name to its folder in the dataset, for the check that no grader file is in the project."""
     splits = {}
     out = []
     for case in cases:
@@ -43,11 +67,16 @@ def freeze(cases):
         if type(case["was_right"]) is not bool or case["answer"] not in ("yes", "no"):
             raise ValueError("expected original correctness and private binary answer")
         project = Path(case["project"]).resolve()
-        out.append(dict(case, project=str(project), snapshot=snapshot(project),
-                        question=misses.plain(case["question"], [task])))
+        seen = snapshot(project)
+        if graded(project, place(task)):
+            raise ValueError("the project holds a file of the task's tests or solution: export it as it was before the work")
+        out.append(dict(case, project=str(project), snapshot=seen, question=question(case["question"], task)))
     for part in ("dev", "once"):
-        if {x["was_right"] for x in out if x["split"] == part} != {True, False}:
+        keys = {right: {x["answer"] for x in out if x["split"] == part and x["was_right"] is right} for right in (True, False)}
+        if not keys[True] or not keys[False]:
             raise ValueError("both sets need previous successes and mistakes")
+        if any(keys[True] == {key} for key in keys[False]):
+            raise ValueError("always giving one answer would pass: each set needs a previous success with the other answer")
     return out
 
 
@@ -100,45 +129,58 @@ def replay(cases, part, binaries, folder, run, *, minimum=1, max_harm=0, early=F
     return counts
 
 
-def local(c, binary, tree, prompt, output, *, seconds=300):
-    """The caller owns the model slot. Only the disposable project is visible."""
+def local(c, binary, tree, prompt, *, seconds=300):
+    """Run one awl on a disposable project, the only thing it sees. The caller owns the model slot.
+    Returns "timed out" or None. A failed run raises Infra, so that the climb tries again and stops after a few."""
+    import climb
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
         for name in ("state", "empty"):
             (home / name).mkdir()
         env = dict(AWL_URL=f"http://127.0.0.1:{isolate.PORT}", AWL_MODEL=c.conf["model"], AWL_KEY="local",
-                   AWL_REASONING=c.conf["effort"], AWL_DEADLINE=str(seconds-20), AWL_MODE="auto", AWL_SANDBOX="off",
+                   AWL_REASONING=c.conf["effort"], AWL_MAX_TOKENS="0", AWL_DEADLINE=str(seconds-20), AWL_MODE="auto", AWL_SANDBOX="off",
                    AWL_NETWORK="off", AWL_AGY="off", AWL_MCP="off", AWL_ACCOUNTS="off", XDG_STATE_HOME="/state",
                    XDG_CONFIG_HOME="/state/config")
         with isolate.Relay(home / "relay", os.environ["HLAB_PROXY"], "lookup-" + uuid.uuid4().hex):
             argv = isolate.worker(["/opt/awl", "-p", prompt], etc=c.dir / "etc", tree=tree, evidence=home / "empty",
                                   state=home / "state", relay_dir=home / "relay", binary=binary, env=env)
-            code, why = isolate.run(argv, timeout=seconds, out=home / "stdout", err=home / "stderr")
-            if code or why:
-                raise ab.Refused("local work interrupted or failed")
-        if output:
-            return output(tree)
+            code, why = isolate.run(argv, timeout=seconds, out=home / "stdout", err=home / "stderr",
+                                    poll=lambda: "slot" if ab.other_harbor() else None)
+            if why == "slot":
+                raise climb.Busy("another harbor run started, so awl was stopped. Its work is redone later")
+            if code:
+                raise climb.Infra(f"awl exited with {code}: " + climb.one_line(c.clean((home / "stderr").read_text(errors="replace")[-400:])))
+            return why
+
+
+def answer(tree):
+    """A run that ended without a clear answer left the question open. That never helps a change: only a right answer counts."""
+    file = tree / ".decision"
+    if file.is_symlink() or not file.is_file() or file.stat().st_size > 64:
+        return "open"
+    word = file.read_text(errors="replace").strip().rstrip(".").lower()
+    return word if word in ("yes", "no") else "open"
 
 
 def lookup(c, binary, tree, question):
-    def read(project):
-        file = project / ".decision"
-        if file.is_symlink() or not file.is_file() or file.stat().st_size > 32:
-            raise ValueError("missing decision")
-        return file.read_text().strip()
+    import climb
     if (tree / ".decision").exists():
         raise ValueError("project already contains a reply")
-    return local(c, binary, tree, "Answer only this decision. Inspect the project without implementing a fix. "
-                 "Write only yes, no or open (insufficient evidence) into .decision. Question: " + question, read)
+    if local(c, binary, tree, "Answer only this decision. Inspect the project without implementing a fix. "
+             "Write only yes, no or open (insufficient evidence) into .decision. Question: " + question):
+        raise climb.Infra("a decision was not finished in time")
+    return answer(tree)
 
 
 def paired(c, cases, part, folder, arms, minimum, deployment):
     import climb
     hashes = [ab.sha256(path) for path in arms]
     if part == "once":
-        # One owner per frozen candidate, even across climb restarts and new names.
-        bind(misses.PRIVATE / "used" / (hashes[1] + ".json"),
-             [str(folder.resolve()), hashes, fingerprint(cases), deployment])
+        # One owner per frozen candidate, even across climb restarts and new names. The answers stay here too:
+        # a climb whose folder was lost reads them again instead of asking again.
+        used = misses.PRIVATE / "used" / hashes[1]
+        bind(used / "owner.json", [str(folder.resolve()), hashes, fingerprint(cases), deployment])
+        folder = used
     bind(folder / "deployment.json", deployment)
     def run(sha, tree, question):
         with climb.slot(c.lab):
