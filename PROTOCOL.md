@@ -56,6 +56,22 @@ A harness is ahead of another on a shared task list when its task-mean is higher
 
 A tie is the honest call when the two means are close and the scorecard does not contain a paired comparison. The board calls a tie when a paired bootstrap interval on the difference covers 0, then groups from the top because a tie is not transitive. Compute that only for a full cell, and only if you write down the method. A light result is one attempt, so it cannot separate a harness gap from rerun noise. The board's rerun flip rate is how often two attempts of the same harness disagree. A one-attempt lead is not that comparison.
 
+## What a comparison can answer
+
+Pick the question before the run. Changing the model and the harness together cannot say which of them made the difference.
+
+| Question | Hold fixed | Vary |
+| --- | --- | --- |
+| Does a feature help? | Binary, adapter, model, sampling, tasks and limits | One setting |
+| Which harness is better for this model? | Model and serve, tasks, time limit, network | The harness, with its own prompts, tools and defaults |
+| How good is a product as it ships? | Tasks and grading | The product, with its own model and defaults |
+
+Account for every attempt:
+
+- Beside the board score, give the solves over all started attempts, and how many planned ones never started.
+- Give the pairs that were gained and lost, not only both totals. With 19 of 24 solved on either side, one pair may be gained and one lost.
+- Give the cost of all attempts and of the complete pairs separately. What was not recorded is unknown, not zero.
+
 ## Board history that this project does not replay
 
 The method page records corrections on Ripple-65B-Preview, Flint's overloaded servers, agents that kept working after the time limit, and parser changes. Those are inequalities inside the published board. Harbor on this machine ends the agent phase at the task timeout, but the agent process can keep calling the model in the container while the verifier runs. Each cell uses one server. Do not re-run a local trial to imitate those corrections. If an agent is still calling the model while the verifier runs, that trial is invalid and the card says so. `score.py` lists the calls. Pass the trial name to `--invalid` to drop it.
@@ -92,44 +108,3 @@ Then release, and do the next full run on the new version.
 From the December 20 RC follow-up, development runs default to `HLAB_CPU=host`. Harbor 0.24.0 passes `--cpus ignore` to the Docker backend so parallel builds can use the CPUs available to the host. A single-threaded program may still occupy just one logical CPU. Keep one concurrent model trial. Memory, GPU, network and task deadlines retain their existing settings. Use `HLAB_CPU=task` to restore the dataset CPU limits. Keep the policy fixed across arms and repetitions. `score.py --ref` gives no verdict when it differs. Historical W1 and tuning results used the task limits.
 
 The wide20 rc-fbc08cb run crossed the policy change. Pi began at task limits, and regex-chess received 32 CPUs partway through. The awl stage uses host CPUs. Treat it as diagnostic. Do not infer a relative speed advantage from that pair.
-
-## Independent harness comparisons
-
-Use this companion report beside the existing board score and experiment ledger. It does not change either verdict. Pick the question before looking at outcomes.
-
-| Question | Hold fixed | Vary |
-| --- | --- | --- |
-| Does a feature help? | Binary, adapter, model, sampling, task schedule and budgets | One documented setting |
-| Which harness helps this model? | Model and serve, task inputs, time limit, network and tool access | Harness with its own prompts, tools and defaults |
-| How well does a product work out of the box? | Task and verification criteria | Product including its model and defaults |
-
-Keep product results separate when a common model cannot be used. Run a matched-settings diagnostic separately from a shipped-default comparison. Record an unsupported setting as such. Changing the model and harness together cannot identify the cause of a gain.
-
-### Before the run
-
-Freeze the candidate and control, planned task and repeat IDs, order seed, exclusions with reasons, retry policy and primary outcome. In a local comparison balance which arm goes first across tasks. Alternate the two arms within a pair, one at a time. Run identical builds against each other first to estimate noise. Keep discovery and confirmation tasks disjoint. Do not tune on confirmation results.
-
-Keep a private manifest with these fields alongside the raw results. Use opaque task IDs in public summaries.
-
-| Group | Record |
-| --- | --- |
-| Identity | Lab revision, harness revision and binary digest, adapter pin, dataset revision, task split digest, verifier version |
-| Environment | CPU, memory, OS, accelerator, inference engine, model revision and quantization, slot count, cache policy, cold or warm process |
-| Effective settings | Effort, sampling, seed if supported, loaded context, reply cap, tools, permissions, timeout and network checks with evidence |
-| Attempt | Run, pair, task, arm, repeat and retry IDs, start and end, status, verifier result, error class, trace reference, calls, tokens and elapsed time |
-
-Record observed settings alongside requested ones. If network isolation was configured but never verified, report it as unverified. Omit credentials, private paths and private task content from shared output.
-
-### Account for every attempt
-
-Reconcile the schedule with the observed attempts before pairing. Mark missing jobs, interrupted trials, setup errors, agent errors, timeouts and verifier errors separately. A retry keeps its own identity and cost. Report planned slots, started attempts, completed attempts and matched pairs. Show verified successes over all started attempts beside the board score. Show how many planned slots never started. Leave a ratio unknown if its denominator is unavailable or zero.
-
-Report both directions of a paired change. If each arm solves 19 of 24 but each alone solves one, the candidate retained 18 of the control's 19 solves. Report costs for all attempts and for matched pairs separately. Include background and delegated requests once. When only aggregate ledger data survives, flag missing attempt costs. Resample tasks with all repeats together for uncertainty across tasks. Report effect size, sample size and interval. Repeat on fresh tasks before making a general claim.
-
-### Timing and the overhead target
-
-Start a monotonic clock before launch and stop after exit and output collection. Use nanoseconds internally. Partition that same interval at complete request receipt and response writes, keeping endpoint service time separate from the next turn. Report median and tails by turn index, sample count, failures, and the first run separately. A loopback run measures the client, OS, tool and local responder together.
-
-For a live trace, map queue, inference, transport, required tool execution, local orchestration and unknown time onto the critical path. Use server evidence for queue and inference. Do not subtract timestamps across unsynchronized clocks. Count overlapping work once, for example a summary hidden entirely behind a longer tool call adds no elapsed time but still consumes tokens. Without aligned boundaries leave that segment unallocated.
-
-Report measured harness time H, unknown time U and elapsed time T. The harness share lies between H/T and (H+U)/T when the remaining time is attributed. A 10 s run permits 1 ms at 0.01%. With 0.7 ms of measured overhead and 0.6 ms unknown, the interval is 0.007% to 0.013%, so the target is unresolved. Never use a rounded remainder alone to claim a pass.

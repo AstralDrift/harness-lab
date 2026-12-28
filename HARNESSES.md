@@ -22,5 +22,3 @@ Reserve four-way runs for release comparisons that need all four. Compare resolv
 - OpenHands SDK 1.62.0 had 45 requests end in status 599 within 26 ms, with no reply from the gateway. Qwen Code had used the same proxy without errors a minute earlier. The cause is unresolved. See [its file](prompts/harnesses/openhands-sdk.md).
 
 Keep these jobs out of the comparison. No automatic upgrades or Harbor patches.
-
-For matched-model, shipped-default and product comparisons, use the [independent comparison protocol](PROTOCOL.md#independent-harness-comparisons).
