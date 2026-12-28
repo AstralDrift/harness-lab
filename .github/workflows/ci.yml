@@ -37,3 +37,39 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 # this machine is thrown away after the run
       - name: Tests
         run: ${{ matrix.run }}
+
+  # research/: the sets that run awl need a built one. awl's main, so that a change there which breaks a case shows here
+  research:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      AWL_REPO: ${{ github.workspace }}/cache/awl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AstralDrift/awl
+          path: cache/awl
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          working_directory: cache/awl
+          install_args: zig
+      - name: Bubblewrap, which Ubuntu 24.04 lets nobody use without this
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update -q
+          sudo apt-get -o Acquire::Retries=5 install -yq bubblewrap ripgrep
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 # this machine is thrown away after the run
+      - name: Build awl
+        working-directory: cache/awl
+        run: zig build -Doptimize=ReleaseSmall
+      - name: Statistics
+        run: python3 research/test_stats.py
+      - name: Judge cases (stand-in judges with known mistakes)
+        run: python3 research/test_judge.py
+      - name: Gap cases (scripted runs, the report, two arms through awl)
+        run: python3 research/test_gaps.py "$AWL_REPO/zig-out/bin/awl"
+      - name: Fleet cases (every one can be set up, failed and solved)
+        run: python3 research/fleet/run.py --selftest

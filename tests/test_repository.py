@@ -123,6 +123,8 @@ class Repository(TestCase):
         for p in ROOT.rglob("*.md"):
             if {"cache", "jobs", "climbs", "filled"} & set(p.relative_to(ROOT).parts):
                 continue
+            if any(p.is_relative_to(ROOT / "research" / x) for x in ("notes", "ablation")) or p == ROOT / "research/LOG.md":
+                continue  # records from awl, kept as written: they name awl's files of that time
             text = p.read_text()
             for link in re.findall(r"\]\((?!https?:|#)([^)#\s]+)", text):
                 self.assertTrue((p.parent / link).exists(), f"{p.name}: {link}")

@@ -1,6 +1,6 @@
 # Harness levers
 
-Ordered by expected payoff on a local reasoning model with one slot. Each lever lists what it changes and the evidence so far. Evidence comes from awl's `arena/LOG.md` (dated rows) unless it says otherwise. Add a line to a lever after every verdict: date, cell, tier, numbers, verdict.
+Ordered by expected payoff on a local reasoning model with one slot. Each lever lists what it changes and the evidence so far. Evidence comes from `research/LOG.md` (dated rows) unless it says otherwise. Add a line to a lever after every verdict: date, cell, tier, numbers, verdict.
 
 "General" levers apply to any harness. "awl" levers name awl settings.
 
@@ -50,5 +50,5 @@ The most common local failure is a run that stops early or leaves a sibling bug.
   - 2026-12-22, same cell, 8 pairs on 6 tasks: cost up 55%, solves 7 against 6. Rejected, no cost saving shown: the 95% interval reaches 0 (`literal041`).
 
 - **Less but better text.**
-  - 2026-12-09: AGENTS.md and PLAN.md at three sizes. See awl's `arena/notes/2026-11-01-less-but-better.md`.
+  - 2026-12-09: AGENTS.md and PLAN.md at three sizes. See `research/notes/2026-11-01-less-but-better.md`.
   - The facts-only system prompt passed 26/40 on Terminal-Bench 2.0, like the old prompt, with three more timeouts.

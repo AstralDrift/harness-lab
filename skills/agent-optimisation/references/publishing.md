@@ -24,7 +24,7 @@ One lever: <lever>. <one sentence on what changed>.
 Claim: lower cost, or a higher solve rate on the confirm list. Never both from one development run.
 
 ## Checks
-- T0: zig build check, zig build lint, tests/attribution.sh, arena/run.py t0: pass
+- T0: zig build check, zig build lint, tests/attribution.sh, tests/verify.sh: pass
 - Integrity: <n> new passes read; <n> flagged
 - Report: `scripts/ab.py report` output (attached)
 

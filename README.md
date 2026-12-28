@@ -132,6 +132,7 @@ Checked 2026-12-19, while writing this project. Re-check before a run. Do not tr
 - `compose/gateway-net.yaml.in` — the Harbor overlay that puts task containers on the gateway's network, where the proxy runs. `compose/offline-net.yaml.in` is the one for offline tasks: proxy only.
 - `scripts/` — the check before a run (`ready.py`), proxy, runners (`local-llm.sh` for the public local model board's setup), scorer, paired experiments, targets, task splits and ledger.
 - `scorecard/experiments.jsonl` — the experiment ledger.
+- `research/` — awl's earlier log of experiments and three small test sets of its behaviour ([research/README.md](research/README.md)).
 - `AGENTS.md` — what an agent working here must know. `CLAUDE.md` and `GEMINI.md` point to it.
 - `skills/agent-optimisation/` — the climb procedure and its references.
 - `loop.md` — start the self-improvement loop, from a missed task to an accepted change.
