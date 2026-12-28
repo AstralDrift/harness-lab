@@ -49,7 +49,7 @@ def entry(name, hypothesis, rows, ref, planned, model, effort, price, confirm=()
     else:
         if retain or len(rows) != planned or planned != 2 * policy["batch"]:
             raise ab.Refused("invalid paired batch")
-        if any(len(ab.attempts(r)) > policy["retries"] or r.get("retries", 0) for r in rows):
+        if any(sum(not x.get("stopped") for x in ab.attempts(r)) > policy["retries"] or r.get("retries", 0) for r in rows):
             raise ab.Refused("retry limit exceeded")
         if first and ab.deployment(rows) != first.get("deployment"):
             rows = [dict(r, verified=False) for r in rows]
