@@ -132,13 +132,13 @@ def add(path, line):
 
 
 def show(lines):
-    out = ["| Finished | Experiment | Tasks | Pairs | Solves | Cost | Change | Verdict | Reason |", "|---|---|---:|---:|---:|---:|---:|---|---|"]
+    out = ["| Finished | Experiment | Tasks | Pairs | Solves | Gained / lost | Cost | Change | Verdict | Reason |", "|---|---|---:|---:|---:|---:|---:|---:|---|---|"]
     for x in lines:
         a, b = x["reference"]["label"], x["candidate"]["label"]
         change = f"{100 * (x['cost'][b] / x['cost'][a] - 1):+.0f}%" if x["cost"][a] else "-"
         rule = x.get("rule", "retention-v1" if x.get("retain_solves") else "cost-v1")
         out.append(f"| {x['finished']} | {x['name']} [{rule}]: {b} against {a} | {len(x['tasks'])} | {x['pairs']} | {x['solves'][a]} / {x['solves'][b]} "
-                   f"| {x['cost'][a]:.0f} / {x['cost'][b]:.0f} | {change} | {x['verdict']} | {x['reason']} |")
+                   f"| {x['won']} / {x['lost']} | {x['cost'][a]:.0f} / {x['cost'][b]:.0f} | {change} | {x['verdict']} | {x['reason']} |")
     run = 0
     for x in lines:  # "repeat" and "confirm" are no answer yet: they neither count nor reset
         run = 0 if x["verdict"] == "accepted" else run + (x["verdict"] == "rejected")

@@ -147,7 +147,9 @@ class Ledger(TestCase):
     def test_show_and_plateau(self):
         last = lambda *verdicts: ledger.show([self.line(str(i), v) for i, v in enumerate(verdicts)]).splitlines()[-1]
         self.assertEqual(ledger.show([self.line("one", "accepted")]).splitlines()[2],
-                         "| 1970-01-07 | one [cost-v1]: new against old | 6 | 6 | 6 / 6 | 60 / 36 | -40% | accepted | lower cost, no solve claim: pairs won 0, lost 0 |")
+                         "| 1970-01-07 | one [cost-v1]: new against old | 6 | 6 | 6 / 6 | 0 / 0 | 60 / 36 | -40% | accepted | lower cost, no solve claim: pairs won 0, lost 0 |")
+        swapped = dict(self.line("one", "accepted"), won=1, lost=2)  # totals alone can hide pairs that changed sides
+        self.assertIn("| 6 / 6 | 1 / 2 |", ledger.show([swapped]))
         self.assertEqual(last("rejected", "accepted", "rejected", "repeat", "rejected"),
                          "2 rejected in a row since the last accepted change. Plateau at 3.")
         self.assertEqual(last("accepted", "rejected", "rejected", "rejected"),
