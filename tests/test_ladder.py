@@ -87,6 +87,22 @@ class Ladder(ClimbCase):
             self.ok("next", "pilot")
         self.assertFalse(self.model.codes)
 
+    def test_dry_run_climbs_every_rung_and_changes_nothing(self):
+        self.prepare_loop()
+        self.model.reviews.clear()
+        before = (self.lab / "climbs/pilot/state.json").read_bytes()
+        out = self.ok("loop", "pilot", "--dry-run")
+        at = [out.index(x) for x in ("gate: gate passed", "development decisions passed", "next: paired missed tasks", "paired misses passed",
+                                     "decide: a first success", "decide: step 1 accepted")]
+        self.assertEqual(at, sorted(at))
+        self.assertEqual((self.lab / "climbs/pilot/state.json").read_bytes(), before)
+        self.assertEqual((self.model.seen, self.ran()), ([], []))
+        self.assertFalse((self.lab / "climbs/private/used").exists(), "a dry run used up the one-use set")
+        dry = self.lab / "climbs/pilot/dry"
+        counts = json.loads(next(dry.glob("used/*/summary.json")).read_text())
+        self.assertEqual((counts["fixed"], counts["kept_right"], counts["harm"]), (1, 2, 0))
+        self.assertEqual([json.loads(p.read_text())["gates"] for p in dry.glob("repairs/*/*/summary.json")], [["unchanged"]] * 2)
+
     def test_all_rungs_and_resume(self):
         self.prepare_loop()
         self.model.codes = [edit(), passing()[0], "import time\ntime.sleep(60)"]

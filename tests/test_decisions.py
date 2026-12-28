@@ -118,7 +118,7 @@ class Replay(TestCase):
         def lookup(c, binary, tree, question):
             asked.append(binary)
             return "yes"
-        c = SimpleNamespace(lab=self.home, dir=self.home / "climb", conf=dict(model="m", effort="e"))
+        c = SimpleNamespace(lab=self.home, dir=self.home / "climb", conf=dict(model="m", effort="e"), dry=False)
         with (patch.object(d.misses, "PRIVATE", self.home / "private"), patch.object(d, "lookup", lookup),
               patch.object(d.ab, "serving_id", lambda *a: "a"), patch.object(climb, "slot", lambda lab: contextlib.nullcontext())):
             run = lambda folder: d.paired(c, self.freeze(self.cases), "once", self.home / folder, arms, 1, "a")
@@ -135,14 +135,14 @@ class Replay(TestCase):
         arms = [self.home / x for x in ("old", "new")]
         for x in arms:
             x.write_text(x.name)
-        c = SimpleNamespace(lab=self.home, dir=self.home / "climb", conf=dict(model="m", effort="e"))
+        c = SimpleNamespace(lab=self.home, dir=self.home / "climb", conf=dict(model="m", effort="e"), dry=False)
         with (patch.object(d, "local", local), patch.object(d.ab, "serving_id", serving if callable(serving) else lambda *a: serving), patch.object(d.ab, "reach", lambda model: None),
               patch.object(climb, "slot", lambda lab: contextlib.nullcontext())):
             return d.paired(c, self.freeze(self.cases), "dev", self.home / folder, arms, 1, "a")
 
     def test_an_answer_given_before_a_crash_stands(self):
         asked = []
-        def local(c, binary, tree, prompt):
+        def local(c, binary, tree, prompt, **kw):
             asked.append(binary.name)
             (tree / ".decision").write_text("yes" if binary.name == "old" else "no")
             if binary.name == "new":
@@ -153,7 +153,7 @@ class Replay(TestCase):
     def test_an_answer_is_not_asked_again_when_the_machine_hiccups(self):
         for i, stopped in enumerate((False, True)):
             asked, away = [], []
-            def local(c, binary, tree, prompt):
+            def local(c, binary, tree, prompt, **kw):
                 asked.append(binary.name)
                 (tree / ".decision").write_text("yes" if binary.name == "old" else "no")
                 if binary.name == "new" and stopped:
@@ -165,7 +165,7 @@ class Replay(TestCase):
 
     def test_a_server_that_died_is_not_an_open_answer(self):
         tries = []
-        def local(c, binary, tree, prompt):
+        def local(c, binary, tree, prompt, **kw):
             tries.append(1)
             raise climb.Infra("awl exited with 1")
         with self.assertRaisesRegex(climb.Infra, "serving"):  # the proxy still answers, and the engine behind it is gone
@@ -174,7 +174,7 @@ class Replay(TestCase):
 
     def test_each_try_gets_a_fresh_project(self):
         seen = []
-        def local(c, binary, tree, prompt):
+        def local(c, binary, tree, prompt, **kw):
             seen.append((tree / "source").read_text())
             (tree / "source").write_text("half done")
             raise climb.Infra("awl exited with 1")
@@ -191,7 +191,7 @@ class Replay(TestCase):
         arms = [self.home / x for x in ("old", "new")]
         for x in arms:
             x.write_text(x.name)
-        c = SimpleNamespace(lab=self.home, dir=self.home / "climb", conf=dict(model="m", effort="e"))
+        c = SimpleNamespace(lab=self.home, dir=self.home / "climb", conf=dict(model="m", effort="e"), dry=False)
         c.dir.mkdir()
         asked = []
         def lookup(c, binary, tree, question):
@@ -213,9 +213,9 @@ class Replay(TestCase):
         arms = [self.home / x for x in ("old", "new")]
         for x in arms:
             x.write_text(x.name)
-        c = SimpleNamespace(lab=self.home, dir=self.home / "climb", conf=dict(model="m", effort="e"))
+        c = SimpleNamespace(lab=self.home, dir=self.home / "climb", conf=dict(model="m", effort="e"), dry=False)
         keys = iter(("yes", "yes", "no"))  # what unchanged awl says: right each time
-        def local(c, binary, tree, prompt):
+        def local(c, binary, tree, prompt, **kw):
             if binary == arms[1]:
                 raise climb.Infra("awl exited with 9")
             (tree / ".decision").write_text(next(keys))
