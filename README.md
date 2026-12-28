@@ -1,6 +1,6 @@
 # harness-lab
 
-A coding agent is a model plus a harness: the program that gives the model its tools, its prompt and its memory. This lab makes one harness, [awl](https://github.com/AstralDrift/awl), solve the same tasks for fewer tokens without losing solves. The model stays the same, Muse Glimmer 1.5 on one graphics card. Each idea is one change to awl, measured against the version before it on the same Terminal-Bench tasks, and kept only if it wins twice, on different tasks.
+A coding agent is a model plus a harness: the program that gives the model its tools, its prompt and its memory. This lab makes one harness, [awl](https://github.com/AstralDrift/awl), solve more tasks, using cost and elapsed time to break ties. The model stays the same, Muse Glimmer 1.5 on one graphics card. Each idea is one change to awl, measured against the version before it on the same Terminal-Bench tasks, and kept only if it wins twice, on different tasks.
 
 ## Result so far
 
@@ -25,6 +25,48 @@ It goes through what a run needs: Docker and Compose, Harbor, the model's gatewa
 - **From awl:** its sandbox hides Docker and the network from the model's commands, so no benchmark can start there. Run the scripts in your own terminal, or at awl's prompt with a leading `!`.
 
 The steps in full: [serve](prompts/01-serve.md), [proxy](prompts/02-reachability.md), [dataset](prompts/run.md), [awl build](prompts/harnesses/awl.md).
+
+## Improve awl with Glimmer alone
+
+Use a fresh climb in a prepared lab with an idle model slot. Keep the same model server, quantization, context, sampling and effort throughout. This mode uses the configured endpoint. Check that it serves the intended local model. No hosted supervisor is invoked, even if one was selected earlier. The local model chooses and writes one change at a time. The lab builds and tests it, then compares the candidate with the current reference.
+
+```bash
+python3 scripts/ready.py docker harbor model proxy dataset slot &&
+python3 scripts/climb.py init muse1 --local --awl ~/Dev/awl --base "$(git -C ~/Dev/awl rev-parse origin/main)" &&
+python3 scripts/climb.py loop muse1 --dry-run &&
+python3 scripts/climb.py status muse1
+```
+
+The dry run uses invented results. For one real step on an idle GPU, run `python3 scripts/climb.py loop muse1 --steps 1 --hours 6`. Time is checked between phases. Inspect `python3 scripts/climb.py status muse1 --json` before requesting another step. Repeating the loop after a completed step starts a new one. To pause between phases, use `touch climbs/muse1/STOP`.
+
+- Defaults are Muse Glimmer 1.5 at xhigh effort and the two disjoint development sets below. Each round uses eight tasks twice per arm, or 32 task executions before retries. Supply both task lists to override them.
+- By default `signals.md` and trial files require the reference binary, adapter, environment, dataset, model, effort and serving fingerprint to match. The launcher stamps completed A/B jobs before saving them. It checks the running proxy, gateway and engine around each trial, including the model filename, sampling flags, 262144 context and explicit f16 K and V caches. Deployment IDs and start times make a restart a new setup. This trusts the local container configuration and does not hash the weights or detect in-process hot swaps.
+- Unstamped, altered, ambiguous and request-level sampling override trials are excluded. An empty selection means the worker only has source and decision history. Use `--historical-evidence` at init to include labeled mismatches, historical measurements and the ledger. Protected tasks and second-stage trajectories remain excluded. An unknown current setup cannot establish a match.
+- For cheap non-promoting screens or one frozen evaluation, see [discovery and bundles](discovery.md). Use `--mode discover` or `--mode bundle` explicitly.
+- By default climbs use [solves-v2](paired-rule.md). Pass `--policy PATH` at init with JSON overrides, for example `{"looks":3,"retries":1,"alpha":0.05,"min_tasks":5,"min_gain":0.02,"saving":0.05,"warning_ratio":2,"time_weight":0.25}`. The frozen task count times repeats sets pairs per look. A stage permits at most that many pairs times looks. Each arm gets up to the registered technical retries. Use `--rule legacy` for reproduction only.
+- One night can end between phases with STOP. After checking status and removing your STOP file, repeat the loop command to continue the same step. A promising result adds a full batch without discarding earlier observations. Preserve the private `.pairs` files. Inconclusive results never count toward the rejection streak. Do not extend an exhausted plan.
+- An accepted build becomes the next worker and reference within this climb. Nothing is merged. Review the patch before using it elsewhere. Changing lab code invalidates existing evaluator hashes, so keep active climbs in their own checkout.
+
+### Send an accepted local change to AWL for review
+
+Publication is off by default. On an idle machine with a trusted local proxy, authenticated Git over HTTPS and GitHub CLI access to AstralDrift/awl, choose **one** command.
+
+```bash
+# Run one live step and publish only if this run adds an accepted change
+python3 scripts/climb.py loop muse1 --steps 1 --hours 6 --draft-awl
+
+# Or publish an already reviewed stack, including after an interrupted push
+python3 scripts/climb.py draft-awl muse1
+```
+
+Both commands authorize a public branch and draft PR on success. Every live climb now requires local review inference before promotion, even without publication. Keep the operator's AWL Git identity and hook prerequisites configured. Start from unpatched AWL main. If main moves, validate again on a fresh base. The review and publication phase can run past the loop time budget.
+
+1. The lab checks every accepted step against both rounds, the pinned configuration and the final binary and source hashes.
+2. Before each reference change, a fresh local conversation checks correctness, generality and benchmark leakage. It gets the hypothesis, change rules, pinned AWL AGENTS.md when present and cumulative diff without the author conversation, shell access or GitHub credentials. It identifies a risk and selects an extra test suite. The lab rebuilds in isolation, requires the identical binary and reruns the gates plus the selected suite. The same model reviews those results in the new conversation. This offers a second look from the same weights. It does not establish independent model agreement.
+3. A veto preserves the previous reference and the measurement ledger. Missing or malformed approval blocks promotion. Each candidate keeps promotion.json locally. Publication verifies the chain of approvals and cannot ask for another vote. Dry runs use disposable state and cannot promote a live reference.
+4. The lab uses a temporary clone, AWL's normal commit and push hooks and a branch derived from the base and diff. It opens one cumulative **draft** per distinct result. The diff, changed filenames, hashes and aggregate measurements become public. Raw logs and task lists stay local. Repeating the command reuses matching published work. A partial failure may leave a branch without a PR.
+
+Have a frontier model or maintainer review the diff and AWL CI before deciding whether to merge. The lab cannot mark a draft ready or merge it through these commands.
 
 ## Start a supervised climb
 
@@ -428,7 +470,7 @@ python3 scripts/ledger.py show    # the table, and how close the climb is to a p
 - The **worker**, the local model in awl, writes the change in a sandbox.
 - **This lab** gates the change, runs the paired trials, applies the accept rule and writes the ledger. Neither model can change a verdict or the evaluator.
 
-A step: evidence, brief, propose, gate, review, trial, decide, explain. A change that passes its trial gets a second one on other tasks (`--second-tasks`), and only then is it accepted and the reference of the next step. The worker and the supervisor see no trials of those tasks. After every third one the whole stack is measured against the original control. That is one trial, so its best result is `confirm`; `climb.py confirm` can be the second. The loop never commits, pushes, opens a pull request or touches the model server.
+A step: evidence, brief, propose, gate, review, trial, decide, explain. A change that passes its trial gets a second one on other tasks (`--second-tasks`), and needs independent approval before becoming the next reference. The worker and the supervisor see no trials of those tasks. After every third one the whole stack is measured against the original control. That is one trial, so its best result is `confirm`; `climb.py confirm` can be the second. The loop never commits, pushes, opens a pull request or touches the model server.
 
 **What leaves the machine.** A hosted supervisor receives awl's source and redacted logs of development trials, under your own account and its limits. Hidden tests, solutions and the confirm and held-out names are left out. Redaction works by pattern and can miss a secret of an unknown shape, so look at one evidence folder first.
 
@@ -476,3 +518,17 @@ Time on the model for the eight tasks above, from saved trials: about 35 minutes
 ## Live tool activity
 
 Run `python3 scripts/live.py TAG wide20` in another terminal from this folder. Use `wide10` for W1. Add `--once` for a snapshot. The view refreshes every three seconds, reading session events, proxy timing and trial results. Docker process statistics show average CPU over the life of the busiest visible process. A long pause in replies may be a tool running. Pi and awl have structured event support. Raw command arguments, file contents and reasoning are omitted. Ctrl+C exits the viewer independently of the job.
+
+### DeepSWE development climbs
+
+Use a **new** climb with `init NAME --local --dataset deepswe --tasks FILE_A --second-tasks FILE_B --repeats 1` and the usual AWL checkout and base options. Supply two private, disjoint development lists, one identifier per line. No split is supplied. A feeds evidence. B is a second measurement only. Both exclude the protected confirm and held-out lists. DeepSWE refuses the separate `confirm` command.
+
+Use the clean v1.1 pin in `tasks/deepswe.txt` under `cache/deep-swe`. The five exclusions there apply. The v1.0 board setup is incompatible. The evaluator covers both cohorts and gateway configuration. Harbor uses the offline sidecar with only the proxy allowed during the agent phase. See the network limitations in that file.
+
+If 48 eligible tasks are available, consider 24 for development and 24 for the second stage, stratified by repository and language with related tasks grouped. This balances power and leaves about 72 minutes per eight-hour night at 8.5 minutes per arm. A reused second stage gives adaptive feedback through promotion. Reserve genuinely unseen tasks separately for final evaluation.
+
+For solves-v2 scoring the lab rechecks the planned pair, binary, adapter, source patch, trajectory, result and proxy log. Missing or inconsistent deployment evidence invalidates the batch for promotion. The next look and second stage must match the same deployment and adapter. A gap is inconclusive. Preserve the original artifacts until review. This assumes a trusted lab and filesystem. Legacy scoring is for reproduction only.
+
+A frozen non-DeepSWE confirmation advances one registered look per invocation. The saved predecessor and look counter are independent of development batches. Repeating a terminal command returns the stored result. DeepSWE never uses this command.
+
+The local promotion review binds both cumulative evidence digests and checks them at publication. Legacy trials bind canonical ledger records instead. Approval needs a named test or specific invariant explaining coverage. The lab checks the response shape, not the truth of the explanation. The worker never receives second-stage measurements through history, even on request. Promotion outcomes still provide adaptive feedback, so a reused second stage remains development data.

@@ -112,11 +112,11 @@ class Machine(TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         port = self.server.server_port
-        self.args = f"-u /proxy.py --upstream http://ai-gateway:{port} --out /out --port 18090 --host 0.0.0.0 --key-file /key --model muse-glimmer-1.5 --ctx 524288 --reasoning xhigh"
-        self.state = dict(down="", compose="", names=["ai-gateway", "ai-engine", "hlab-proxy"], port=port, window="524288", args=self.args, engine=f"--metrics --port {port} --api-key the-key",
-                          nets={"ai-net": "172.30.0.5"}, run="", told=524288, harbor=ab.HARBOR)
+        self.args = f"-u /proxy.py --upstream http://ai-gateway:{port} --out /out --port 18090 --host 0.0.0.0 --key-file /key --model muse-glimmer-1.5 --ctx 262144 --reasoning xhigh"
+        self.state = dict(down="", compose="", names=["ai-gateway", "ai-engine", "hlab-proxy"], port=port, window="262144", args=self.args, engine=f"--metrics --port {port} -ctk f16 -ctv f16 --api-key the-key",
+                          nets={"ai-net": "172.30.0.5"}, run="", told=262144, harbor=ab.HARBOR)
         self.env = self.write(self.lab / "local.env", "# made by proxy-up.sh\nHLAB_PROXY=http://172.30.0.5:18090\nHLAB_PROXY_IP=172.30.0.5\nHLAB_MODEL=muse-glimmer-1.5\n"
-                                                      "HLAB_CTX=524288\nHLAB_EFFORT=xhigh\nOPENAI_API_KEY=local\n")
+                                                      "HLAB_CTX=262144\nHLAB_EFFORT=xhigh\nOPENAI_API_KEY=local\n")
         self.net = self.write(self.lab / "cache/gateway-net.yaml", (ROOT / "compose/gateway-net.yaml.in").read_text().replace("@NET@", "ai-net"))
         for name, text in (("docker", DOCKER), ("harbor", HARBOR)):
             self.write(self.tmp / "bin" / name, text.format(python=sys.executable), 0o755)
@@ -176,7 +176,8 @@ BROKEN = {
     "no key": (lambda m: m.key.unlink(), "The gateway's key cannot be read", "prompts/01-serve.md"),
     "a model still loading": (lambda m: setattr(m.server, "status", 503), "The gateway answers with status 503", "wait until it is ready"),
     "another model": (lambda m: setattr(m.server, "model", "other"), "The gateway serves other", "prompts/01-serve.md"),
-    "another window": (state(window="32768"), "The engine loaded a window of 32768 tokens, and this run needs 524288", "prompts/01-serve.md"),
+    "another cache": (state(engine="--cache-type-k=f16 --cache-type-v=q4_1"), "requires f16 for both KV caches", "prompts/01-serve.md"),
+    "another window": (state(window="32768"), "The engine loaded a window of 32768 tokens, and this run needs 262144", "prompts/01-serve.md"),
     "no proxy": (gone("hlab-proxy"), "The proxy hlab-proxy does not run", UP),
     "another effort": (lambda m: m.state.update(args=m.args.replace("xhigh", "low")), "The proxy runs with other settings", UP),
     "another gateway": (lambda m: m.state.update(args=m.args.replace("ai-gateway", "old-gateway")), "It lacks: --upstream http://ai-gateway:", UP),
@@ -374,7 +375,7 @@ class Runners(Machine):
                 self.assertIn("light: ", p[1])
                 self.assertIn(words, p[1])
                 self.assertFalse((self.tmp / "harbor.log").exists())
-        for change, words in (("HLAB_EFFORT=low", "local.env names muse-glimmer-1.5, window 524288, effort low"), ("HLAB_PROXY_IP=1.2.3.4", "do not fit together")):
+        for change, words in (("HLAB_EFFORT=low", "local.env names muse-glimmer-1.5, window 262144, effort low"), ("HLAB_PROXY_IP=1.2.3.4", "do not fit together")):
             self.doCleanups()
             self.setUp()
             self.write(self.lab / "scripts/ready.py", "")

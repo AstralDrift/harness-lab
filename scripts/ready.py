@@ -26,10 +26,11 @@ import urllib.request
 from pathlib import Path
 
 import ab
+import server
 
 ROOT = Path(__file__).resolve().parents[1]
 PARTS = ("docker", "harbor", "model", "proxy", "dataset", "awl", "slot")
-MODEL, EFFORT, WINDOW, SHA = "muse-glimmer-1.5", "xhigh", 524288, "b0041d3"  # as light.sh wants them
+MODEL, EFFORT, WINDOW, SHA = "muse-glimmer-1.5", "xhigh", 262144, "b0041d3"  # as light.sh wants them
 IMAGE = "python:3.13-alpine"
 NETWORKS = '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}={{$v.IPAddress}}{{"\\n"}}{{end}}'
 TB = ("terminal-bench-2-1", "https://github.com/harbor-framework/terminal-bench-2-1.git", ab.DATASET)
@@ -166,6 +167,10 @@ class Ready:
         want = 262144 if self.local_llm else WINDOW
         if window and (int(window[-1]) < want if self.local_llm else int(window[-1]) != want):
             self.wrong(f"The engine loaded a window of {window[-1]} tokens, and this run needs {want}", SERVE)
+        if not self.local_llm:
+            options = server.parse(say("docker", "inspect", engine, "--format", '{{join .Args " "}}')[1])
+            if any(options.get(key) != "f16" for key in ("keys", "values")):
+                self.wrong("This run requires f16 for both KV caches. Check -ctk and -ctv", SERVE)
         if self.local_llm and (weights := os.environ.get("WEIGHTS", "UD-Q4_K_XL")):  # as local-llm.sh, which says the rest
             args = say("docker", "inspect", engine, "--format", '{{join .Args " "}} {{range .Mounts}}{{.Source}} {{end}}')[1].replace("=", " ")
             for want in (weights, "--temp 1.0", "--top-p 0.95", "--top-k 64"):
