@@ -1,56 +1,69 @@
 # Plan
 
-What is not built yet, and why. What is built is in the code, `tests/`, and the prompts.
+Where things stand, what comes next, and what is not built. What is built is in the code, `tests/`, and the prompts.
+
+## State, 2026-12-28
+
+**Goal.** More solved tasks first, then fewer regressions, then cost, then time.
+
+**awl.** One run of DeepSWE v1.0 solved 72 of 113 tasks. What the 41 misses came from, as read by hand afterwards:
+
+| Cause | Misses |
+|---|---:|
+| saw the unclear point and guessed | 17 |
+| had its own test run, which did not catch the mistake | 8 |
+| never thought of it, or slipped | 8 |
+| relied on a wrong fact | 6 |
+| a clash of test names | 1 |
+| probably not awl's fault | 1 |
+
+**The most promising lead** is evidence for single decisions. On 8 decisions that awl had wrong and 11 it had right, a separate lookup in the task, the project and the library fixed 4, 5 and 5 of the 8 in three tries, and turned 1 of the 11 wrong in the one try on them. With stricter rules of evidence, one try fixed 6 and turned none wrong, but those rules were written knowing the cases. Asking again without evidence fixed 1 of 10. **Not known yet:** whether right decisions lead to more solved tasks. The desktop measures that now.
+
+**The loop.** [loop.md](loop.md) says how to start it. It goes from a recorded miss to an accepted change over four rungs, with the local model alone. All of it has run with stand-ins for the model and for Harbor. Live, the older climb has done one step: the local model's change failed lint after one repair. No climb has reached a live trial.
+
+**Earlier work aimed at cost.** One change was accepted (simple041, 27% less cost at equal solves), seven were rejected after it, and a repeat on other tasks did not confirm it. `scripts/ledger.py show` has them. Cost levers wait until solves stop rising.
 
 ## Order of work
 
-1. Finish the queued awl experiments. Add each to the ledger when it ends.
-2. Run one supervised climb step (README.md, "Self-improvement loop"), then climb: one change, paired trials, ledger. Spend the model slot on awl and use the public ladder as the bar.
-3. Run the confirm list for awl's combined candidate against its control.
-4. At a milestone, run the reference harnesses on Glimmer for a direct baseline: goose, Oppi, OpenCode, mini-swe-agent, OpenHands SDK and Pi beside awl. Start with one attempt on the held-out list. Until then reuse the saved Pi, Oppi and goose jobs.
-5. Full Terminal-Bench, then DeepSWE (`tasks/deepswe.txt` lists what it needs), for the closest rivals.
-6. After a plateau, the board's own models through a hosted route. The owner starts that.
+1. Finish the measurement on the desktop: does the right decision, handed over, solve the task? If it mostly does not, the decision rungs aim at the wrong thing, and the causes need another look first.
+2. Record the misses, and register the decisions with their answers (loop.md, "Prepare").
+3. Dry run, then one live step of the loop. Look at where it ends before starting a second.
+4. Collect the changes with better odds, and test them together as one [frozen bundle](discovery.md).
+5. At a milestone: reference harnesses on Glimmer beside awl, then the full benchmarks. After a plateau, the board's own models through a hosted route. The owner starts both.
 
 Every step that sends a completion waits for a free model slot.
 
-## STATUS, 2026-12-23: plateau, seven rejected changes since the last accepted one
+## What did not help, so that nobody tries it again without a new reason
 
-**Standing.** One accepted change: simple041, 27% less cost at equal solves over 24 pairs. Its interval only just excludes 0, and todo041, a near A/A run, moved by 25% over 12 pairs with nothing to cause it. simpleconfirm043 repeated it on the 13 tasks of the confirm list: 144% more cost, rejected. On wide20, one attempt per task, awl 0.3.0 solved 14 at 815 units per trial and Pi 16 at 517. No current awl build has been run against another harness.
+Small numbers from one model: leads, not laws.
 
-**What limits further gains**, over 180 awl trials (jobs 170 to 353, mixed builds and tasks, long tasks over-represented):
+- Asking the same model again without new evidence: 1 of 10 fixed.
+- Joining two solutions of a task: 0 of 5 when both were wrong.
+- A list of doubts kept by awl: 11 of 21 tasks solved without it, 11 and 10 with two versions of it, for 40 to 60% more tokens.
+- An extra field for the expected result: ignored 12 of 12 times.
+- For cost: a hint about missing commands, less of a long output, servers kept at exit, a checking rule, a literal-values rule. A 128K window cut cost by 46% and lost 2 of 3 pairs.
 
-- 77% of the cost is cached context sent again, 16% output, 7% new input. Requests with a prompt over 128K tokens are 44% of the cost.
-- Two long tasks, make-mips-interpreter and schemelike-metacircular-eval, are 71% of the cost in 12 of the 180 trials.
-- The rejected levers went for small parts: missing commands, less of a long output, servers kept at exit, a checking rule, a literal-values rule. A window cap alone (ctx128-041) cut cost by 46% and lost 2 of 3 pairs.
-- One task's cost varies about threefold between its cheapest and dearest run. Twelve pairs show only a large effect.
+## Weak points of the loop
 
-**Remaining levers, cheapest first**
-
-1. A 128K cap with a summary written by the model: no code, handover043 is queued. If it loses solves, a larger cap (225K, as goose uses).
-2. Checklist updates sent with the next action: built, todo043 is queued on tasks that use the checklist.
-3. Old tool output dropped or shortened inside a long conversation. Not built. It breaks the prompt cache at the point of the change, so it has to be rare and large.
-4. One line for unattended runs: nobody will answer, check the work against the request. One line of prompt, weak evidence.
-
-Rule for the next lever: name the share of cost it goes for before building it, and choose tasks whose saved trials use the feature.
+- **Few changes will be accepted.** By the simulation in discovery.md a true gain of 10 points is accepted in 14% of campaigns, a gain of 3 points in 2%. That is why better odds are kept for a bundle.
+- **The one-use decisions are used once per frozen change, not once.** Each new change is asked them again, and the history tells the next proposal at which rung the last one ended. Over many steps they turn into development data. Renew them now and then.
+- **The repair check is two old bugs, one try each.** A new awl that misses one of them by bad luck is not kept.
+- Decisions must be put as yes or no, and awl looks them up apart from the work. A change that acts only during a whole run needs `skip`.
 
 ## Not built
 
-- A pull request from an accepted change. `scripts/climb.py` proposes, gates, measures and records, and stops there. The owner takes `climbs/NAME/candidates/NNN/candidate.patch` from it.
-- awl's end-to-end tests in the climb's gate. It runs build, unit tests, lint and check. Run `tests/e2e.sh` by hand before a pull request.
+- A step that hands awl the right decision in a whole run. The desktop does it by hand.
+- A pull request from a change that the loop accepted. The owner takes `climbs/NAME/candidates/NNN/candidate.patch`.
+- awl's end-to-end tests in the gate, which runs build, unit tests, lint and check. Run `tests/e2e.sh` by hand before a pull request.
 - Board-equivalent adapters for OpenCode and OpenHands SDK. See `prompts/harnesses/`.
 - The leaderboard manifest (`skills/agent-optimisation/references/publishing.md`).
 
 ## Built, not shown to work live
 
-`scripts/climb.py` has run a whole step on awl's real source with a stand-in for the model (`loop --dry-run`), and its tests use made-up programs. Still open:
-
-- whether the local model can write a useful change in the time given;
-- a signed-in supervisor call with real evidence (Claude Code has answered one small test call inside the box, the other presets none), and whether Codex's own sandbox starts inside the climb's;
-- a trial started by the climb on the GPU, and a climb of several steps.
-
-The DeepSWE sample (README.md, "DeepSWE sample") has run end to end with a stand-in for the model. Still open: any run on Glimmer, and Pi, Oppi or goose on it. They install inside the container before the network closes, which was not tried.
-
-The public local model board's setup (README.md, "Against the public local model board") has run end to end only with stand-ins for Harbor, Docker, awl and the model. Still open: Pi 1.10.0 and awl's adapter in a real container under it, the second try after a real failure of the proxy or the engine, the engine's real arguments in the rules, and whether Pi 1.10.0's defaults are the ones that `scripts/versus.py` lists. README.md, "Before the first run", has the commands.
+- The loop: whether the local model writes a useful change in the time given, whether it answers the roles in the form asked for, and a decision looked up by the real awl in its box.
+- A signed-in supervisor call with real evidence for the older climb (Claude Code has answered one small test call inside the box, the other presets none), and whether Codex's own sandbox starts inside the climb's.
+- Any DeepSWE v1.1 run on Glimmer, and Pi, Oppi or goose on it. They install inside the container before the network closes, which was not tried.
+- Of the board setup (README.md, "Against the public local model board"), what the one DeepSWE v1.0 run did not touch, above all the second try after a real failure of the proxy or the engine.
 
 ## Open, for the awl repository
 

@@ -28,6 +28,8 @@ The steps in full: [serve](prompts/01-serve.md), [proxy](prompts/02-reachability
 
 ## Improve awl with Glimmer alone
 
+To start from the causes of missed tasks, with cheap checks before whole runs, use [the four-rung loop](loop.md). This section is the older climb, where every change goes straight to paired runs.
+
 Use a fresh climb in a prepared lab with an idle model slot. Keep the same model server, quantization, context, sampling and effort throughout. This mode uses the configured endpoint. Check that it serves the intended local model. No hosted supervisor is invoked, even if one was selected earlier. The local model chooses and writes one change at a time. The lab builds and tests it, then compares the candidate with the current reference.
 
 ```bash
@@ -132,7 +134,8 @@ Checked 2026-12-19, while writing this project. Re-check before a run. Do not tr
 - `scorecard/experiments.jsonl` — the experiment ledger.
 - `AGENTS.md` — what an agent working here must know. `CLAUDE.md` and `GEMINI.md` point to it.
 - `skills/agent-optimisation/` — the climb procedure and its references.
-- `PLAN.md` — what is not built yet.
+- `loop.md` — start the self-improvement loop, from a missed task to an accepted change.
+- `PLAN.md` — the current state, what comes next, and what is not built yet.
 - `scorecard/SCORECARD.md` — blank card. Filled cards go in `scorecard/filled/`, which is gitignored.
 - `cache/`, `jobs/` and `climbs/` — clones, Harbor output, proxy logs, climb state. Gitignored.
 - `local.env` — the proxy's address, written by `scripts/proxy-up.sh`. Gitignored. No secret in it.
