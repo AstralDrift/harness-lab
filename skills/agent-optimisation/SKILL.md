@@ -46,7 +46,7 @@ Use ~/Dev/harness-lab with ~/Dev/awl. Keep Muse Glimmer 1.5 INT4 Q4_K at xhigh a
   - `candidates/<n>/`: the diff, the evidence the proposer saw, the experiment file, the report.
   `climb.py init` creates it, without `THEORY.md`.
 - Read the ledger (`scripts/ledger.py show`). It is the record of verdicts. The task lists are in `tasks/` and are frozen.
-- Read the harness repository's own log of experiments (awl: `arena/LOG.md`). Never rerun a rejected change without a new reason.
+- Read the harness's own log of experiments, where it has one, and `scorecard/experiments.jsonl`. Never rerun a rejected change without a new reason.
 
 ## 1. Baseline and ceiling first
 
@@ -96,7 +96,7 @@ If you are the worker: `/work/evidence/README.md` lists what you have. Make one 
 
 | Tier | What | Passes when |
 | --- | --- | --- |
-| T0 | `climb.py gate`: the diff rules, then awl's build, unit tests, lint and check. By hand before a pull request: `tests/e2e.sh`, `arena/run.py t0` | all pass |
+| T0 | `climb.py gate`: the diff rules, then awl's build, unit tests, lint and check. By hand before a pull request: `tests/verify.sh` | all pass |
 | T1 | `tasks/smoke.txt`, one attempt | no task the control solves is lost |
 | T2 | `scripts/ab.py` pairs on development tasks, 5 or more tasks and 6 or more pairs | the accept rule: `confirm` |
 | T2b | the same two builds on 5 or more other tasks, 6 or more pairs | the accept rule again: `accepted` |
