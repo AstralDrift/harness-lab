@@ -62,15 +62,15 @@ Pick the question before the run. Changing the model and the harness together ca
 
 | Question | Hold fixed | Vary |
 | --- | --- | --- |
-| Does a feature help? | Binary, adapter, model, sampling, tasks and limits | One setting |
-| Which harness is better for this model? | Model and serve, tasks, time limit, network | The harness, with its own prompts, tools and defaults |
+| Does a change to awl help? | Adapter, model and serve, effort, sampling, tasks and limits | One change: a patch, or one setting |
+| Which harness is better for this model? | The facts under "Kept from the board", effort included | The harness, with its own prompts, tools and defaults |
 | How good is a product as it ships? | Tasks and grading | The product, with its own model and defaults |
 
 Account for every attempt:
 
-- Beside the board score, give the solves over all started attempts, and how many planned ones never started.
+- Beside the board score, give the solves over all started trials (a trial and its retries count once), and how many planned ones never started.
 - Give the pairs that were gained and lost, not only both totals. With 19 of 24 solved on either side, one pair may be gained and one lost.
-- Give the cost of all attempts and of the complete pairs separately. What was not recorded is unknown, not zero.
+- Give the cost of all attempts, thrown-away ones included where recorded, and of the complete pairs separately. What was not recorded is unknown, not zero.
 
 ## Board history that this project does not replay
 
