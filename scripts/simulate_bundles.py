@@ -19,19 +19,23 @@ def batch(rng, tasks, gain):
     return rows
 
 
+def select_bundle(rng, effects, plan):
+    """Three disjoint development slices. Freeze the first two qualifying changes."""
+    screen = Plan(batch=8, mode="discover", screen_net=plan.screen_net, looks=plan.looks)
+    positive = []
+    for start, effect in zip((0, 8, 16), effects, strict=True):
+        result = decide(batch(rng, range(start, start+8), effect), screen)
+        if result["verdict"] == "shortlisted":
+            positive.append(effect)
+    return sum(positive[:2]) if len(positive) >= 2 else None
+
+
 def campaign(rng, gain, plan, *, select=True):
     used = 0
     if select:
-        # Three complementary changes on disjoint slices of A. Each has half the
-        # bundle effect. Freeze two qualifying changes, never search over bundles.
-        screen = Plan(batch=8, mode="discover", screen_net=plan.screen_net)
-        positive = []
-        for start in (0, 8, 16):
-            result = decide(batch(rng, range(start, start+8), gain/2), screen)
-            if result["verdict"] == "shortlisted":
-                positive.append(start)
+        gain = select_bundle(rng, [gain/2]*3, plan)
         used = 24
-        if len(positive) < 2:
+        if gain is None:
             return "no bundle", used
     result = decide(batch(rng, range(24), gain), plan)
     used += 24
@@ -47,8 +51,30 @@ def campaign(rng, gain, plan, *, select=True):
     raise AssertionError("unterminated confirmation")
 
 
-def simulate(runs, seed, looks, net):
+def mixed_candidates(rng, runs, plan):
+    outcomes = Counter()
+    hours = 0
+    for _ in range(runs):
+        effects = [-.05, 0, .05]
+        rng.shuffle(effects)
+        gain = select_bundle(rng, effects, plan)
+        hours += 24*17/60
+        if gain is None:
+            outcomes[None, "no bundle"] += 1
+            continue
+        verdict, pairs = campaign(rng, gain, plan, select=False)
+        outcomes[gain, verdict] += 1
+        hours += pairs*17/60
+    print("mixed no_bundle", outcomes[None, "no bundle"], "mean_hours", round(hours/runs, 2))
+    print("selected_gain_pp accepted rejected inconclusive")
+    for gain in (-.05, 0, .05):
+        print(round(100*gain), *(outcomes[gain, k] for k in ("accepted", "rejected", "inconclusive")))
+
+
+def simulate(runs, seed, looks, net, mixed=False):
     plan = Plan(batch=24, looks=looks, mode="bundle", screen_net=net)
+    if mixed:
+        return mixed_candidates(random.Random(seed), runs, plan)
     print("selection gain_pp no_bundle_pct reached_B_pct accept_pct reject_pct inconclusive_pct mean_hours accepts_per_100h")
     for select in (False, True):
         for pp in (0, 3, 5, 10, -10):
@@ -72,4 +98,5 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=4090)
     parser.add_argument("--looks", type=int, default=3)
     parser.add_argument("--net", type=int, default=1)
+    parser.add_argument("--mixed", action="store_true")
     simulate(**vars(parser.parse_args()))
