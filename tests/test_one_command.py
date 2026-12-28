@@ -206,7 +206,8 @@ class OneCommand(Lab):
         (self.lab / "jobs/web/awl-verify-2-awl.jsonl").unlink()  # a trial of `ab.py run` by itself, without the filter
         self.assertIn("no record that the web filter was on in awl-verify-2-awl", self.one("full", "f", *self.build, STOP_AFTER="2", code=1))
         (self.lab / "docker.log").unlink()
-        self.one("shakedown", "s", *self.build, STOP_AFTER="1", code=1)
+        self.one("shakedown", "s", *self.build, STOP_AFTER="1", code=1, HLAB_WEB="http://10.0.0.8:1", HLAB_WEB_OUT=str(self.lab))  # left in the shell
+        self.assertEqual(list(self.lab.glob("awl-verify-*.jsonl")), [])
         self.assertNotIn("-web", (self.lab / "docker.log").read_text())
         self.assertIsNone(web_filter.ruled(self.written("s")))
         self.assertNotIn("refused", json.loads((self.lab / "jobs/pages/s/records.json").read_text()))
@@ -222,6 +223,14 @@ class OneCommand(Lab):
         (self.lab / "probe").write_text("")
         self.assertIn("the small container gave no answer", self.one("full", "f", *self.build, code=2))
         self.assertEqual(self.ran(), [])
+
+    def test_an_attempt_that_failed_before_its_agent_began_is_no_missing_record(self):
+        harbor = self.lab / "bin/harbor"
+        harbor.write_text(harbor.read_text().replace('"fail" if awl and', '"noverdict" if job.endswith("-1-awl") else "fail" if awl and').replace('if "HLAB_WEB" in os.environ:', 'if not job.endswith("-1-awl"):'))
+        said = self.one("full", "f", *self.build, STOP_AFTER="1", code=1)
+        self.assertEqual([job for job, _ in self.ran()], ["awl-verify-1-awl", "awl-verify-1-awl-again"])
+        self.assertNotIn("no record that the web filter", said)
+        self.assertEqual(json.loads((self.lab / "jobs/pages/f/records.json").read_text())["refused"], {"awl-verify-1-awl": None, "awl-verify-1-awl-again": 2})
 
     def test_an_experiment_from_before_the_filter_does_not_go_on_with_it(self):
         self.one("full", "f", *self.build, WRITE_ONLY="1")

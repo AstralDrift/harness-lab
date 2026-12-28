@@ -285,9 +285,9 @@ def main(argv=None):
                 for x, r in ran:
                     file = lab / "jobs/web" / f"{x['job']}.jsonl"
                     asked[x["job"]] = web_filter.refused(file)
-                    if asked[x["job"]] is None:
+                    if asked[x["job"]] is None and x is r:  # one thrown away may have failed before its agent began
                         lacks.setdefault(r["job"], []).append(f"no record that the web filter was on in {x['job']}")
-                    else:
+                    if file.is_file():
                         files[file] = r
             sums, same = {}, {}
             for f, r in sorted(files.items(), key=lambda x: x[0]):

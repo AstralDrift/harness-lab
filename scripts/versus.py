@@ -177,7 +177,7 @@ def board_rules(tasks, rounds, harnesses, purpose=None, known=None, settings=(),
     if "awl" in harnesses:
         out.append("Time limit: awl and everything it started in the container is stopped before the grader runs, also a service it left running for the grader. "
                    "The board's runner stops only the process group of its agent's command. So on Terminal-Bench this can cost awl a task on which its time ran out."
-                   + (" Pi is not stopped: Harbor leaves it running, and the report counts its late calls." if "pi" in harnesses else ""))
+                   + ((" Pi is not stopped: Harbor leaves it running, and the report counts its late calls." + (" With the web filter the model is out of its reach from then on." if web else "")) if "pi" in harnesses else ""))
     known, used = known or {}, [t for t in tasks if (known or {}).get(t)]
     out.append(f"Earlier use, by the trials saved in this lab: awl was run {sum(known.get(t, 0) for t in used)} times before on {len(used)} of these {len(tasks)} tasks, {sum(known.get(t, 0) for t in tasks if t in board_setup.worked_on())} of them on the "
                f"{sum(t in board_setup.worked_on() for t in tasks)} it was developed with. The report names each count, and a full run also gives the results on the tasks awl never saw, by themselves.")

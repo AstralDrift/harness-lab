@@ -115,6 +115,8 @@ class Site(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             return self.end_headers()
         data = f"{self.command} {self.headers['Host']} {self.path}".encode()
+        if self.path == "/hints":
+            self.wfile.write(b"HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\n")
         self.send_response(200)
         if self.path == "/pieces":
             self.send_header("Transfer-Encoding", "chunked")
@@ -229,6 +231,7 @@ class Proxy(TestCase):
         self.assertEqual(self.get("https://packages.test/a-long-task-name"), "GET packages.test /a-long-task-name")  # unread, as on the board
         self.assertEqual(self.get("https://code.test/u/repo?x=%20"), "GET code.test /u/repo?x=%20")
         self.assertEqual(self.get("https://x.hub.test/pieces"), "firstlast")
+        self.assertEqual(self.get("https://code.test/hints"), "GET code.test /hints")
         self.assertEqual(self.get("https://code.test/u/repo", b"abc" * 50000), "cba" * 50000)
         self.assertEqual(self.get("https://code.test/u/repo", iter([b"ab", b"cd"])), "dcba")
         self.assertEqual(self.get("https://nowhere.example/"), "hung up")
@@ -309,6 +312,9 @@ class Trial(TestCase):
             self.addCleanup(p.stop)
 
     def trial(self, ends=None):
+        return asyncio.run(self.behind(ends))
+
+    def behind(self, ends=None):
         case = self
 
         class Environment:
@@ -329,7 +335,7 @@ class Trial(TestCase):
                 if ends:
                     await ends()
                 return "done"
-        return asyncio.run(Agent().run("do it", Environment(), None))
+        return Agent().run("do it", Environment(), None)
 
     def test_the_network_is_closed_only_while_the_agent_works(self):
         self.assertEqual(self.trial(), "done")
@@ -384,6 +390,27 @@ class Trial(TestCase):
             web_filter.firewall("c", True)
             web_filter.firewall("c", False)
         closed, opened = (c.kwargs["input"] for c in run.call_args_list)
-        self.assertEqual([x.strip() for x in closed.splitlines() if x.endswith("accept") and "ip daddr" in x], ["ip daddr 10.0.0.8 tcp dport 18091 accept", "ip daddr 10.0.0.9 tcp dport 18090 accept"])
-        self.assertIn("    reject\n", closed)
-        self.assertNotIn("chain", opened)
+        self.assertEqual([x for x in closed.splitlines() if x.endswith("accept") and "ip daddr" in x], ["ip daddr 10.0.0.8 tcp dport 18091 accept", "ip daddr 10.0.0.9 tcp dport 18090 accept"])
+        self.assertIn("\nreject\n", closed)
+        self.assertNotIn("reject\n", opened)  # the grader's network is open, and an agent that was left running has no model
+        self.assertEqual([x for x in opened.splitlines() if "reject" in x], ["ip daddr 10.0.0.9 tcp dport 18090 reject with tcp reset"])
+
+    def test_a_cancel_while_it_closes_does_not_leave_it_closed(self):
+        begun, slow = threading.Event(), threading.Event()
+
+        def firewall(container, closed):
+            if closed:
+                begun.set()
+                slow.wait(5)
+            self.did.append("close" if closed else "open")
+
+        async def cancelled():
+            task = asyncio.ensure_future(self.behind())
+            await asyncio.to_thread(begun.wait, 5)
+            task.cancel()
+            asyncio.get_running_loop().call_later(0.1, slow.set)
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        with mock.patch.object(web_filter, "firewall", firewall):
+            asyncio.run(cancelled())
+        self.assertEqual(self.did, ["close", "open"])

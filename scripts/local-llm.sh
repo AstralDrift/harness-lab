@@ -24,6 +24,7 @@
 # LAB: the harness-lab checkout with jobs/ and cache/ (default: this one). WEIGHTS: part of the served model file's name.
 set -u
 cd "$(dirname "$0")/.." || exit 2
+unset HLAB_WEB HLAB_WEB_NET HLAB_WEB_OUT HLAB_WEB_BUNDLE # left in a shell, they would filter a run whose rules say nothing of it
 usage() { sed -n '4,12s/^# \{0,3\}//p' scripts/local-llm.sh >&2; exit 2; }
 [ $# -ge 2 ] || usage
 mode=$1 name=$2; shift 2

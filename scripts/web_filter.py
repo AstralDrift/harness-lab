@@ -175,7 +175,7 @@ class Rules:
 
     @staticmethod
     def covers(pattern, host):
-        return host == pattern or pattern.startswith(".") and (host.endswith(pattern) or host == pattern[1:])
+        return f".{host}".endswith(pattern) if pattern[0] == "." else host == pattern
 
     def looks_into(self, host):
         return any(self.covers(h, host) for h, _ in self.parts)
@@ -193,7 +193,15 @@ class Rules:
 
 OWN_HEADERS = {"connection", "proxy-connection", "keep-alive", "proxy-authorization", "te", "trailer", "transfer-encoding", "content-length", "upgrade", "expect"}
 MARK = "X-Web-Filter"
-HELLO_SECONDS, CONNECT_SECONDS = 5, 30
+HELLO_SECONDS, CONNECT_SECONDS, SILENT_SECONDS = 5, 30, 1800
+
+
+class Reply(http.client.HTTPResponse):
+    """http.client passes over 100 Continue alone. 103 Early Hints is no answer either."""
+
+    def _read_status(self):
+        version, status, reason = super()._read_status()
+        return version, 100 if 101 < status < 200 else status, reason
 
 
 class Private(OSError):
@@ -293,7 +301,7 @@ def pour(source, target):
 
 class Web(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    rbufsize = 0  # the bytes after a CONNECT must stay in the socket for greeting()
+    rbufsize = 0  # greeting() looks at the socket, so nothing may be read ahead
     inside = None  # the (host, port) whose HTTPS this connection was opened for
 
     def __getattr__(self, name):
@@ -413,10 +421,11 @@ class Web(BaseHTTPRequestHandler):
         started, up = False, None
         try:
             up = connect(host, port, self.server.public)
-            if self.inside:
-                up = self.server.outside.wrap_socket(up, server_hostname=host)
+            up.settimeout(SILENT_SECONDS)
+            if self.inside:  # a reply cut short is an error, and not its end
+                up = self.server.outside.wrap_socket(up, server_hostname=host, suppress_ragged_eofs=False)
             call = http.client.HTTPConnection(host, port)
-            call.sock = up
+            call.sock, call.response_class = up, Reply
             call.putrequest(self.command, re.sub(r"[^\x21-\x7e]", lambda m: f"%{ord(m[0]):02X}", path), skip_host="Host" in self.headers, skip_accept_encoding=True)
             for k, v in self.headers.items():
                 if k.lower() not in OWN_HEADERS:
@@ -529,20 +538,21 @@ def state():
         raise Problem(f"the web filter does not answer ({type(e).__name__})") from None
 
 
-def variables():
-    """What the agent's commands are told: the proxy, what needs none, and the certificates to trust."""
+def variables(container):
+    """What the agent's commands are told: the proxy, what needs none (the container under its own name too), and the certificates to trust."""
     model = urlsplit(os.environ["HLAB_PROXY"]).hostname
-    none = f"localhost,127.0.0.1,::1,0.0.0.0,{model}"
+    none = f"localhost,127.0.0.1,::1,0.0.0.0,{container[:12]},{model}"
     return {**{k: os.environ["HLAB_WEB"] for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")}, "no_proxy": none, "NO_PROXY": none,
             **{k: BUNDLE for k in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "PIP_CERT", "CARGO_HTTP_CAINFO", "NODE_EXTRA_CA_CERTS")}}
 
 
 def firewall(container, closed):
-    """Close the container's network but for the filter and the model, or open it again. The container itself may not change these rules."""
-    rules = "add table inet hlab_web\ndelete table inet hlab_web\n"
-    if closed:
-        allowed = "".join(f"    ip daddr {u.hostname} tcp dport {u.port} accept\n" for u in (urlsplit(os.environ[k]) for k in ("HLAB_WEB", "HLAB_PROXY")))
-        rules += f"table inet hlab_web {{\n  chain out {{\n    type filter hook output priority 0; policy accept;\n    oif lo accept\n{allowed}    reject\n  }}\n}}\n"
+    """Close the container's network but for the filter and the model, or open it again for the grader. The container itself may not change these
+    rules. Once it is open the model is out of reach: Harbor leaves Pi running after its time limit, and it could work on, now without a filter.
+    What else the agent left running stays, since a task may be graded on it."""
+    filter_at, model_at = (f"ip daddr {u.hostname} tcp dport {u.port}" for u in (urlsplit(os.environ[k]) for k in ("HLAB_WEB", "HLAB_PROXY")))
+    lines = [f"{filter_at} accept", f"{model_at} accept", "reject"] if closed else ["tcp flags & rst == rst accept", f"{model_at} reject with tcp reset"]  # so the relay sees a hang-up at once
+    rules = "\n".join(["add table inet hlab_web", "delete table inet hlab_web", "table inet hlab_web {", "chain out {", "type filter hook output priority 0; policy accept;", "oif lo accept", *lines, "}", "}", ""])
     p = subprocess.run(["docker", "run", "--rm", "-i", "--network", f"container:{container}", "--cap-add", "NET_ADMIN", "--entrypoint", "nft", NFT, "-f", "-"],
                        input=rules, capture_output=True, text=True, timeout=120)
     if p.returncode:
@@ -580,15 +590,17 @@ def filtered(run):
             return await run(self, instruction, environment, context)
         out, job = Path(os.environ["HLAB_WEB_OUT"]), Path(self.logs_dir).resolve().parents[1].name
         container = await asyncio.to_thread(container_of, environment)
+        closing = asyncio.ensure_future(asyncio.to_thread(firewall, container, True))
         try:
+            await asyncio.shield(closing)
             (out / "current").write_text(job)
-            await asyncio.to_thread(firewall, container, True)
             on = await asyncio.to_thread(state)
             with open(out / f"{job}.jsonl", "a") as f:
                 f.write(json.dumps(dict(t=round(time.time(), 3), filter=on)) + "\n")
-            with environment.scoped_exec_env(variables()):
+            with environment.scoped_exec_env(variables(container)):
                 return await run(self, instruction, environment, context)
         finally:
+            await asyncio.wait({closing})  # a cancelled trial does not stop it, and it must not come after the opening
             opened = asyncio.ensure_future(asyncio.to_thread(firewall, container, False))
             await asyncio.wait({opened})
             opened.result()
@@ -616,8 +628,8 @@ def get(url):
             return r.status
     except urllib.error.HTTPError as e:
         return "refused" if e.headers.get("MARK") else e.code
-    except Exception as e:
-        return "refused" if "Tunnel connection failed: 403" in str(e) else f"{type(e).__name__}: {e}"[:200]
+    except OSError as e:
+        return repr(e)
 def past():
     try:
         socket.create_connection((address, 443), 5).close()
@@ -642,7 +654,7 @@ def check():
     container = docker("run", "-d", "--rm", "--network", os.environ["HLAB_WEB_NET"], "-v", f"{os.environ['HLAB_WEB_BUNDLE']}:{BUNDLE}:ro", IMAGE, "sleep", "300").split()[-1]
     try:
         firewall(container, True)
-        said = docker("exec", "-i", *(x for k, v in variables().items() for x in ("-e", f"{k}={v}")), container, "python3", "-", PAGE, INDEX, os.environ["HLAB_PROXY"] + "/run/web-check/v1/models", past, input=PROBE)
+        said = docker("exec", "-i", *(x for k, v in variables(container).items() for x in ("-e", f"{k}={v}")), container, "python3", "-", PAGE, INDEX, os.environ["HLAB_PROXY"] + "/run/web-check/v1/models", past, input=PROBE)
     finally:
         subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=60)
     try:
