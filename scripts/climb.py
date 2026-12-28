@@ -36,6 +36,8 @@ from pathlib import Path
 
 import ab
 import awl_draft
+import decisions
+import misses
 import diffgate
 import isolate
 import ledger
@@ -153,7 +155,7 @@ class Climb:
         self.conf = json.loads((self.dir / "config.json").read_text())
         self.lab, self.tree, self.dry = Path(self.conf["lab"]), self.dir / "tree", dry
         self.home = self.dir / "dry" if dry else self.dir  # where this run writes
-        self.ledger = self.home / "experiments.jsonl" if dry else LEDGER
+        self.ledger = self.home / "experiments.jsonl" if dry or self.conf.get("ladder") else LEDGER
         if dry:
             shutil.rmtree(self.home, ignore_errors=True)
             self.home.mkdir()
@@ -306,6 +308,133 @@ LOCAL_SPLITS = (
 )
 
 
+def ladder_plan(path, tasks, second):
+    spec = json.loads(path.read_text())
+    notes = [json.loads(Path(p).read_text()) for p in spec["misses"]]
+    targets = list(dict.fromkeys(misses.eligible(item["task"]) for item in notes))
+    if not targets or not set(targets) <= set(tasks) or not spec["solved"]:
+        raise ValueError("need missed development tasks and previously solved controls")
+    for file in spec["solved"]:
+        result = json.loads(Path(file).read_text())
+        task = misses.eligible(result["task_name"].split("/")[-1])
+        if (not result.get("finished_at") or task not in set(tasks + second) - set(targets)
+                or result["verifier_result"]["rewards"]["reward"] != 1):
+            raise ValueError("need a separate finished solve in the frozen evaluation")
+    skip = spec.get("skip")
+    if skip:
+        skip = misses.plain(skip, tasks + second)
+        if spec.get("cases"):
+            raise ValueError("either register decision cases or explain a non-decision mechanism")
+        cases = []
+    else:
+        cases = decisions.freeze(spec["cases"])
+        dev = {x["task"] for x in cases if x["split"] == "dev"}
+        if not set(targets) <= dev or not {x["task"] for x in cases} <= set(tasks):
+            raise ValueError("misses must be in development, decision sets must stay within A")
+    wins, fixed = spec["min_wins"], spec.get("min_fixed", 1)
+    if type(wins) != int or not 1 <= wins <= len(targets) or type(fixed) != int or fixed < 1:
+        raise ValueError("unreachable ladder mark")
+    if cases and any(sum(x["split"] == part for x in cases) < fixed for part in ("dev", "once")):
+        raise ValueError("unreachable decision mark")
+    return dict(notes=[misses.view(x) for x in notes], targets=targets, cases=cases, skip=skip,
+                min_wins=wins, min_fixed=fixed)
+
+
+def miss_mark(deltas, total, minimum):
+    if -1 in deltas:
+        return "harm"
+    wins = sum(deltas)
+    if wins + total - len(deltas) < minimum:
+        return "better odds" if wins else "no difference"
+    return "pass" if len(deltas) == total else None
+
+
+def audit(c, event, **details):
+    if c.conf.get("ladder"):
+        with (c.home / "attempts.jsonl").open("a") as f:
+            f.write(json.dumps(dict(step=c.s["step"], phase=c.s["phase"], event=event, **details)) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+
+
+def stamp(c):
+    endpoint(c.lab)
+    current = ab.serving_id(c.conf["model"], c.conf["effort"])
+    if not current:
+        raise ab.Refused("cannot verify serving configuration")
+    decisions.bind(c.cand / "deployment.json", current)
+    return current
+
+
+def measure_rung(c, path, exp, pilot):
+    """Use the ordinary runner and its lock. Stop at the first missing arm."""
+    deployment = stamp(c)
+    repo = c.dir / "adapter"
+    adapter = repo / "arena/harbor/awl_agent.py"
+    sha = digest(adapter)
+    jobs = ab.plan(exp, sha)
+    state = c.lab / "scorecard/filled" / ("ab-" + exp["name"] + ".json")
+    if bad := ab.check(exp, jobs, ab.read_state(state), c.lab, adapter.read_text()):
+        raise ab.Refused("\n".join(bad))
+    deltas, pair = [], {}
+    result = None
+
+    def guard(job, row):
+        nonlocal result
+        checked = next(ab.checked_rows(exp, {job: row}, c.lab, sha))
+        if (not checked["verified"] or checked["status"] not in ab.SCORED or checked.get("retries")
+                or checked.get("serving_id") != deployment or (c.dir / "STOP").exists()):
+            raise ab.Refused("missing or changed trial, stop before the next arm")
+        pair[checked["arm"]] = checked
+        if len(pair) < 2:
+            return
+        label = exp["arms"][1]["label"]
+        if flagged(c, list(pair.values()), label):
+            raise Rejected("benchmark leakage during measurement")
+        deltas.append(pair[label]["passed"] - pair["ref"]["passed"])
+        pair.clear()
+        if pilot:
+            result = miss_mark(deltas, len(exp["tasks"]), c.conf["ladder"]["min_wins"])
+        elif not c.s["first"] and len(deltas) < len(exp["tasks"]):
+            mark = max(exp["policy"]["screen_net"], exp["policy"]["min_gain"] * len(exp["tasks"]))
+            if sum(deltas) + len(exp["tasks"]) - len(deltas) < mark:
+                result = "harm" if sum(deltas) < 0 else "better odds"
+        return result is not None
+
+    with path.with_suffix(".log").open("a") as log, contextlib.redirect_stdout(log):
+        ab.run(exp, jobs, state, c.lab, repo, guard=guard)
+    audit(c, "misses" if pilot else "bundle", pairs=len(deltas), wins=deltas.count(1), losses=deltas.count(-1))
+    return result
+
+
+def screen(c):
+    plan = c.conf["ladder"]
+    part = c.s["rung"]
+    if part in ("dev", "once"):
+        if plan["skip"]:
+            audit(c, "skipped decisions", reason=plan["skip"])
+        else:
+            arms_ = [Path(c.s["ref"]["binary"]), c.cand / "awl"]
+            counts = decisions.paired(c, plan["cases"], part, c.cand / part, arms_, plan["min_fixed"], stamp(c))
+            audit(c, part, **counts)
+            if not counts["passed"]:
+                outcome = "harm" if counts["harm"] else "better odds" if counts["fixed"] else "no difference"
+                return finish(c, outcome, f"{part} decision mark missed", trialled=True)
+            if part == "dev":
+                c.s["rung"] = "once"
+                return "development decisions passed"
+        c.s["rung"] = "misses"
+        return "next: paired missed tasks"
+    path = c.cand / f"{experiment_name(c)}-miss.json"
+    experiment(c, path, plan["targets"], arms(c), pilot=True)
+    exp = verify_look(c, path, pilot=True)
+    result = measure_rung(c, path, exp, True)
+    if result != "pass":
+        return finish(c, result, "missed-task mark failed", trialled=True)
+    c.s["rung"] = "bundle"
+    return "paired misses passed, next: frozen evaluation"
+
+
 def init(o):
     if o.rule == "legacy" and o.policy:
         raise ab.Refused("--policy requires solves-v2")
@@ -313,6 +442,13 @@ def init(o):
     mode = getattr(o, "mode", "replicate")
     if not isinstance(options, dict) or "mode" in options:
         raise ab.Refused("use --mode to choose the procedure")
+    ladder = getattr(o, "ladder", None)
+    if ladder:
+        if mode != "replicate" or o.historical_evidence or o.patch:
+            raise ab.Refused("use --ladder with a clean local baseline and no history")
+        options["mode"] = "bundle"
+        if not o.local or o.rule == "legacy":
+            raise ab.Refused("ladder needs --local and versioned scoring")
     if mode != "replicate":
         if o.rule == "legacy" or not o.local:
             raise ab.Refused("screening requires a non-legacy --local climb")
@@ -400,6 +536,8 @@ def init(o):
     conf = dict(name=o.name, base=base, lab=str(lab), awl=str(repo), model=o.model, effort=o.effort, tasks=schedule, second=again, first_job=o.first_job,
                 historical_evidence=o.historical_evidence, tools=tools(repo), supervisor=boss, retain_solves=o.local, policy=settings, max_calls=o.max_calls, max_repairs=o.max_repairs, worker_minutes=o.worker_minutes)
     conf.update(dataset)
+    if ladder:
+        conf["ladder"] = ladder_plan(ladder, tasks, second)
     if mode == "bundle":
         bundle = regular(o.bundle_patch, 64000)
         (home / "bundle.patch").write_bytes(bundle)
@@ -576,12 +714,14 @@ def procedure(c):
 
 
 def evidence(c):
-    if procedure(c) == "bundle" and c.s["step"] != 1:
+    if procedure(c) == "bundle" and not c.conf.get("ladder") and c.s["step"] != 1:
         raise ab.Refused("this frozen bundle has already been evaluated")
     shutil.rmtree(c.cand, ignore_errors=True)
     (c.view / "trials").mkdir(parents=True)
     paths, n = set(), 0
-    chosen, dropped = pick(c.lab, trials(c), c.conf)
+    chosen, dropped = ([], 0) if c.conf.get("ladder") else pick(c.lab, trials(c), c.conf)
+    if c.conf.get("ladder"):
+        write_json(c.view / "causes.json", c.conf["ladder"]["notes"])
     summary = ["# Selected development trials", "",
                "Selected failures and costly passes. Current means matching build and deployment. Historical evidence requires revalidation.",
                "Repeated calls have the same tool and arguments within a trial. State may have changed.",
@@ -739,7 +879,7 @@ def set_plan(c, plan):
 
 
 def brief(c):
-    if procedure(c) == "bundle":
+    if procedure(c) == "bundle" and not c.conf.get("ladder"):
         return set_plan(c, dict(lever="frozen bundle", hypothesis=c.conf["bundle_hypothesis"], expected_effect="more solves", briefs=[]))
     who = c.conf["supervisor"]["name"]
     if c.dry:
@@ -853,7 +993,7 @@ def propose(c):
     shutil.rmtree(here, ignore_errors=True)
     before = c.view / "awl" if c.s["round"] == 1 else c.cand / f"r{c.s['round'] - 1}/tree"
     shutil.copytree(before, here / "tree", symlinks=True)
-    if procedure(c) == "bundle":
+    if procedure(c) == "bundle" and not c.conf.get("ladder"):
         return frozen_candidate(c, here / "tree")
     (here / "state").mkdir()
     plan = c.s.get("plan")
@@ -862,7 +1002,7 @@ def propose(c):
     elif plan:
         tasks = [f"Lever: {plan['lever']}\nHypothesis: {plan['hypothesis']}\n\nYour brief:\n{b}" for b in plan["briefs"]]
     else:
-        tasks = [OWN]
+        tasks = [OWN + (" Start from causes.json in the evidence. Prefer one small evidence-based correction." if c.conf.get("ladder") else "")]
     end = time.monotonic() + c.conf["worker_minutes"] * 60  # for all briefs of a round together
     run = f"climb-{c.conf['name']}-{c.s['step']:03d}-r{c.s['round']}"
     env = dict(AWL_URL=f"http://127.0.0.1:{isolate.PORT}", AWL_MODEL=c.conf["model"], AWL_KEY="local", AWL_REASONING=c.conf["effort"], AWL_MAX_TOKENS="0",
@@ -976,7 +1116,7 @@ def gate(c):
     (c.cand / "step.diff").write_text(diff(start))
     (c.view / "candidate.diff").write_text(c.clean(diff(start)))
     (c.cand / "candidate.patch").write_text(diff(c.conf["base"]))
-    if procedure(c) == "bundle" and digest(c.cand / "candidate.patch") != c.conf["bundle_sha256"]:
+    if procedure(c) == "bundle" and not c.conf.get("ladder") and digest(c.cand / "candidate.patch") != c.conf["bundle_sha256"]:
         raise ab.Refused("bundle must exactly match the canonical staged diff against the base")
     say("building and checking the candidate")
     binary, failure = build(c.dir, c.conf, c.tree, c.cand / "gate.log")
@@ -990,13 +1130,16 @@ def gate(c):
     keep_source(binary, c.conf["base"], (c.cand / "candidate.patch").read_text())
     if procedure(c) == "bundle":
         c.s["bundle_binary_sha256"] = digest(binary)
+    if c.conf.get("ladder"):
+        c.s.update(rung="dev", frozen=digest(c.cand / "candidate.patch"))
+        audit(c, "checks passed", frozen=c.s["frozen"])
     c.s.update(phase="review", feedback=None)
     return f"gate passed: {len(changes)} files, binary {digest(binary)[:12]}"
 
 
 # 6. trial and 7. decide, for a candidate and for the whole stack
 
-def experiment(c, path, tasks, arms):
+def experiment(c, path, tasks, arms, pilot=False):
     """Write the experiment file. Its job range is chosen again as long as nothing of it has run."""
     if not (c.lab / "scorecard/filled" / f"ab-{path.stem}.json").exists():
         used = [int(m[1]) for d in ("jobs", "jobs/proxy") for p in (c.lab / d).glob("awl-verify-*") if (m := re.match(r"awl-verify-(\d+)-", p.name))]
@@ -1006,7 +1149,7 @@ def experiment(c, path, tasks, arms):
             used.append(exp["first_job"] + 2 * len(exp["tasks"]) - 1)
         first = max([c.conf["first_job"] - 1, *(n for n in used if n >= c.conf["first_job"])]) + 1
         extra = {"dataset": "deepswe"} if c.conf.get("dataset") == "deepswe" else {}
-        if c.conf.get("policy"):
+        if c.conf.get("policy") and not pilot:
             extra["policy"] = ab.policy(dict(c.conf["policy"], batch=len(tasks)))
             if previous := c.s.get("confirm_previous" if path.parent == c.dir / "confirm" else "previous"):
                 extra["previous"] = previous
@@ -1039,12 +1182,14 @@ def run_ab(c, path):
         raise (Busy if "model slot" in text else Infra)(text or f"ab.py exited with {p.returncode}")
 
 
-def verify_look(c, path):
+def verify_look(c, path, pilot=False):
     exp = ab.load(path, c.lab)
     reserved = path.parent == c.dir / "confirm"
     schedule = read_list(ROOT / "tasks/confirm.txt") * 3 if reserved else c.conf["second" if c.s["first"] else "tasks"]
+    if pilot:
+        schedule = c.conf["ladder"]["targets"]
     wanted = [arm("control", c.s["control"]), arm("stack", c.s["ref"])] if reserved else arms(c)
-    if (exp["name"] != path.stem or exp.get("dataset") != c.conf.get("dataset") or exp["tasks"] != schedule or exp.get("policy") != dict(c.conf["policy"], batch=len(schedule))
+    if (exp["name"] != path.stem or exp.get("dataset") != c.conf.get("dataset") or exp["tasks"] != schedule or exp.get("policy") != (None if pilot else dict(c.conf["policy"], batch=len(schedule)))
             or exp["model"] != c.conf["model"] or exp["effort"] != c.conf["effort"]
             or exp.get("previous") != c.s.get("confirm_previous" if reserved else "previous")
             or exp["arms"] != [dict(a, env={}) for a in wanted]):
@@ -1057,7 +1202,7 @@ def verify_bundle(c):
     if procedure(c) != "bundle":
         return
     patch = (c.cand / "candidate.patch").read_bytes()
-    if hashlib.sha256(patch).hexdigest() != c.conf["bundle_sha256"]:
+    if hashlib.sha256(patch).hexdigest() != (c.s["frozen"] if c.conf.get("ladder") else c.conf["bundle_sha256"]):
         raise ab.Refused("frozen bundle changed after gate")
     binary = c.cand / "awl"
     sha = digest(binary)
@@ -1070,6 +1215,8 @@ def verify_bundle(c):
 
 def trial(c):
     verify_bundle(c)
+    if c.conf.get("ladder") and not c.dry and c.s["rung"] != "bundle":
+        return screen(c)
     path = c.cand / f"{experiment_name(c)}.json"
     experiment(c, path, c.conf["second" if c.s["first"] else "tasks"], arms(c))
     if c.conf.get("policy"):
@@ -1082,7 +1229,11 @@ def trial(c):
         c.s["phase"] = "decide"
         return f"experiment file is valid: {2 * len(exp['tasks'])} trials from job {exp['first_job']}. None was run"
     say(f"trials: {path}")
-    run_ab(c, path)
+    if c.conf.get("ladder"):
+        if outcome := measure_rung(c, path, verify_look(c, path), False):
+            return finish(c, outcome, "development gain unreachable", trialled=True)
+    else:
+        run_ab(c, path)
     c.s["phase"] = "decide"
     return f"trials finished: {path.stem}"
 
@@ -1226,6 +1377,11 @@ def finish(c, outcome, reason, trialled=False):
     plan = c.s.get("plan") or {}
     c.s["history"].append(dict(step=c.s["step"], lever=c.clean(plan.get("lever", "")), hypothesis=c.clean(plan.get("hypothesis", "")), outcome=outcome, reason=c.clean(reason)))
     c.s["history"][-1].update(first_count=c.s.get("first_count", 0), expected_effect=c.clean(plan.get("expected_effect", "")), measurements=c.s.get("measurements", []))
+    if c.conf.get("ladder"):
+        result = {"accepted": "fix", "rejected": "harm" if trialled else "no difference",
+                  "inconclusive": "better odds"}.get(outcome, outcome)
+        c.s["history"][-1]["result"] = result
+        audit(c, "finished", result=result, outcome=outcome, reason=c.clean(reason))
     if trialled:
         c.s.update(failed=0, phase="explain")
         return f"step {c.s['step']} {outcome}: {reason}"
@@ -1236,7 +1392,7 @@ def finish(c, outcome, reason, trialled=False):
 
 
 def next_step(c):
-    if c.s["since_stack"] >= STACK_EVERY and len(c.s["accepted"]) > 1:
+    if not c.conf.get("ladder") and c.s["since_stack"] >= STACK_EVERY and len(c.s["accepted"]) > 1:
         c.s.update(phase="trial", kind="stack", stacks=c.s["stacks"] + 1, repeat=0, first=None)
         return "next: the accepted stack against the original control"
     c.s.update(phase="evidence", kind="step", step=c.s["step"] + 1, repeat=0, first=None)
@@ -1285,7 +1441,12 @@ def advance(c, only=None):
         raise Stopped(c.s["stopped"])
     if only and only != c.s["phase"]:
         raise ab.Refused(f"the next phase is {c.s['phase']}, not {only}")
-    return attempt(c, PHASES[c.s["phase"]])
+    audit(c, "started")
+    try:
+        return attempt(c, PHASES[c.s["phase"]])
+    except Exception as error:
+        audit(c, "interrupted", error=type(error).__name__)
+        raise
 
 
 def stopped(c, reason):
@@ -1465,6 +1626,7 @@ def main(argv=None):
     q.add_argument("--base", required=True)
     q.add_argument("--rule", choices=("solves-v2", "legacy"), default="solves-v2")
     q.add_argument("--mode", choices=("replicate", "discover", "bundle"), default="replicate")
+    q.add_argument("--ladder", type=Path)
     q.add_argument("--bundle-patch", type=Path)
     q.add_argument("--bundle-hypothesis")
     q.add_argument("--policy", type=Path, help="JSON threshold overrides, frozen at init. Batch size comes from tasks and repeats.")
@@ -1589,7 +1751,7 @@ def draft_awl(c):
 
 
 def act(c, o):
-    if procedure(c) == "discover" and (o.command == "draft-awl" or getattr(o, "draft_awl", False)):
+    if (c.conf.get("ladder") or procedure(c) == "discover") and (o.command == "draft-awl" or getattr(o, "draft_awl", False)):
         raise ab.Refused("discovery is never publishable")
     if o.command == "draft-awl":
         return draft_awl(c)

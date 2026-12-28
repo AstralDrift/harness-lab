@@ -967,7 +967,7 @@ def stop_after():
     return int(text) if text else math.inf
 
 
-def run(exp, trials, state_path, lab, repo, only=None):
+def run(exp, trials, state_path, lab, repo, only=None, *, guard=None):
     """`only`: the pairs to run now, by default all."""
     jobs, gaps, before, ended, most = lab / "jobs", 0, None, 0, stop_after()
     adapter = repo / "arena/harbor/awl_agent.py"
@@ -1002,6 +1002,8 @@ def run(exp, trials, state_path, lab, repo, only=None):
                 save(state_path, state)
                 print("have", row["job"], row["status"], flush=True)
                 if not again(t, state[job]):
+                    if guard and guard(job, row):
+                        return
                     continue
             if bad := check(exp, trials, state, lab, adapter.read_text()):
                 raise Refused("\n".join(bad))
@@ -1033,6 +1035,8 @@ def run(exp, trials, state_path, lab, repo, only=None):
                 stamp(row, jobs, started)
                 save(state_path, state)
                 print(json.dumps(dict(row, failed_tests=len(row["failed_tests"]))), flush=True)  # their names stay in the state file
+            if guard and guard(job, row):
+                return
             gaps = gaps + 1 if row["status"] == "infra" else 0
             if gaps == MAX_GAPS:
                 raise Refused(f"{MAX_GAPS} infrastructure gaps in a row; fix the setup, then run again to go on")
