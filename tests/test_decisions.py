@@ -37,6 +37,11 @@ class Replay(TestCase):
         with self.assertRaisesRegex(ValueError, "always giving one answer"):
             self.freeze([x for x in self.cases if x["answer"] == "yes"])
 
+    def test_one_answer_fails_also_when_unchanged_awl_misses_the_controls(self):
+        for i, (old, new) in enumerate((("open", "yes"), ("open", "no"), ("no", "yes"), ("yes", "no"))):
+            got = d.replay(self.freeze(self.cases), "dev", ["a", "b"], self.home / str(i), lambda b, *x: old if b == "a" else new)
+            self.assertFalse(got["passed"], (old, new, got))
+
     def test_leaving_everything_open_cannot_pass(self):
         for old in ("yes", "no", "open"):
             got = d.replay(self.freeze(self.cases), "dev", ["a", "b"], self.home / old, lambda b, *x: old if b == "a" else "open")
@@ -81,7 +86,7 @@ class Replay(TestCase):
             d.replay(*args)
         report = d.replay(*args)
         self.assertEqual(calls, list("abbbaab"))
-        self.assertEqual((report["left_open"], report["harm"]), (3, 2))
+        self.assertEqual((report["left_open"], report["harm"]), (3, 3))
         self.assertEqual(d.replay(*args), report)
         self.assertEqual(len(calls), 7)
         self.assertEqual(d.grade("no", "yes", "yes"), "fixed")
@@ -108,5 +113,24 @@ class Replay(TestCase):
             shutil.rmtree(self.home / "climb", ignore_errors=True)
             self.assertEqual(run("climb/once"), first)
             self.assertEqual(len(asked), count)
-            with self.assertRaises(ValueError):
+            with self.assertRaises(d.Used):
                 run("other/once")
+
+    def test_awl_that_fails_twice_leaves_the_decision_open(self):
+        """Else a change that crashes or hangs would be asked until it answers, and its failures would count for nothing."""
+        arms = [self.home / x for x in ("old", "new")]
+        for x in arms:
+            x.write_text(x.name)
+        c = SimpleNamespace(lab=self.home, dir=self.home / "climb", conf=dict(model="m", effort="e"), dry=False)
+        keys = iter(("yes", "yes", "no"))  # what unchanged awl says: right each time
+        def local(c, binary, tree, prompt, **kw):
+            if binary == arms[1]:
+                raise climb.Infra("awl exited with 9")
+            (tree / ".decision").write_text(next(keys))
+        with (patch.object(d, "local", local), patch.object(d.ab, "serving_id", lambda *a: "a"),
+              patch.object(climb, "slot", lambda lab: contextlib.nullcontext()), patch.object(d.ab, "reach", lambda model: None)):
+            got = d.paired(c, self.freeze(self.cases), "dev", self.home / "dev", arms, 1, "a")
+            self.assertEqual((got["harm"], got["left_open"], got["passed"]), (1, 1, False))
+            self.assertEqual(len((self.home / "dev/failed.jsonl").read_text().splitlines()), 2)
+            with patch.object(d.ab, "reach", lambda model: "no answer from the model"), self.assertRaisesRegex(climb.Infra, "no answer"):
+                d.paired(c, self.freeze(self.cases), "dev", self.home / "away", arms[::-1], 1, "a")
