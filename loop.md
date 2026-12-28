@@ -40,7 +40,7 @@ Everything here is private and stays in `climbs/` or outside the repository. Nev
 
    `split` is `dev` or `once`, never both for one task. Every missed task needs a `dev` decision. Each set needs decisions that awl had right, with both answers, so that always saying yes cannot pass. For a change that aims at something else, leave out `cases` and give the reason: `"skip": "Aims at time lost in long runs."` Rung b is then left out for the whole climb.
 
-   A mark to start from: `min_wins` 2 with 6 missed tasks. If unchanged awl solves a third of them on a new try, a change without effect passes in 18% of climbs, and one that lifts them to two thirds in 64%.
+   A mark to start from: `min_wins` 2 with 6 missed tasks. If unchanged awl solves a third of them on a new try, a change without effect passes in 18% of climbs, and one that lifts them to two thirds in 63%.
 
 ## Start
 
@@ -51,7 +51,7 @@ python3 scripts/climb.py loop loop1 --dry-run              # every rung with sta
 python3 scripts/climb.py loop loop1 --steps 1 --hours 10   # one real step
 ```
 
-The same `loop` command goes on after an interruption: finished answers and trials are kept. Only a whole run during which the lab itself was killed is run once more, because nobody saw the model server at its end. `touch climbs/loop1/STOP` stops it before the next trial or phase; remove the file to go on.
+The same `loop` command goes on after an interruption: finished answers and trials are kept. Only a whole run that was cut off is run again. That uses up no try. `touch climbs/loop1/STOP` stops it before the next trial or phase; remove the file to go on.
 
 - `climb.py status loop1`: where it is. `climbs/loop1/attempts.jsonl`: every attempt, also the failed ones. `climbs/loop1/state.json` holds the results and, as `shortlist`, the changes with better odds.
 - awl's own lint fails once a promise in its `arena/LOG.md` is 14 days old. Then every change ends at rung a, whatever it does. Start from a fresh `main`, and look there first if several steps in a row fail lint.
