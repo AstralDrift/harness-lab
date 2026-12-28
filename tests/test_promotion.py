@@ -148,3 +148,32 @@ class Promotion(TestCase):
         self.assertEqual(shown["measurements"], ["early"])
         self.assertNotIn("sensitive", str(shown))
         self.assertNotIn("early", str(climb.visible_history(h, False)))
+
+    def test_approval_binds_reported_solves_even_with_unchanged_pair_files(self):
+        with mock.patch.object(awl_draft, "ask", side_effect=[PLAN, YES]), mock.patch.object(climb, "review_build"):
+            climb.decide(self.c)
+        records = climb.ledger.read(self.c.ledger)
+        records[0]["solves"]["new"] -= 1
+        self.c.ledger.write_text("".join(json.dumps(line) + "\n" for line in records))
+        with self.assertRaises(ab.Refused):
+            awl_draft.approved_stack(self.c, b"diff")
+
+    def test_frozen_bundle_cannot_change_after_gate(self):
+        c = self.c
+        c.conf.update(policy={"mode": "bundle"}, bundle_sha256=hashlib.sha256(b"original").hexdigest())
+        with mock.patch.object(awl_draft, "ask", side_effect=[PLAN, YES]), mock.patch.object(climb, "review_build"):
+            with self.assertRaisesRegex(ab.Refused, "frozen bundle"):
+                climb.decide(c)
+        self.assertFalse(c.s["accepted"])
+
+    def test_bundle_binary_must_survive_between_looks(self):
+        c = self.c
+        c.conf.update(policy={"mode": "bundle"}, bundle_sha256=climb.digest(self.patch))
+        binary = c.cand / "awl"
+        c.s["bundle_binary_sha256"] = climb.digest(binary)
+        climb.keep_source(binary, c.conf["base"], "diff")
+        climb.verify_bundle(c)
+        binary.write_bytes(b"other")
+        climb.keep_source(binary, c.conf["base"], "diff")
+        with self.assertRaisesRegex(ab.Refused, "binary changed"):
+            climb.verify_bundle(c)

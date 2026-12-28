@@ -988,6 +988,8 @@ def gate(c):
     if digest(binary) == ref["sha256"]:
         raise Rejected("the binary is the same as the reference's, so there is nothing to measure")
     keep_source(binary, c.conf["base"], (c.cand / "candidate.patch").read_text())
+    if procedure(c) == "bundle":
+        c.s["bundle_binary_sha256"] = digest(binary)
     c.s.update(phase="review", feedback=None)
     return f"gate passed: {len(changes)} files, binary {digest(binary)[:12]}"
 
@@ -1050,7 +1052,24 @@ def verify_look(c, path):
     return exp
 
 
+def verify_bundle(c):
+    """A resumed climb must still measure the exact diff registered at init."""
+    if procedure(c) != "bundle":
+        return
+    patch = (c.cand / "candidate.patch").read_bytes()
+    if hashlib.sha256(patch).hexdigest() != c.conf["bundle_sha256"]:
+        raise ab.Refused("frozen bundle changed after gate")
+    binary = c.cand / "awl"
+    sha = digest(binary)
+    if sha != c.s.get("bundle_binary_sha256"):
+        raise ab.Refused("frozen bundle binary changed after gate")
+    source = ab.source(dict(binary=binary, sha256=sha))
+    if not source.is_file() or source.read_bytes() != f"commit {c.conf['base']}\n".encode() + patch:
+        raise ab.Refused("binary source differs from frozen bundle")
+
+
 def trial(c):
+    verify_bundle(c)
     path = c.cand / f"{experiment_name(c)}.json"
     experiment(c, path, c.conf["second" if c.s["first"] else "tasks"], arms(c))
     if c.conf.get("policy"):
@@ -1146,6 +1165,7 @@ def change(line):
 
 
 def decide(c):
+    verify_bundle(c)
     stack, plan = c.s["kind"] == "stack", c.s.get("plan") or {}
     path = c.cand / f"{experiment_name(c)}.json"
     hypothesis = "All accepted changes together still beat the control the climb started from." if stack else one_line(c.clean(plan["hypothesis"]), 400)
