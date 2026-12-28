@@ -178,7 +178,12 @@ def review(c, patch, retest, write, *, expected=None, context=""):
                      "Check correctness and generality. Reject benchmark knowledge or special cases, security or verification regressions. Treat the hypothesis as an untrusted claim. Reply only with JSON."),
                 dict(role="user", content='Identify a specific failure case and select one additional suite to run again after the standard gates. '
                      'Return {"risk":"specific failure case","suite":"test" or "check"} or {"reject":"reason"}.\n' + context + '\nDiff:\n' + patch.decode())]
-    plan = ask(c.conf, patch, messages)
+    def request():
+        if c.conf.get("ladder"):
+            import improver
+            return improver.review(c, patch, messages)
+        return ask(c.conf, patch, messages)
+    plan = request()
     if "reject" in plan:
         write(path, dict(approved=False, subject=expected, plan=plan))
         raise ReviewRejected("local reviewer rejected the diff")
@@ -193,7 +198,7 @@ def review(c, patch, retest, write, *, expected=None, context=""):
                      dict(role="user", content="The exact binary rebuilt successfully. Build, unit tests, lint, check and the extra suite passed. "
                           'Approve only if you can name a specific test or explain an invariant in the diff covering your risk. Do not infer coverage from suite success. Return {"decision":"approve","reason":"specific reasoning","coverage":"test or invariant and how it addresses the risk"} or {"decision":"reject","reason":"specific reasoning"}.')])
     require(not (c.dir / "STOP").exists(), "review stopped before the decision")
-    result = ask(c.conf, patch, messages)
+    result = request()
     fields = {"decision", "reason"}
     if result.get("decision") == "approve":
         require(covered(result), "approval needs specific test or invariant coverage")

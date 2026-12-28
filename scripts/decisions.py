@@ -100,7 +100,7 @@ def replay(cases, part, binaries, folder, run, *, minimum=1, max_harm=0, early=F
     return counts
 
 
-def local(c, binary, tree, prompt, output, *, seconds=300):
+def local(c, binary, tree, prompt, output, *, seconds=300, evidence=None):
     """The caller owns the model slot. Only the disposable project is visible."""
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
@@ -111,7 +111,7 @@ def local(c, binary, tree, prompt, output, *, seconds=300):
                    AWL_NETWORK="off", AWL_AGY="off", AWL_MCP="off", AWL_ACCOUNTS="off", XDG_STATE_HOME="/state",
                    XDG_CONFIG_HOME="/state/config")
         with isolate.Relay(home / "relay", os.environ["HLAB_PROXY"], "lookup-" + uuid.uuid4().hex):
-            argv = isolate.worker(["/opt/awl", "-p", prompt], etc=c.dir / "etc", tree=tree, evidence=home / "empty",
+            argv = isolate.worker(["/opt/awl", "-p", prompt], etc=c.dir / "etc", tree=tree, evidence=evidence or home / "empty",
                                   state=home / "state", relay_dir=home / "relay", binary=binary, env=env)
             code, why = isolate.run(argv, timeout=seconds, out=home / "stdout", err=home / "stderr")
             if code or why:

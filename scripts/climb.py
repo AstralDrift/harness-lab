@@ -37,6 +37,7 @@ from pathlib import Path
 import ab
 import awl_draft
 import decisions
+import improver
 import misses
 import diffgate
 import isolate
@@ -443,6 +444,9 @@ def init(o):
     if not isinstance(options, dict) or "mode" in options:
         raise ab.Refused("use --mode to choose the procedure")
     ladder = getattr(o, "ladder", None)
+    cloud = improver.roles(getattr(o, "cloud_role", []), getattr(o, "allow_cloud", False))
+    if cloud and not ladder:
+        raise ab.Refused("named cloud roles require --ladder")
     if ladder:
         if mode != "replicate" or o.historical_evidence or o.patch:
             raise ab.Refused("use --ladder with a clean local baseline and no history")
@@ -537,6 +541,7 @@ def init(o):
                 historical_evidence=o.historical_evidence, tools=tools(repo), supervisor=boss, retain_solves=o.local, policy=settings, max_calls=o.max_calls, max_repairs=o.max_repairs, worker_minutes=o.worker_minutes)
     conf.update(dataset)
     if ladder:
+        conf["cloud"] = cloud
         conf["ladder"] = ladder_plan(ladder, tasks, second)
     if mode == "bundle":
         bundle = regular(o.bundle_patch, 64000)
@@ -759,6 +764,10 @@ def evidence(c):
         f"- Step {h['step']}, {one_line(h['lever'] or 'no lever named', 100)}: {h['outcome']}. {one_line(h['reason'], 600)}"
         + (f" Predicted: {one_line(h['expected_effect'], 300)}" if h.get("expected_effect") else "")
         + "".join(f" Round {i}: {one_line(x, 300)}" for i, x in enumerate(h.get("measurements", []), 1)) for h in history) or "No candidate yet.") + "\n"))
+    if c.conf.get("ladder"):
+        with (c.view / "history.md").open("a") as output:
+            for h in history:
+                output.write(f"- {h.get('stage')}: {h.get('result')} ({h['lever']})\n")
     (c.view / "README.md").write_text(f"# Evidence for step {c.s['step']}\n\n{GOAL}\n\n{FOLDER}\n\nTask names, graders and test output are left out on purpose.\n")
     restore(c.tree, c.conf["base"], c.s["ref"]["patch"])
     omitted = []
@@ -770,6 +779,12 @@ def evidence(c):
         if c.withheld.search(data.decode(errors="replace")):
             omitted.append(name)
             continue
+        if c.conf.get("ladder"):
+            try:
+                if c.clean(data.decode()) != data.decode():
+                    continue
+            except UnicodeDecodeError:
+                continue
         (c.view / "awl" / name).parent.mkdir(parents=True, exist_ok=True)
         (c.view / "awl" / name).write_bytes(data)
         (c.view / "awl" / name).chmod(source.stat().st_mode & 0o777)
@@ -884,6 +899,8 @@ def brief(c):
     who = c.conf["supervisor"]["name"]
     if c.dry:
         return set_plan(c, dict(lever="dry run", hypothesis="A stand-in change shows that every step works.", expected_effect="none", briefs=["(no model)"]))
+    if c.conf.get("ladder"):
+        return improver.brief(c)
     if who == "none":
         c.s.update(plan=None, phase="propose")
         return "the local model picks its own lever"
@@ -1014,6 +1031,12 @@ def propose(c):
             raise Infra("HLAB_EFFORT is not the climb's effort: start the proxy with scripts/proxy-up.sh")
         if problem := ab.reach(c.conf["model"]):
             raise Infra(problem)
+    if c.conf.get("ladder") and not c.dry:
+        if digest(Path(c.s["ref"]["binary"])) != c.s["ref"]["sha256"]:
+            raise ab.Refused("worker changed")
+        prompt = WORK.format(goal=GOAL, rules=RULES, task=tasks[0])
+        audit(c, "write", worker=c.s["ref"]["sha256"], repair=c.s["gate_repairs"])
+        return improver.write(c, here, prompt)
     with contextlib.nullcontext() if c.dry else slot(c.lab), isolate.Relay(here / "relay", None if c.dry else os.environ["HLAB_PROXY"], run):
         for i, task in enumerate(tasks, 1):
             say(f"worker, round {c.s['round']}, brief {i} of {len(tasks)}")
@@ -1121,9 +1144,11 @@ def gate(c):
     say("building and checking the candidate")
     binary, failure = build(c.dir, c.conf, c.tree, c.cand / "gate.log")
     if failure:
-        if c.s["gate_repairs"]:
-            raise Rejected("gate, after one repair: " + one_line(c.clean(failure), 800))
-        c.s.update(phase="propose", round=c.s["round"] + 1, gate_repairs=1, feedback=c.clean(failure))
+        limit = c.conf["max_repairs"] if c.conf.get("ladder") else 1
+        audit(c, "gate failed", gate=failure.split(" failed", 1)[0], repair=c.s["gate_repairs"])
+        if c.s["gate_repairs"] >= limit:
+            raise Rejected(("gate, repairs exhausted: " if c.conf.get("ladder") else "gate, after one repair: ") + one_line(c.clean(failure), 800))
+        c.s.update(phase="propose", round=c.s["round"] + 1, gate_repairs=c.s["gate_repairs"]+1, feedback=c.clean(failure))
         return "the build or a check failed; the worker gets one repair"
     if digest(binary) == ref["sha256"]:
         raise Rejected("the binary is the same as the reference's, so there is nothing to measure")
@@ -1366,8 +1391,24 @@ def decide(c):
         except Busy:
             c.s["measurements"].pop()  # this same decide phase will be retried in memory
             raise
+    new = dict(patch=str(c.cand / "candidate.patch"), binary=str(binary), sha256=sha)
+    if c.conf.get("ladder") and not c.dry:
+        old = Path(c.s["ref"]["binary"])
+        if digest(old) != c.s["ref"]["sha256"]:
+            raise ab.Refused("reference changed")
+        previous_scores = improver.score(c, old)
+        proposed_scores = improver.score(c, binary)
+        audit(c, "repairs", old=previous_scores, new=proposed_scores)
+        c.verify()
+        verify_bundle(c)
+        if (c.dir / "STOP").exists() or digest(old) != c.s["ref"]["sha256"]:
+            raise ab.Refused("stopped or reference changed")
+        if not improver.retain(c, new, previous_scores, proposed_scores):
+            return finish(c, "harm", "lost a previously repaired bug, kept prior worker", trialled=True)
+        accepted["repairs"] = proposed_scores
+    else:
+        c.s["ref"] = new
     c.s.pop("previous", None)
-    c.s["ref"] = dict(patch=str(c.cand / "candidate.patch"), binary=str(binary), sha256=sha)
     c.s["accepted"].append(accepted)
     c.s.update(rejected=0, since_stack=c.s["since_stack"] + 1)
     return finish(c, "accepted", f"{reason}; {change(line)}", trialled=True)
@@ -1381,6 +1422,9 @@ def finish(c, outcome, reason, trialled=False):
         result = {"accepted": "fix", "rejected": "harm" if trialled else "no difference",
                   "inconclusive": "better odds"}.get(outcome, outcome)
         c.s["history"][-1]["result"] = result
+        if result == "better odds":
+            c.s.setdefault("shortlist", []).append(dict(step=c.s["step"], patch=c.s["frozen"]))
+        c.s["history"][-1]["stage"] = c.s.get("rung", c.s["phase"]) if trialled else c.s["phase"]
         audit(c, "finished", result=result, outcome=outcome, reason=c.clean(reason))
     if trialled:
         c.s.update(failed=0, phase="explain")
@@ -1627,6 +1671,8 @@ def main(argv=None):
     q.add_argument("--rule", choices=("solves-v2", "legacy"), default="solves-v2")
     q.add_argument("--mode", choices=("replicate", "discover", "bundle"), default="replicate")
     q.add_argument("--ladder", type=Path)
+    q.add_argument("--cloud-role", action="append", default=[], choices=("cause", "propose", "write", "review"))
+    q.add_argument("--allow-cloud", action="store_true", help="consent to manual handoff of selected roles only")
     q.add_argument("--bundle-patch", type=Path)
     q.add_argument("--bundle-hypothesis")
     q.add_argument("--policy", type=Path, help="JSON threshold overrides, frozen at init. Batch size comes from tasks and repeats.")
@@ -1796,4 +1842,5 @@ def act(c, o):
 
 
 if __name__ == "__main__":
+    sys.modules["climb"] = sys.modules[__name__]
     sys.exit(main())
