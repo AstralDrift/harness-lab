@@ -173,12 +173,16 @@ def grade(c, folder, binary, case):
     with tempfile.TemporaryDirectory() as tmp:
         project = Path(tmp) / "work"
         climb.restore(c.tree, BASE, None)
-        shutil.copytree(c.tree / "src", project / "src", symlinks=True)
-        before = (project / name).read_text()
+        before = source.read_text()
+        def work():
+            shutil.rmtree(project, ignore_errors=True)
+            shutil.copytree(c.tree / "src", project / "src", symlinks=True)
+            return decisions.local(c, binary, project, f"Repair only {name}. Preserve tests. {prompt}",
+                                   seconds=c.conf["worker_minutes"] * 60, logs=folder) or "ended"
         with climb.slot(c.lab):
-            if why := decisions.local(c, binary, project, f"Repair only {name}. Preserve tests. {prompt}",
-                                      seconds=c.conf["worker_minutes"] * 60, logs=folder):
-                return why
+            end = decisions.twice(c, work, lambda error: climb.audit(c, "repair failed", case=name, error=error))
+        if end != "ended":
+            return end or "awl failed"
         try:
             if (project / "src").is_symlink():
                 return "scope"

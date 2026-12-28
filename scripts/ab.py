@@ -935,7 +935,7 @@ def again(t, row):
     """A trial that the model server or the machine spoiled is run once more, for every harness alike, and the last one counts.
     A gap that the harness made itself (its own effort in a request, a pass that left no trajectory) stays one."""
     if "retry_limit" in t:
-        return row["status"] == "infra" and row.get("spoiled", False) and len(attempts(row)) < t["retry_limit"]
+        return row["status"] == "infra" and row.get("spoiled", False) and sum(not x.get("stopped") for x in [*attempts(row), row]) <= t["retry_limit"]
     return fair(t) and row["status"] == "infra" and row.get("spoiled", False) and sum(not x.get("stopped") for x in [*attempts(row), row]) < TRIES
 
 
@@ -1001,6 +1001,9 @@ def run(exp, trials, state_path, lab, repo, only=None, *, guard=None):
                 row = refresh(dict(row, closed=True, **({} if seen else full(free(lab)))), jobs)
                 if not seen and cut_short(row, jobs):
                     row.update(stopped=True, reason=STOPPED)
+                if guard and row["status"] in SCORED and "evidence_hashes" not in row:
+                    # This script was killed while the trial ran, so nobody saw which model server it ended on. It uses up no try.
+                    row.update(blank("infra", "the lab was killed during the trial"), spoiled=True, stopped=True)
                 state[job] = row
                 save(state_path, state)
                 print("have", row["job"], row["status"], flush=True)

@@ -84,10 +84,11 @@ def freeze(cases, place):
     return out
 
 
-def grade(old, new, key):
+def grade(old, new, key, was_right=False):
+    """Only a past mistake can be fixed. A previous success that unchanged awl happens to miss today, and the change does not, is kept."""
     if new == "open":
         return "left_open"
-    if old == key:
+    if old == key or was_right and new == key:
         return "kept_right" if new == key else "turned_wrong"
     return "fixed" if new == key else "still_wrong"
 
@@ -123,12 +124,12 @@ def replay(cases, part, binaries, folder, run, *, minimum=1, max_harm=0, early=F
             if answers[arm] not in ("yes", "no", "open"):
                 raise ValueError("corrupt decision")
         key = case["answer"]
-        counts[grade(answers[0], answers[1], key)] += 1
+        counts[grade(answers[0], answers[1], key, case["was_right"])] += 1
         # What awl had right must be right with the change, whatever unchanged awl says today: else a change that always gives
         # one answer passes whenever unchanged awl misses the previous successes too.
         counts["harm"] += int(answers[1] != key and (answers[0] == key or case["was_right"]))
         counts["pairs"] += 1
-        if early and (counts["harm"] > max_harm or counts["fixed"] + len(todo)-i-1 < minimum):
+        if early and (counts["harm"] > max_harm or counts["fixed"] + sum(not x["was_right"] for x in todo[i+1:]) < minimum):
             break
     counts["passed"] = counts["harm"] <= max_harm and counts["fixed"] >= minimum
     misses.save(folder / "summary.json", counts, replace=True)
@@ -179,6 +180,18 @@ def lookup(c, binary, tree, question):
     return answer(tree)
 
 
+def twice(c, work, note):
+    """What `work` gives, or None when awl itself failed in it two times. A model that does not answer is not awl's fault: that raises Infra."""
+    import climb
+    for _ in range(2):
+        try:
+            return work()
+        except climb.Infra as e:
+            note(str(e))
+            if problem := ab.reach(c.conf["model"]):
+                raise climb.Infra(problem) from None
+
+
 def paired(c, cases, part, folder, arms, minimum, deployment):
     import climb
     hashes = [ab.sha256(path) for path in arms]
@@ -196,21 +209,16 @@ def paired(c, cases, part, folder, arms, minimum, deployment):
         with climb.slot(c.lab):
             binary = arms[hashes.index(sha)]
             def check():
-                if ((c.dir / "STOP").exists() or ab.sha256(binary) != sha
-                        or not deployment or ab.serving_id(c.conf["model"], c.conf["effort"]) != deployment):
-                    raise ab.Refused("stopped or decision deployment changed")
+                if (ab.sha256(binary) != sha or not deployment
+                        or ab.serving_id(c.conf["model"], c.conf["effort"]) != deployment):
+                    raise ab.Refused("decision deployment changed")
+            def note(error):
+                with open(folder / "failed.jsonl", "a") as f:
+                    f.write(json.dumps(dict(binary=sha, error=error)) + "\n")
+            if (c.dir / "STOP").exists():  # only before a lookup: a finished answer is always kept
+                raise ab.Refused("stop file found, stopped before the next decision")
             check()
-            for attempt in range(2):
-                try:
-                    answer = lookup(c, binary, tree, question)
-                    break
-                except climb.Infra as e:
-                    with open(folder / "failed.jsonl", "a") as f:
-                        f.write(json.dumps(dict(binary=sha, error=str(e))) + "\n")
-                    check()
-                    if problem := ab.reach(c.conf["model"]):
-                        raise climb.Infra(problem) from None  # not awl's fault
-                    answer = "open"  # it failed twice while the model answers: no decision came of it
+            answer = twice(c, lambda: lookup(c, binary, tree, question), note) or "open"  # failed twice: no decision came of it
             check()
             return answer
     return replay(cases, part, hashes, folder, run, minimum=minimum, early=True)
