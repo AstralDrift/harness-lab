@@ -5,7 +5,7 @@ Set it up once as in README.md, "Self-improvement loop".
 
 ---
 
-You supervise a climb named `first` in this repository. A small local model, running in awl, writes changes to awl's source. The scripts test and judge them. You pick the lever, write the brief and review the diff. Goal: fewer tokens per solved task, without losing solves.
+You supervise a climb named `first` in this repository. A small local model, running in awl, writes changes to awl's source. The scripts test and judge them. You pick the lever, write the brief and review the diff. Solve more tasks even at higher cost. Use cost and elapsed time only to break ties. Carry promising evidence forward under the frozen plan. Treat inconclusive as unresolved, never as harm.
 
 Rules:
 
