@@ -152,6 +152,13 @@ class Ladder(ClimbCase):
         self.assertEqual(scores, [["scope"]] * 2)
         self.assertEqual((self.last("pilot")["result"], len(self.state("pilot")["accepted"])), ("fix", 1))
 
+    def test_awl_that_fails_in_a_repair_is_scored(self):
+        self.to_misses()
+        self.model.codes = ["pass", "raise SystemExit(1)", "raise SystemExit(1)"]
+        self.until("explain", "pilot")
+        self.assertFalse(self.model.codes)
+        self.assertEqual(self.state("pilot")["accepted"][0]["repairs"], ["awl failed"])
+
     def test_init_proves_the_past_bugs(self):
         self.prepare_loop()
         with (self.lab / "scripts/improver.py").open("a") as f:
@@ -261,6 +268,28 @@ class Ladder(ClimbCase):
         self.assertEqual(self.state("pilot")["rung"], "bundle")
         self.assertEqual(len({x.split()[0] for x in self.ran()}), len(self.ran()), "a finished trial ran again")
 
+    def test_killed_during_a_trial_goes_on(self):
+        self.to_misses()
+        self.outcomes(**{"ref": ["fail", 9000], "ref-again": ["fail", 9000]})
+        write(self.here / "hold", "")
+        p = self.start("next", "pilot")
+        self.wait_for(lambda: self.ran())
+        p.kill()
+        p.wait()
+        (self.here / "hold").unlink()  # Harbor ends the trial alone
+        self.wait_for(lambda: list((self.lab / "jobs").glob("awl-verify-5*-ref/*/result.json")))
+        self.wait_for(lambda: self.climb("next", "pilot").returncode == 0)
+        self.assertEqual(self.state("pilot")["rung"], "bundle")
+        self.assertEqual([x.split()[0].partition("-ref")[2] for x in self.ran() if "-ref" in x], ["", "-again"])
+
+    def test_model_away_for_a_moment_does_not_end_the_night(self):
+        self.to_misses()
+        write(self.here / "away", "")
+        self.fails(1, "next", "pilot")
+        self.assertEqual(self.state("pilot")["infra"], 1)  # so loop waits and tries again
+        (self.here / "away").unlink()
+        self.ok("next", "pilot")
+
     def test_change_proposed_again_after_its_one_use_set_ends_the_step(self):
         self.to_misses()
         write(self.here / "restarted", "")
@@ -272,7 +301,8 @@ class Ladder(ClimbCase):
         self.ok("next", "pilot")
         self.ok("next", "pilot")
         self.assertEqual(self.last("pilot")["result"], "not measured")
-        self.assertIn("already asked", self.last("pilot")["reason"])
+        self.assertIn("measured before", self.last("pilot")["reason"])
+        self.assertIn("one-use", (self.lab / "climbs/pilot/attempts.jsonl").read_text())
         self.assertFalse(self.model.codes)
 
     def test_pass_that_read_the_tests_is_harm(self):
@@ -306,7 +336,8 @@ class Ladder(ClimbCase):
                 (dict(misses=[str(self.here / "own words")]), "misses.py wrote"),
                 (dict(cases=other), "misses must be in development"),
                 (dict(solved=[str(next(self.here.glob("same/*/result.json")))]), "separate finished solve"),
-                (dict(min_wins=2), "unreachable"))):
+                (dict(min_wins=2), "unreachable"),
+                (dict(min_fixed=2), "unreachable"))):  # one mistake and two controls in each set
             write(self.here / "config", json.dumps(good | change))
             self.assertIn(why, self.init(f"bad{i}", code=1))
 

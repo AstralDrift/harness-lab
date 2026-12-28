@@ -341,7 +341,7 @@ def ladder_plan(path, tasks, second, place):
     wins, fixed = spec["min_wins"], spec.get("min_fixed", 1)
     if type(wins) != int or not 1 <= wins <= len(targets) or type(fixed) != int or fixed < 1:
         raise ValueError("unreachable ladder mark")
-    if cases and any(sum(x["split"] == part for x in cases) < fixed for part in ("dev", "once")):
+    if cases and any(sum(x["split"] == part and not x["was_right"] for x in cases) < fixed for part in ("dev", "once")):
         raise ValueError("unreachable decision mark")
     return dict(notes=[misses.view(x, tasks + second) for x in notes], targets=targets, cases=cases, skip=skip,
                 min_wins=wins, min_fixed=fixed)
@@ -374,7 +374,7 @@ def serving(c):
     endpoint(c.lab)
     current = ab.serving_id(c.conf["model"], c.conf["effort"])
     if not current:
-        raise ab.Refused("cannot verify serving configuration")
+        raise Infra("cannot verify serving configuration")
     return current
 
 
@@ -396,7 +396,7 @@ def measure_rung(c, path, exp, pilot):
     jobs = ab.plan(exp, sha)
     state = c.lab / "scorecard/filled" / ("ab-" + exp["name"] + ".json")
     if bad := ab.check(exp, jobs, ab.read_state(state), c.lab, adapter.read_text()):
-        raise ab.Refused("\n".join(bad))
+        raise Infra("\n".join(bad))
     deltas, pair = [], {}
     result = None
 
@@ -448,7 +448,8 @@ def screen(c):
             try:
                 counts = decisions.paired(c, plan["cases"], part, c.cand / part, arms_, plan["min_fixed"], stamp(c))
             except decisions.Used as e:
-                raise Unmeasured(str(e)) from None
+                audit(c, part, refused=str(e))
+                raise Unmeasured("this very change was measured before") from None
             audit(c, part, **counts)
             if not counts["passed"]:
                 outcome = "harm" if counts["harm"] else "better odds" if counts["fixed"] else "no difference"
