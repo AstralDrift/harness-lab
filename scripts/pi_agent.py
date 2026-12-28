@@ -15,6 +15,7 @@ from harbor.agents.installed.pi import Pi as HarborPi
 from harbor.agents.installed.pi import PiOptions
 
 import board_setup
+import web_filter
 
 TEXT = "/tmp/harbor-instruction"
 
@@ -73,6 +74,7 @@ class BoardPi(board_setup.NoHistory, Pi):
                 model.update(reasoning=True, input=["text"])
         return config
 
+    @web_filter.filtered
     async def run(self, instruction, environment, context):
         await super().run(instruction, environment, context)
         for _ in range(self.NUDGES):

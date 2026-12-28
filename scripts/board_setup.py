@@ -23,6 +23,8 @@ import urllib.request
 from pathlib import Path
 from typing import NamedTuple
 
+import web_filter
+
 ROOT = Path(__file__).resolve().parents[1]
 NAME = "local-llm"
 EFFORT = "default"  # no request names an effort. Glimmer's chat template then takes xhigh
@@ -81,12 +83,14 @@ STRIP = ("[ -d @REPO@/.git ] || exit 0; cd @REPO@ && git config --global --add s
 
 
 class NoHistory:
-    """For an agent's adapter: runs STRIP after its install, if the task's dataset wants it. ab.py says so in HLAB_HISTORY: `keep` or the repository's folder."""
+    """For an agent's adapter: runs STRIP after its install, if the task's dataset wants it. ab.py says so in HLAB_HISTORY: `keep` or the repository's folder.
+    Where the run has a web filter, the container gets its certificates here too (scripts/web_filter.py)."""
 
     async def install(self, environment):
         await super().install(environment)
         if (repo := os.environ["HLAB_HISTORY"]) != "keep":
             await self.exec_as_root(environment, command=STRIP.replace("@REPO@", repo))
+        await web_filter.trusted(self, environment)
 
 
 def git(*args, folder=SWE, **env):

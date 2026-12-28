@@ -16,6 +16,7 @@ import board_setup
 import ready
 import record
 import release_check
+import web_filter
 from test_ab import ADAPTER, Lab
 from test_release_check import made_up
 
@@ -35,9 +36,22 @@ case "$*" in
   "ps --format {{.Names}}") echo local-engine;;
   *"join .Args"*) echo "--temp 1.0 --top-p 0.95 --top-k 64 -ctk q8_0 --api-key sk-very-secret -m /models/UD-Q4_K_XL.gguf";;
   *IPAddress*) echo 127.0.0.1;;
+  run*300) echo small;;
+  "exec -i"*) cat "${0%/*}/../probe";;
   *Networks*) echo net;;
 esac
 '''
+# The real web_filter.py with a list of its own, since the tests have no internet.
+WEB = '''import sys
+sys.path.insert(0, {scripts!r})
+import web_filter
+web_filter.fetched = lambda path, want, cache: ""
+web_filter.constant = lambda source, name: ["code.test"] if name.endswith("_HOSTS") else ["bench"]
+web_filter.LIST_SHA256 = web_filter.digest(web_filter.build("", "", web_filter.tasks()))
+web_filter.socket.gethostbyname = lambda name: "93.184.216.34"
+sys.exit(web_filter.main())
+'''
+GOOD = dict(page="refused", index=200, model=200, past="closed")
 # A trial with every record that a real one leaves. awl fails its first task.
 HARBOR = '''#!/usr/bin/env python3
 import json, os, pathlib, sys
@@ -51,6 +65,8 @@ with open(jobs.parent / "ran.jsonl", "a") as f:
 calls = [dict(fake_trials.call(t), sent={}) for t in (11, 12)]
 fake_trials.trial(jobs, job, task, "fail" if awl and job.endswith("-1-awl") else "pass", calls=calls)
 trial = next((jobs / job).glob("*__*"))
+if "HLAB_WEB" in os.environ:  # as the adapters do
+    (pathlib.Path(os.environ["HLAB_WEB_OUT"]) / (job + ".jsonl")).write_text('{"filter": {}}\\n' + '{"why": "list"}\\n' * 2)
 own = ["agent/awl.log", "agent/state/awl/sessions/s.jsonl"] if awl else ["agent/pi.txt", "agent/pi/sessions/s.jsonl"]
 for f in ["lock.json", "trial.log", "verifier/reward.txt", "verifier/test-stdout.txt", *own]:
     (trial / f).parent.mkdir(parents=True, exist_ok=True)
@@ -85,12 +101,19 @@ class OneCommand(Lab):
             (self.lab / name).chmod(0o755)
         (self.lab / "build").chmod(0o755)
         (self.lab / "ab.py").write_text(AB.format(scripts=str(ROOT / "scripts")))
+        (self.lab / "web.py").write_text(WEB.format(scripts=str(ROOT / "scripts")))
+        (self.lab / "probe").write_text(json.dumps(GOOD))
+        (self.lab / "webout").mkdir()
+        web = web_filter.Server(("127.0.0.1", 0), ["code.test"], self.lab / "webout")
+        threading.Thread(target=web.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(web.server_close)
+        self.addCleanup(web.shutdown)
         relay = record.server("http://127.0.0.1:9", self.lab, 0, "127.0.0.1")
         threading.Thread(target=relay.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(relay.server_close)
         self.addCleanup(relay.shutdown)
         (self.lab / "given.env").write_text("HLAB_PROXY=http://127.0.0.1:1\nHLAB_PROXY_IP=127.0.0.1\nHLAB_MODEL=muse-glimmer-1.5\nHLAB_CTX=262144\nHLAB_EFFORT=default\n")
-        p = mock.patch.dict(os.environ, LAB=str(self.lab), AB=str(self.lab / "ab.py"), HLAB_ENV=str(self.lab / "given.env"), HLAB_PROXY_PORT=str(relay.server_port), no_proxy="127.0.0.1")
+        p = mock.patch.dict(os.environ, LAB=str(self.lab), AB=str(self.lab / "ab.py"), WEB=str(self.lab / "web.py"), HLAB_WEB_PORT=str(web.server_port), HLAB_ENV=str(self.lab / "given.env"), HLAB_PROXY_PORT=str(relay.server_port), no_proxy="127.0.0.1")
         p.start()
         self.addCleanup(p.stop)
         self.build = [str(self.lab / "build"), "HEAD"]
@@ -168,6 +191,54 @@ class OneCommand(Lab):
         self.assertEqual(self.ran(), [])
         (self.lab / "jobs/stop-both").touch()
         self.assertIn("stopped between two tasks", self.one("full", "both", *self.build, "--harness", "awl", "pi", code=1))
+
+    def test_a_full_run_has_the_web_filter_and_no_other_has(self):
+        self.one("full", "f", *self.build, STOP_AFTER="2", code=1)
+        rule = web_filter.ruled(self.written("f"))
+        self.assertIn(web_filter.REVISION, rule)
+        self.assertEqual(len(self.ran()), 2)
+        log = (self.lab / "docker.log").read_text()
+        self.assertIn("web-filter.json:/list.json:ro", log)
+        self.assertIn("rm -f hlab-proxy-public-web", log)
+        said = json.loads((self.lab / "jobs/pages/f/records.json").read_text())
+        self.assertEqual((said["refused"], [k for k in said["sha256"] if "web" in k]), ({f"awl-verify-{i}-awl": 2 for i in (1, 2)}, [f"jobs/web/awl-verify-{i}-awl.jsonl" for i in (1, 2)]))
+        self.assertIn("goes on", self.one("full", "f", *self.build, STOP_AFTER="2", code=1))
+        (self.lab / "jobs/web/awl-verify-2-awl.jsonl").unlink()  # a trial of `ab.py run` by itself, without the filter
+        self.assertIn("no record that the web filter was on in awl-verify-2-awl", self.one("full", "f", *self.build, STOP_AFTER="2", code=1))
+        (self.lab / "docker.log").unlink()
+        self.one("shakedown", "s", *self.build, STOP_AFTER="1", code=1, HLAB_WEB="http://10.0.0.8:1", HLAB_WEB_OUT=str(self.lab))  # left in the shell
+        self.assertEqual(list(self.lab.glob("awl-verify-*.jsonl")), [])
+        self.assertNotIn("-web", (self.lab / "docker.log").read_text())
+        self.assertIsNone(web_filter.ruled(self.written("s")))
+        self.assertNotIn("refused", json.loads((self.lab / "jobs/pages/s/records.json").read_text()))
+
+    def test_a_full_run_does_not_start_when_the_filter_fails(self):
+        for key, got, why in (("page", 200, "terminal-bench-2-1 was not refused"), ("index", "URLError: x", "https://pypi.org/simple/pip/ was not reached"),
+                              ("model", 502, "the model's address was not reached"), ("past", "reached", "a host was reached past the filter")):
+            (self.lab / "probe").write_text(json.dumps({**GOOD, key: got}))
+            said = self.one("full", "f", *self.build, code=2)
+            self.assertIn(why, said)
+            self.assertIn("so the run does not start", said)
+        self.assertIn("rm -f hlab-proxy-public-web", (self.lab / "docker.log").read_text())
+        (self.lab / "probe").write_text("")
+        self.assertIn("the small container gave no answer", self.one("full", "f", *self.build, code=2))
+        self.assertEqual(self.ran(), [])
+
+    def test_an_attempt_that_failed_before_its_agent_began_is_no_missing_record(self):
+        harbor = self.lab / "bin/harbor"
+        harbor.write_text(harbor.read_text().replace('"fail" if awl and', '"noverdict" if job.endswith("-1-awl") else "fail" if awl and').replace('if "HLAB_WEB" in os.environ:', 'if not job.endswith("-1-awl"):'))
+        said = self.one("full", "f", *self.build, STOP_AFTER="1", code=1)
+        self.assertEqual([job for job, _ in self.ran()], ["awl-verify-1-awl", "awl-verify-1-awl-again"])
+        self.assertNotIn("no record that the web filter", said)
+        self.assertEqual(json.loads((self.lab / "jobs/pages/f/records.json").read_text())["refused"], {"awl-verify-1-awl": None, "awl-verify-1-awl-again": 2})
+
+    def test_an_experiment_from_before_the_filter_does_not_go_on_with_it(self):
+        self.one("full", "f", *self.build, WRITE_ONLY="1")
+        file, exp = self.lab / "scorecard/filled/f.json", self.written("f")
+        exp["rules"]["text"] = [x for x in exp["rules"]["text"] if not x.startswith(web_filter.RULE)]
+        file.write_text(json.dumps(exp))
+        self.assertIn("f.json was written with no web filter", self.one("full", "f", *self.build, code=2))
+        self.assertEqual(self.ran(), [])
 
     def test_deepswe(self):
         swe = self.lab / "swe"
