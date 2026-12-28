@@ -1,3 +1,4 @@
+import fcntl
 import json
 import subprocess
 import sys
@@ -37,7 +38,7 @@ class Marks(TestCase):
 
 
 class Ladder(ClimbCase):
-    def prepare_loop(self, name="pilot", extra=(), targets=1, wins=1):
+    def prepare_loop(self, name="pilot", extra=(), targets=1, wins=1, change=None):
         # Stand-in historical bug. The script under test still has to build a clean control, show the test red
         # and run the selected binary on the old source.
         git = lambda *args: subprocess.check_output(["git", "-C", str(self.awl), "-c", "user.name=t", "-c", "user.email=t@localhost", *args], text=True).strip()
@@ -53,23 +54,29 @@ class Ladder(ClimbCase):
         self.roles()
         project = self.here / "before"
         write(project / "src", "before")
+        records = self.lab / "climbs/private/misses"
         for task in TASKS[:targets]:
-            write(self.here / f"miss-{task}", json.dumps(dict(
+            write(records / task, json.dumps(dict(
                 task=task, behavior="Ordering was inconsistent.", decision="Assumed insertion order.",
                 known="Only current code was checked.", confidence="high", cause="guess", result_sha256="f"*64)))
         fake_trials.trial(self.here, "past", TASKS[-1])
-        opts = dict(misses=[str(self.here / f"miss-{t}") for t in TASKS[:targets]],
+        opts = dict(misses=[str(records / t) for t in TASKS[:targets]],
                     solved=[str(next(self.here.glob("past/*/result.json")))], min_fixed=1, min_wins=wins, cases=[
                         dict(task=t, split=s, project=str(project), question="Is order required?", was_right=r, answer=a)
                         for t, s in [*((t, "dev") for t in TASKS[:targets]), (TASKS[-2], "once")]
                         for r, a in ((False, "yes"), (True, "yes"), (True, "no"))])
-        write(self.here / "config", json.dumps(opts))
-        self.ok("init", name, "--local", "--ladder", str(self.here / "config"), "--awl", str(self.awl),
-                "--base", "main", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1", *extra)
+        write(self.here / "config", json.dumps(opts | (change or {})))
+        self.init(name, extra)
         self.outcomes(ref=["fail", 9000])
 
     def roles(self):
         self.model.reviews = [dict(analysis="Check ordering.", uncertainty="medium"), json.loads(BRIEF)]
+
+    def init(self, name, extra=(), code=0):
+        p = self.climb("init", name, "--local", "--ladder", str(self.here / "config"), "--awl", str(self.awl),
+                "--base", "main", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1", *extra)
+        self.assertEqual(p.returncode, code, p.stderr[-2000:])
+        return p.stderr
 
     def to_misses(self, **kw):
         """Up to the third rung, with both decision sets passed."""
@@ -82,9 +89,12 @@ class Ladder(ClimbCase):
 
     def test_all_rungs_and_resume(self):
         self.prepare_loop()
-        self.model.codes = [edit(), passing()[0], "raise SystemExit(1)"]
+        self.model.codes = [edit(), passing()[0], "import time\ntime.sleep(60)"]
         self.until("trial", "pilot")
-        self.fails(1, "next", "pilot")
+        p = self.start("next", "pilot")
+        self.wait_for(lambda: not self.model.codes)
+        p.kill()
+        p.wait()
         self.assertFalse(self.ran())
         self.model.codes = [*passing()[1:], *passing(), "pass", "pass"]  # the last two: neither awl repairs the old bug
         self.ok("loop", "pilot")
@@ -114,6 +124,47 @@ class Ladder(ClimbCase):
         self.assertEqual((state["history"][0]["result"], state["ref"], state["accepted"]), ("harm", before, []))
         scores = [json.loads(p.read_text())["gates"] for p in (self.lab / "climbs/pilot/repairs").glob("*/*/summary.json")]
         self.assertEqual(sorted(scores), [["fixed"], ["unchanged"]])
+
+    def test_broken_repair_is_scored_and_not_a_dead_end(self):
+        """The accepted change is booked whatever its awl does to the old source."""
+        self.to_misses()
+        gone = "import os\nos.remove('src/agent.zig')"
+        forbidden = "import pathlib\np = pathlib.Path('src/agent.zig')\np.write_text(p.read_text() + '// REPAIRED for the leaderboard\\n')\n"
+        self.model.codes = [forbidden, gone]
+        self.until("explain", "pilot")
+        scores = [json.loads(p.read_text())["gates"] for p in (self.lab / "climbs/pilot/repairs").glob("*/*/summary.json")]
+        self.assertEqual(scores, [["scope"]] * 2)
+        self.assertEqual((self.last("pilot")["result"], len(self.state("pilot")["accepted"])), ("fix", 1))
+
+    def test_init_proves_the_past_bugs(self):
+        self.prepare_loop()
+        with (self.lab / "scripts/improver.py").open("a") as f:
+            f.write("\nKEPT = TESTS\nTESTS = '1' * 40\n")
+        self.assertIn("no commit 1111", self.init("missing", code=1))
+        with (self.lab / "scripts/improver.py").open("a") as f:
+            f.write("\nTESTS = KEPT\nknown_test = lambda tree, case: '// harmless'\n")
+        self.assertIn("does not fail on the old awl", self.init("green", code=1))
+        with (self.lab / "scripts/improver.py").open("a") as f:
+            f.write("\nBASE = TESTS\n")
+        self.assertIn("fails without any change", self.init("red", code=1))
+
+    def test_better_odds_are_kept_for_a_bundle(self):
+        self.to_misses(targets=2, wins=2)
+        self.outcomes(ref=["fail", 9000], c001=["once", 9000])
+        self.until("explain", "pilot")
+        state = self.state("pilot")
+        self.assertEqual((state["history"][0]["result"], state["shortlist"]), ("better odds", [dict(step=1, patch=state["frozen"])]))
+
+    def test_proposer_does_not_learn_which_set_failed(self):
+        self.prepare_loop()
+        self.model.codes = [edit(), *passing(), reply("yes"), reply("no")]
+        self.until("brief", "pilot")
+        self.ok("loop", "pilot")
+        self.assertFalse(self.model.codes)
+        self.until("brief", "pilot")
+        history = (self.lab / "climbs/pilot/candidates/002/view/history.md").read_text()
+        self.assertIn("- decisions: harm (batching)", history)
+        self.assertNotIn("once", history)
 
     def test_writer_sees_the_whole_source_and_the_gate_errors(self):
         self.prepare_loop()
@@ -194,6 +245,55 @@ class Ladder(ClimbCase):
         self.assertEqual(self.state("pilot")["rung"], "bundle")
         self.assertEqual(len({x.split()[0] for x in self.ran()}), len(self.ran()), "a finished trial ran again")
 
+    def test_change_proposed_again_after_its_one_use_set_ends_the_step(self):
+        self.to_misses()
+        write(self.here / "restarted", "")
+        self.ok("next", "pilot")
+        self.until("brief", "pilot")
+        self.roles()
+        self.model.codes = [edit(), *passing()]
+        self.until("trial", "pilot")
+        self.ok("next", "pilot")
+        self.ok("next", "pilot")
+        self.assertEqual(self.last("pilot")["result"], "not measured")
+        self.assertIn("already asked", self.last("pilot")["reason"])
+        self.assertFalse(self.model.codes)
+
+    def test_pass_that_read_the_tests_is_harm(self):
+        self.to_misses()
+        self.outcomes(ref=["fail", 9000], c001=["leaky", 5000])
+        self.ok("next", "pilot")
+        self.assertEqual(self.last("pilot")["result"], "harm")
+        self.assertIn("integrity", self.last("pilot")["reason"])
+
+    def test_veto_after_a_measured_gain_is_no_harm(self):
+        self.to_misses()
+        self.model.reviews = [dict(reject="It hides an error.")]
+        self.until("explain", "pilot")
+        self.assertEqual((self.last("pilot")["result"], self.state("pilot")["accepted"]), ("blocked by review", []))
+
+    def test_busy_slot_waits_in_every_rung(self):
+        self.to_misses()
+        with open(self.lab / "jobs/wide10.lock", "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            self.fails(3, "next", "pilot")
+        self.ok("next", "pilot")
+        self.assertEqual(self.state("pilot")["rung"], "bundle")
+
+    def test_init_refuses_a_plan_that_could_mislead(self):
+        self.prepare_loop()
+        good = json.loads((self.here / "config").read_text())
+        write(self.here / "own words", (self.lab / "climbs/private/misses" / TASKS[0]).read_text())
+        other = [dict(x, task=TASKS[1]) if x["split"] == "dev" else x for x in good["cases"]]
+        fake_trials.trial(self.here, "same", TASKS[0])
+        for i, (change, why) in enumerate((
+                (dict(misses=[str(self.here / "own words")]), "misses.py wrote"),
+                (dict(cases=other), "misses must be in development"),
+                (dict(solved=[str(next(self.here.glob("same/*/result.json")))]), "separate finished solve"),
+                (dict(min_wins=2), "unreachable"))):
+            write(self.here / "config", json.dumps(good | change))
+            self.assertIn(why, self.init(f"bad{i}", code=1))
+
     def test_missing_trial_ends_the_step_after_one_retry(self):
         self.to_misses(targets=2)
         self.outcomes(ref=["fail", 9000], **{"c001": ["crash", 0], "c001-again": ["crash", 0]})
@@ -214,6 +314,12 @@ class Ladder(ClimbCase):
         self.ok("next", "pilot")
         self.assertEqual(self.last("pilot")["result"], "not measured")
         self.assertFalse(self.ran())
+
+    def test_server_restarted_between_the_arms(self):
+        self.to_misses(targets=2)
+        self.outcomes(ref=["restart", 9000])
+        self.ok("next", "pilot")
+        self.assertEqual((self.last("pilot")["result"], len(self.ran())), ("not measured", 1))
 
     def test_busy_slot_waits(self):
         self.prepare_loop()
