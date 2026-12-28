@@ -1,4 +1,5 @@
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -37,6 +38,8 @@ class Init(ClimbCase):
     def test_refusals(self):
         more = ["--second-tasks", ",".join(SECOND)]
         base = ["init", "x", *more, "--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks"]
+        self.assertIn("too few distinct tasks", self.fails(1, *base, ",".join(TASKS)))
+        base[8:8] = ["--rule", "legacy"]
         five = TASKS[:4]
         for tasks, text in ((",".join(five + ["mailman"]), "only development tasks"), (",".join(five + ["compile-compcert"]), "only development tasks"),
                             (",".join(five + ["fix-git"]), "only development tasks"), (",".join(five), "at least 5 tasks")):
@@ -46,7 +49,7 @@ class Init(ClimbCase):
         subprocess.run(["git", "clone", "-q", str(self.awl), str(clone)], check=True)
         write(clone / "arena/harbor/awl_agent.py", "class Awl:\n    async def run(self, instruction, e, c):\n        await self.exec_as_agent(e, command=instruction)\n")
         subprocess.run(["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qam", "older"], check=True)
-        self.assertIn("on the shell's command line", self.fails(1, "init", "older", "--awl", str(clone), "--base", "HEAD", "--supervisor", "none",
+        self.assertIn("on the shell's command line", self.fails(1, "init", "older", "--rule", "legacy", "--awl", str(clone), "--base", "HEAD", "--supervisor", "none",
                                                                 "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND)))
         self.assertIn("other tasks than the first, not " + TASKS[0], self.fails(1, *base, ",".join(TASKS), "--second-tasks", ",".join([TASKS[0], *SECOND])))
         self.assertIn("at least 5 tasks", self.fails(1, *base, ",".join(TASKS), "--second-tasks", ",".join(SECOND[:4])))
@@ -57,7 +60,7 @@ class Init(ClimbCase):
     def test_reference_patch_and_binary(self):
         write(self.here / "p", "--- a/src/agent.zig\n+++ b/src/agent.zig\n@@ -7,3 +7,3 @@\n pub fn limit() usize {\n-    return 16384;\n+    return 8192;\n }\n")
         write(self.lab / "climbs/x/unfinished", "")  # an init that was killed
-        args = ["--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--patch", str(self.here / "p")]
+        args = ["--rule", "legacy", "--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--patch", str(self.here / "p")]
         self.ok("init", "x", *args)
         built = self.lab / "climbs/x/bin/awl"
         self.assertIn("return 8192", built.read_text())
@@ -73,7 +76,7 @@ class Init(ClimbCase):
         old = self.ledger()
         shutil.rmtree(self.lab / "climbs/solo")
         shutil.rmtree(self.lab / "scorecard/filled")
-        again = ["init", "solo", "--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1"]
+        again = ["init", "solo", "--rule", "legacy", "--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1"]
         self.assertIn("the ledger holds climb-solo-001 of an earlier climb", self.fails(1, *again))
         # A verdict that got under this experiment's name some other way is not taken for its own.
         write(self.lab / "scorecard/experiments.jsonl", "")
@@ -100,8 +103,20 @@ class Evidence(ClimbCase):
                        pairs=39, cost={"a": 1, "b": 1}, verdict="accepted", reason="higher")
         dev = dict(confirm, name="dev-1", tasks=["kv-store-grpc"], reason="better than mailman")
         write(self.lab / "scorecard/experiments.jsonl", json.dumps(confirm) + "\n" + json.dumps(dev) + "\n")
-        self.ok("evidence", "solo")
-        view = self.lab / "climbs/solo/candidates/001/view"
+        self.ok("init", "past", "--rule", "legacy", "--historical-evidence", "--local", "--awl", str(self.awl), "--base", "main",
+                "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND))
+        rows = []
+        jobs = self.lab / "jobs"
+        for path in jobs.glob("*-old/*__*/agent/trajectory.json"):
+            trial = path.parents[1]
+            job = trial.parent.name
+            files = (path, trial / "result.json", jobs / "proxy" / (job + ".jsonl"))
+            rows.append(dict(job=job, closed=True, status="scored", task=trial.name.split("__")[0], model="old", effort="xhigh",
+                             adapter_sha256="a"*64, sha256="b"*64, serving_id="c"*64, env={},
+                             evidence_hashes=[hashlib.sha256(f.read_bytes()).hexdigest() for f in files]))
+        write(self.lab / "scorecard/filled/ab-history.json", json.dumps(rows))
+        self.ok("evidence", "past")
+        view = self.lab / "climbs/past/candidates/001/view"
         files = {str(p.relative_to(view)): p.read_text() for p in view.rglob("*") if p.is_file()}
         self.assertEqual(sorted(f for f in files if not f.startswith("awl/")),
                          ["README.md", "history.md", "ledger.md", "levers.md", "signals.md", "trials/trial-1.md", "trials/trial-2.md"])
@@ -109,6 +124,8 @@ class Evidence(ClimbCase):
         self.assertIn("| 1 | fail |", files["signals.md"])
         self.assertIn("| 2 | pass |", files["signals.md"])
         self.assertNotIn("VISIBLE-OUTPUT", files["signals.md"])
+        self.assertIn("Historical", files["signals.md"])
+        self.assertIn("Historical", files["trials/trial-1.md"])
         self.assertIn("VISIBLE-OUTPUT", files["trials/trial-1.md"])
         self.assertIn("Result: failed.", files["trials/trial-1.md"])
         self.assertIn("Result: passed.", files["trials/trial-2.md"])
@@ -271,18 +288,50 @@ class Gate(ClimbCase):
 
 
 class Steps(ClimbCase):
+    def test_discovery_then_frozen_bundle(self):
+        args = ["--local", "--awl", str(self.awl), "--base", "main", "--tasks", ",".join(TASKS),
+                "--second-tasks", ",".join(SECOND), "--repeats", "1"]
+        self.ok("init", "screen", "--mode", "discover", *args)
+        self.model.codes = [edit()]
+        self.outcomes(ref=["fail", 9000])
+        self.ok("loop", "screen")
+        state = self.state("screen")
+        self.assertEqual(state["history"][0]["outcome"], "shortlisted")
+        self.assertEqual(state["control"], state["ref"])
+        self.assertEqual((len(self.ran()), state["accepted"]), (12, []))
+        self.assertIn("never publishable", self.fails(1, "loop", "screen", "--draft-awl"))
+        patch = self.lab / "climbs/screen/candidates/001/candidate.patch"
+        self.ok("init", "frozen", "--mode", "bundle", "--bundle-patch", str(patch),
+                "--bundle-hypothesis", "Independent commands run together.", *args)
+        self.ok("loop", "frozen")
+        self.assertEqual([x["verdict"] for x in self.ledger()], ["shortlisted", "confirm", "accepted"])
+        self.assertEqual(len(self.ran()), 36)
+        self.assertEqual(len(self.state("frozen")["accepted"]), 1)
+        self.assertIn("already been evaluated", self.fails(1, "loop", "frozen"))
+
+    def test_two_nights_without_a_conclusion(self):
+        write(self.here / "plan.json", json.dumps({"looks": 2, "alpha": 0.1}))
+        self.ok("init", "even", "--local", "--policy", str(self.here / "plan.json"), "--awl", str(self.awl),
+                "--base", "main", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1")
+        self.outcomes(c001=["pass", 9000])
+        self.model.codes = [edit()]
+        self.ok("loop", "even")
+        self.assertEqual([(x["verdict"], x["pairs"]) for x in self.ledger()], [("promising", 6), ("inconclusive", 12)])
+        self.assertEqual(self.state("even")["rejected"], 0)
+        self.assertEqual(self.state("even")["ref"], self.state("even")["control"])
+
     def test_local_review_before_draft(self):
-        self.ok("init", "muse", "--local", "--awl", str(self.awl), "--base", "main", "--tasks", ",".join(TASKS),
+        write(self.here / "plan.json", json.dumps({"looks": 1}))
+        self.ok("init", "muse", "--policy", str(self.here / "plan.json"), "--local", "--awl", str(self.awl), "--base", "main", "--tasks", ",".join(TASKS),
                 "--second-tasks", ",".join(SECOND), "--repeats", "1")
-        self.model.codes = [edit(), json.dumps(dict(risk="Commands might run out of order", suite="test")),
-                            json.dumps(dict(decision="approve", reason="Dependent commands are still ordered."))]
+        self.model.codes = [edit()]
         # Replace only the publication boundary. No authenticated client, repository or external network.
         code = """
 import sys
 sys.path.insert(0, sys.argv[1])
 import climb
 def record(c, patch, table, suite):
-    assert b'Batch commands.' in patch and len(table) == 2 and suite == "test"
+    assert b'Batch commands.' in patch and len(table) == 4 and suite == "test"
     assert (c.dir / "recheck/gate.log").read_text().count("## unit tests: ok") == 2
     return "draft-recorded"
 climb.awl_draft.publish = record
@@ -294,6 +343,16 @@ sys.exit(climb.main(["loop", "muse", "--steps", "1", "--draft-awl"]))
         self.assertEqual(len(self.ran()), 24)
         self.assertEqual(len([x for x in self.model.seen if x[0].startswith("/run/draft-")]), 2)
 
+
+    def test_veto_without_publication(self):
+        self.model.codes = [edit()]
+        self.model.reviews = [dict(reject="The change hides a failed command.")]
+        self.ok("loop", "solo")
+        state = self.state()
+        self.assertEqual((state["ref"], state["accepted"]), (state["control"], []))
+        self.assertIn("promotion blocked", self.last()["reason"])
+        self.assertEqual(self.ledger()[-1]["verdict"], "accepted")
+        self.assertEqual(len(state["skip_jobs"]), 12)
 
     def test_accepted(self):
         self.model.codes = [edit()]
@@ -316,7 +375,7 @@ sys.exit(climb.main(["loop", "muse", "--steps", "1", "--draft-awl"]))
         # The next step starts from the accepted source.
         self.ok("evidence", "solo")
         self.assertIn("Batch commands.", (self.lab / "climbs/solo/candidates/002/view/awl/src/agent.zig").read_text())
-        self.assertIn("cost -44%", (self.lab / "climbs/solo/candidates/002/view/history.md").read_text())
+        self.assertNotIn("cost -44%", (self.lab / "climbs/solo/candidates/002/view/history.md").read_text())
 
     def test_rejected_then_plateau(self):
         self.outcomes(**{"else": ["pass", 12000]})
@@ -331,7 +390,7 @@ sys.exit(climb.main(["loop", "muse", "--steps", "1", "--draft-awl"]))
         plan = (self.lab / "climbs/solo/PLAN.md").read_text()
         for text in ("## STATUS", "the reference is still the control", "no cost saving shown", "- 2. Context"):
             self.assertIn(text, plan)
-        self.assertIn("no cost saving shown", (self.lab / "climbs/solo/candidates/003/view/history.md").read_text())
+        self.assertNotIn("no cost saving shown", (self.lab / "climbs/solo/candidates/003/view/history.md").read_text())
         self.assertIn("plateau", self.fails(5, "loop", "solo"))
         self.ok("resume", "solo", "--reason", "a new lever")
         self.ok("evidence", "solo")
@@ -354,7 +413,7 @@ sys.exit(climb.main(["loop", "muse", "--steps", "1", "--draft-awl"]))
         path = next((self.lab / "jobs/awl-verify-5012-ref").glob("*__*")) / "agent/trajectory.json"
         write(path, json.dumps({"agent": {"name": "awl"}, "steps": []}))
         self.ok("evidence", "solo")
-        self.assertEqual(json.loads((self.lab / "climbs/solo/candidates/002/evidence.json").read_text())["trials"], 2)
+        self.assertEqual(json.loads((self.lab / "climbs/solo/candidates/002/evidence.json").read_text())["trials"], 0)
 
     def test_guard_on_solves_wins_over_cost(self):
         self.outcomes(c001=["fail", 100])
@@ -386,10 +445,29 @@ sys.exit(climb.main(["loop", "muse", "--steps", "1", "--draft-awl"]))
         self.model.codes = [edit(f"Idea {i}.").replace("and act.", "and act. Idea " + "abc"[n - 1] + "." if n else "and act.", 1) for n, i in enumerate("abc")]
         self.outcomes(stack1=["pass", 9500])
         self.assertIn("the accepted stack does not beat the original control", self.fails(5, "loop", "solo", "--steps", "9"))
+        self.assertEqual(sum(path.startswith("/run/draft-") for path, *_ in self.model.seen), 6)
         self.assertEqual([x["name"] for x in self.ledger()], [f"climb-solo-{n}" for n in ("001", "001-second", "002", "002-second", "003", "003-second", "stack1")])
         line = self.ledger()[-1]
         self.assertEqual((line["reference"]["sha256"], line["candidate"]["sha256"]), (self.state()["control"]["sha256"], self.state()["ref"]["sha256"]))
         self.assertEqual((self.state()["phase"], self.state()["step"]), ("evidence", 4))
+
+    def test_registered_frozen_looks_use_new_jobs(self):
+        write(self.here / "plan.json", json.dumps({"looks": 2, "alpha": 0.15}))
+        self.ok("init", "tracked", "--local", "--policy", str(self.here / "plan.json"), "--awl", str(self.awl),
+                "--base", "main", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1")
+        self.model.codes = [edit()]
+        self.ok("loop", "tracked")
+        for t in (self.lab / "tasks/confirm.txt").read_text().splitlines():
+            if t.strip() and not t.startswith("#"):
+                write(self.lab / f"cache/terminal-bench-2-1/tasks/{t}/task.toml", "")
+        self.outcomes(stack=["pass", 9000])
+        self.assertIn("promising", self.ok("confirm", "tracked"))
+        self.assertIn("inconclusive", self.ok("confirm", "tracked"))
+        first, second = self.ledger()[-2:]
+        self.assertEqual((second["previous"], second["pairs"]), (first["name"], 2*first["pairs"]))
+        before = self.ran()
+        self.assertIn("inconclusive", self.ok("confirm", "tracked"))
+        self.assertEqual(self.ran(), before)
 
     def test_the_confirm_list_can_accept_the_stack(self):
         self.model.codes = [edit(f"Idea {i}.").replace("and act.", "and act. Idea " + "abc"[n - 1] + "." if n else "and act.", 1) for n, i in enumerate("abc")]
@@ -420,7 +498,7 @@ sys.exit(climb.main(["loop", "muse", "--steps", "1", "--draft-awl"]))
         self.assertEqual(self.ledger(), [])
 
     def test_a_worker_out_of_time(self):
-        self.ok("init", "short", "--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--worker-minutes", "0")
+        self.ok("init", "short", "--rule", "legacy", "--awl", str(self.awl), "--base", "main", "--supervisor", "none", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--worker-minutes", "0")
         self.model.codes = ["import time\ntime.sleep(60)"]
         self.until("propose", "short")
         self.ok("propose", "short")

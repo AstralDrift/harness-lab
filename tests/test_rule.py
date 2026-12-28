@@ -1,7 +1,7 @@
 """The accept rule over every combination of small results, not over chosen examples.
 
 Six pairs, each one of twelve results: who solved it, and a candidate that cost much less, the same or a little more. The expected verdict is
-worked out here from the text in skills/agent-optimisation/SKILL.md, "Accept rule", and shares no code with ab.decide.
+worked out here from the text in skills/agent-optimisation/SKILL.md, "Accept rule", and shares no code with ab.legacy_decide.
 """
 import sys
 from collections import Counter
@@ -27,7 +27,7 @@ def slow(diffs):
 def decide(cells, tasks="abcdef", confirm=()):
     rows = [dict(job=f"{i}{arm}", pair=i, arm=arm, task=task, status="scored", passed=passed, prompt=1000 * cost, cached=0, tokens=0)
             for i, (task, (old, new, spent)) in enumerate(zip(tasks, cells)) for arm, passed, cost in (("old", old, COST), ("new", new, spent))]
-    return ab.decide(rows, "old", "new", (1, 1, 1), confirm)["verdict"]
+    return ab.legacy_decide(rows, "old", "new", (1, 1, 1), confirm)["verdict"]
 
 
 @cache

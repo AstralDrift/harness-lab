@@ -19,10 +19,12 @@ non-200 call is a note, not a gap, and a timeout without a verdict is a miss, as
 awl's too, of an experiment with another harness in it.
 """
 import argparse
+import paired_rule
 import ast
 import contextlib
 import fcntl
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -33,16 +35,18 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from functools import lru_cache
 from pathlib import Path
 
+import server
 import board_setup
 from score import _ts, grader_gave_up, paired_bootstrap, read_list, verifier_never_ran
 
 COUNTS = ("calls", "tokens", "seconds", "prompt", "cached")
-IDENTITY = ("arm", "task", "sha256", "env", "model", "effort", "adapter_sha256", "patch_sha256", "rules_sha256")
+IDENTITY = ("policy_sha256", "retry_limit", "arm", "task", "sha256", "env", "model", "effort", "adapter_sha256", "patch_sha256", "rules_sha256")
 SCORED = ("scored", "timeout")
 PURPOSES = {"causes": "For finding causes, not a score. The tasks were picked by hand, so nothing here says which harness is better.",
             "shakedown": "A shakedown, not a score. awl was developed with these tasks, so its results here say little about new ones.",
@@ -51,6 +55,9 @@ BUSY_LOAD, BUSY_MEMORY = 16, 2  # a machine is busy above this 1-minute load (ha
 BUSY = f"a 1-minute load above {BUSY_LOAD} at the start, at the end or on average (the machine has 32 CPUs, and the trial's own work counts), or less than {BUSY_MEMORY} GB of memory available at any time"
 MIN_PAIRS, MIN_TASKS = 6, 5  # the least evidence decide() accepts a change on
 COVERED = 0.9  # the share of planned pairs a comparison with rules needs for a verdict
+DEEP_PIN = "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea"  # v1.1, tasks/deepswe.txt
+DEEP_EXCLUDED = {"helm-unified-manifest-stream", "vulture-persistent-analysis-cache", "langchain-request-coalescing",
+                 "narwhals-rolling-window-suite", "skrub-duration-encoding"}
 HARBOR, DATASET = "0.24.0", "d49e28f1e4ddd13d289e85a5f312a66750951932"  # as in PROTOCOL.md and light.sh
 # Other harnesses: the pinned version, Harbor's arguments, and the files that make up the adapter. WINDOW is the arm's
 # setting of that name, by default the served window. Harbor's own pi gets neither window nor reply limit (pi_agent.py).
@@ -88,7 +95,7 @@ def source(arm):
 def load(path, lab):
     exp = json.loads(Path(path).read_text())
     want = {"name": str, "model": str, "effort": str, "first_job": int, "tasks": list, "arms": list}
-    if set(exp) - {"rules", "setup", "purpose", "earlier"} != set(want) or any(type(exp[k]) is not t for k, t in want.items()):
+    if set(exp) - {"dataset", "rules", "setup", "purpose", "earlier", "policy", "previous"} != set(want) or any(type(exp[k]) is not t for k, t in want.items()):
         raise Refused("experiment needs exactly these fields: " + ", ".join(f"{k} ({t.__name__})" for k, t in want.items()))
     if not re.fullmatch(r"[A-Za-z0-9_-]+", exp["name"]):
         raise Refused("name may hold letters, digits, _ and -")
@@ -96,12 +103,26 @@ def load(path, lab):
         raise Refused(f"the only setup is {board_setup.NAME}, at the effort {board_setup.EFFORT}")
     if not exp["tasks"] or len(exp["arms"]) < (1 if "setup" in exp else 2):
         raise Refused("needs at least one task and two arms")
+    if "dataset" in exp:
+        if exp["dataset"] != "deepswe" or "setup" in exp or mixed(exp["arms"]):
+            raise Refused("dataset is only for paired awl runs on DeepSWE v1.1")
+        deep_names(exp["tasks"])
     if exp.get("purpose", "causes") not in PURPOSES:
         raise Refused(f"a purpose is {' or '.join(PURPOSES)}, and without one the run gives a score")
     if not isinstance(exp.get("earlier", {}), dict):
         raise Refused("earlier gives the number of awl's earlier trials for each task")
     if any((x.get("agent") == "pi-board") != ("setup" in exp) for x in exp["arms"] if "agent" in x):
         raise Refused(f"pi-board belongs to the setup {board_setup.NAME}, and is the only other harness there")
+    if "policy" in exp:
+        if (policy(exp["policy"]) != exp["policy"] or "rules" in exp or len(exp["arms"]) != 2
+                or exp["policy"]["batch"] != len(exp["tasks"])):
+            raise Refused("expected the frozen paired batch")
+        try:
+            paired_rule.validate_schedule(paired_rule.Plan(**exp["policy"]), exp["tasks"], second="previous" in exp)
+        except ValueError as e:
+            raise Refused(str(e)) from e
+    if "previous" in exp and ("policy" not in exp or not re.fullmatch(r"[a-zA-Z0-9_-]+", exp["previous"])):
+        raise Refused("invalid previous batch")
     if "rules" in exp:
         n = exp["rules"].get("rounds") if isinstance(exp["rules"], dict) and set(exp["rules"]) == {"rounds", "text"} else 0
         if type(n) is not int or n < 1 or len(exp["tasks"]) % n or exp["tasks"] != exp["tasks"][:len(exp["tasks"]) // n] * n or len(set(exp["tasks"])) * n != len(exp["tasks"]):
@@ -156,7 +177,7 @@ def plan(exp, adapter_sha):
     With more arms the lead moves on by one."""
     trials, order, seen = [], list(dict.fromkeys(exp["tasks"])), {}
     patches = {a["label"]: sha256(source(a)) if "agent" not in a and source(a).is_file() else None for a in exp["arms"]}
-    n, setup = len(exp["arms"]), {k: exp[k] for k in ("setup",) if k in exp}
+    n, setup = len(exp["arms"]), {k: exp[k] for k in ("setup", "dataset") if k in exp}
     for i, task in enumerate(exp["tasks"]):
         lead = (order.index(task) + seen.get(task, 0)) % n
         seen[task] = seen.get(task, 0) + 1
@@ -167,6 +188,7 @@ def plan(exp, adapter_sha):
                                **(dict(agent=arm["agent"], sha256=AGENTS[arm["agent"]][0], adapter_sha256=adapter_of(arm, None)) if "agent" in arm
                                   else dict(sha256=arm["sha256"], binary=arm["binary"], adapter_sha256=adapter_sha)), **setup,
                                **(dict(mixed=True) if mixed(exp["arms"]) else {}),
+                               **(dict(policy_sha256=rules_hash(exp), retry_limit=exp["policy"]["retries"]) if "policy" in exp else {}),
                                **(dict(rules_sha256=rules_hash(exp)) if "rules" in exp else {})))
     return trials
 
@@ -276,7 +298,64 @@ def no_room(lab):
     return f"only {left:.0f} GB free on the disk of jobs/ or of Docker, and a try needs {ROOM}" if left < ROOM else None
 
 
+def deep_names(tasks):
+    reserved = {t for name in ("confirm", "heldout", "vision-check", "smoke") for t in read_list(HERE.parent / f"tasks/{name}.txt")}
+    if any(not isinstance(t, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", t) or t in reserved | DEEP_EXCLUDED for t in tasks):
+        raise Refused("only eligible DeepSWE development tasks may be used")
+
+
+def validate_deep(lab, tasks):
+    """Require tracked, unmodified task definitions from the offline v1.1 checkout."""
+    deep_names(tasks)
+    repo = lab / "cache/deep-swe"
+    if not (repo / ".git").exists():
+        raise Refused("missing cache/deep-swe checkout")
+    def git(*args):
+        p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+        if p.returncode:
+            raise Refused("could not verify cache/deep-swe")
+        return p.stdout.strip()
+    if git("rev-parse", "HEAD") != DEEP_PIN:
+        raise Refused(f"DeepSWE needs {DEEP_PIN}")
+    if git("status", "--porcelain", "--ignored=matching", "--untracked-files=all", "--", "tasks"):
+        raise Refused("cache/deep-swe/tasks has local changes")
+    for task in set(tasks):
+        folder = repo / "tasks" / task
+        meta = folder / "task.toml"
+        if not meta.is_file() or meta.resolve() != meta or any(p.is_symlink() for p in folder.rglob("*")):
+            raise Refused("missing or linked DeepSWE task data")
+        opts = tomllib.loads(meta.read_text())
+        if any(opts.get(role, {}).get("network_mode") != "no-network" for role in ("agent", "verifier")):
+            raise Refused("DeepSWE requires both agent and verifier offline")
+
+
+def deep_place(lab):
+    """Never attach main to the gateway network. Only the sidecar can reach the proxy."""
+    ip = os.environ.get("HLAB_PROXY_IP", "")
+    url = os.environ.get("HLAB_PROXY", "")
+    try:
+        address = ipaddress.IPv4Address(ip)
+    except ValueError:
+        raise Refused("DeepSWE requires the proxy IPv4 address") from None
+    if not address.is_private or address.is_unspecified or address.is_loopback or not re.fullmatch(rf"http://{re.escape(ip)}:[0-9]+", url):
+        raise Refused("DeepSWE needs HLAB_PROXY and HLAB_PROXY_IP for the same private proxy")
+    cache = lab / "cache"
+    networks = re.findall(r"^    name: ([a-zA-Z0-9_.-]+)$", (cache / "gateway-net.yaml").read_text(), re.M)
+    if len(networks) != 1:
+        raise Refused("cannot determine the gateway network for DeepSWE")
+    text = (HERE.parent / "compose/offline-net.yaml.in").read_text().replace("@NET@", networks[0])
+    overlay = cache / f"climb-offline-{hashlib.sha256(text.encode()).hexdigest()[:16]}.yaml"
+    if not overlay.exists():
+        with overlay.open("x") as f:
+            f.write(text)
+    if overlay.is_symlink() or overlay.read_text() != text:
+        raise Refused("offline network overlay was changed")
+    return ["--cpus", "ignore", "--extra-docker-compose", str(overlay), "--allow-agent-host", ip]
+
+
 def task_folder(row, lab, task):
+    if row.get("dataset") == "deepswe":
+        return lab / "cache/deep-swe/tasks" / task
     return board_setup.folder(lab, task) if "setup" in row else lab / "cache/terminal-bench-2-1/tasks" / task
 
 
@@ -341,7 +420,7 @@ def numbers(exp):
 
 def owner(exp):
     """Who an experiment is, wherever its file lies. Without rules its file may still grow, so there the name has to do."""
-    return dict(experiment=exp["name"], rules_sha256=rules_hash(exp) if "rules" in exp else None)
+    return dict(experiment=exp["name"], rules_sha256=rules_hash(exp) if "rules" in exp or "policy" in exp else None)
 
 
 def claimed(exp, lab):
@@ -410,7 +489,11 @@ def check(exp, trials, state, lab, adapter):
         bad.append(problem)
     elif "rules" in exp and os.environ.get("HLAB_PROXY") and not recording():
         bad.append("requests and replies would not be kept: take HLAB_PROXY from scripts/record-up.sh")
-    bad += unpinned(lab, "setup" not in exp or "tb" in map(board_setup.kind, exp["tasks"]))
+    deep = exp.get("dataset") == "deepswe"
+    bad += unpinned(lab, not deep and ("setup" not in exp or "tb" in map(board_setup.kind, exp["tasks"])))
+    if deep:
+        validate_deep(lab, exp["tasks"])
+        deep_place(lab)
     if problem := no_room(lab):
         bad.append(problem)
     if "setup" in exp:
@@ -453,6 +536,8 @@ def check(exp, trials, state, lab, adapter):
     for job, row in state.items():
         if job not in planned:
             bad.append(f"{job} was run but is no longer in the plan; use a new experiment name")
+        elif row.get("dataset") != planned[job].get("dataset"):
+            bad.append(f"{job} used another dataset")
         elif diff := [k for k in IDENTITY if k in row and row[k] != planned[job][k]]:
             bad.append(f"{job} was run with a different {', '.join(diff)}; use a new experiment name")
     for t in trials:
@@ -671,6 +756,8 @@ def launch(t, lab, repo, lock):
                AWL_REASONING=t["effort"], OPENAI_BASE_URL=url + "/v1", OPENAI_API_BASE=url + "/v1")
     agent = ["-a", "arena.harbor.awl_agent:Awl"]
     place = ["--cpus", "ignore", "--extra-docker-compose", str(lab / "cache/gateway-net.yaml")]
+    if t.get("dataset") == "deepswe":
+        place = deep_place(lab)
     if "setup" in t:  # `off` sends no effort
         place = board_setup.harbor_args(lab, t["task"], os.environ["HLAB_PROXY_IP"])
         env.update({"AWL_MAX_TOKENS": str(board_setup.REPLY), **t["env"]}, AWL_REASONING="off", PYTHONPATH=f"{HERE}:{repo}")
@@ -683,7 +770,7 @@ def launch(t, lab, repo, lock):
     if "setup" in t:
         env["HLAB_HISTORY"] = board_setup.history(lab, t["task"])
     cmd = ["harbor", "run", "--yes", "--job-name", t["job"], "--jobs-dir", str(lab / "jobs"),
-           "-p", str(task_folder(t, lab, t["task"]).parent), "-n", "1", "-k", "1", "-r", "0" if fair(t) else "2", "-e", "docker",
+           "-p", str(task_folder(t, lab, t["task"]).parent), "-n", "1", "-k", "1", "-r", "0" if fair(t) or "retry_limit" in t else "2", "-e", "docker",
            *place, *agent, "-i", t["task"]]
     # Harbor inherits the lock, so the slot stays taken if only this script dies.
     done = threading.Event()
@@ -694,6 +781,67 @@ def launch(t, lab, repo, lock):
     finally:
         done.set()
         keeper.join()
+
+
+def serving_id(model, effort):
+    """A local deployment, not just an alias. Never persist container arguments, paths or credentials."""
+    if (os.getenv("HLAB_MODEL"), os.getenv("HLAB_EFFORT"), os.getenv("HLAB_CTX")) != (model, effort, "262144"):
+        return None
+
+    def inspect(name):
+        fmt = '{{.Id}} {{.State.StartedAt}} {{.State.Running}} {{range .NetworkSettings.Networks}}{{.IPAddress}},{{end}} {{json .Args}}'
+        raw = subprocess.check_output(["docker", "inspect", name, "--format", fmt], timeout=8, stderr=subprocess.DEVNULL, text=True)
+        ident, started, running, ips, args = raw.strip().split(" ", 4)
+        if running != "true" or not re.fullmatch("[0-9a-f]{64}", ident):
+            raise ValueError
+        return [ident, started], ips.split(","), json.loads(args)
+
+    try:
+        name = os.getenv("HLAB_PROXY_NAME", "hlab-proxy")
+        proxy, ips, args = inspect(name)
+        flag = lambda key: args[args.index(key) + 1]
+        if [flag(x) for x in ("--model", "--reasoning", "--ctx")] != [model, effort, "262144"]:
+            return None
+        gateway = re.fullmatch(r"http://([\w.-]+-gateway):[0-9]+", flag("--upstream"))
+        if not gateway:
+            return None
+        port = flag("--port")
+        relay = None
+        if os.environ["HLAB_PROXY"] not in [f"http://{ip}:{port}" for ip in ips if ip]:
+            relay, ips, relay_args = inspect(name + "-record")
+            if (os.environ["HLAB_PROXY"] not in [f"http://{ip}:{port}" for ip in ips if ip]
+                    or relay_args[relay_args.index("--to") + 1] != f"http://{name}:{port}"):
+                return None
+        gate, _, _ = inspect(gateway[1])
+        engine, _, argv = inspect(gateway[1].removesuffix("-gateway") + "-engine")
+        options = server.parse(" ".join(argv))
+        if (not re.fullmatch(server.FILE, options.get("model", ""))
+                or options.get("context") != "262144" or options.get("slots", "1") != "1"
+                or any(options.get(k) != "f16" for k in ("keys", "values"))):
+            return None
+        # Container IDs bind immutable launch arguments, image and mounts; StartedAt distinguishes restarts.
+        return hashlib.sha256(json.dumps([engine, gate, proxy, relay, model, effort, options]).encode()).hexdigest()
+    except (ValueError, TypeError, KeyError, IndexError, OSError, subprocess.SubprocessError):
+        return None
+
+
+def evidence_hashes(trial, proxy):
+    return [sha256(p) for p in (trial / "agent/trajectory.json", trial / "result.json", proxy)]
+
+
+def stamp(row, jobs, started):
+    """Only the launcher can associate a completed trajectory with both the binary and the deployment."""
+    if not started or row["status"] not in SCORED or started != serving_id(row["model"], row["effort"]):
+        return
+    try:
+        sampling = {"temperature", "top_p", "top_k", "min_p", "seed", "repeat_penalty", "presence_penalty", "frequency_penalty"}
+        if any(sampling.intersection(call["sent"]) for call in proxy_log(jobs, row["job"])):
+            return  # request overrides cannot be attributed to engine defaults
+        trial, = (jobs / row["job"]).glob("*__*/result.json")
+        row["evidence_hashes"] = evidence_hashes(trial.parent, jobs / "proxy" / (row["job"] + ".jsonl"))
+        row["serving_id"] = started
+    except (OSError, ValueError, TypeError, KeyError):
+        pass  # no complete evidence; scoring is independent
 
 
 def read_state(path):
@@ -783,6 +931,8 @@ def attempts(row):
 def again(t, row):
     """A trial that the model server or the machine spoiled is run once more, for every harness alike, and the last one counts.
     A gap that the harness made itself (its own effort in a request, a pass that left no trajectory) stays one."""
+    if "retry_limit" in t:
+        return row["status"] == "infra" and row.get("spoiled", False) and len(attempts(row)) < t["retry_limit"]
     return fair(t) and row["status"] == "infra" and row.get("spoiled", False) and sum(not x.get("stopped") for x in [*attempts(row), row]) < TRIES
 
 
@@ -873,12 +1023,14 @@ def run(exp, trials, state_path, lab, repo, only=None):
                 kept.write_bytes(os.urandom(1_000_000))
                 save(state_path, state)
                 print("start", one["job"], t["task"], flush=True)
+                started = None if "agent" in one or "setup" in one else serving_id(one["model"], one["effort"])
                 with Machine(lab) as machine:
                     code = launch(one, lab, repo, lock)
                 kept.unlink(missing_ok=True)
                 if "rules_sha256" in one and not recording():
                     one["relay_lost"] = True
                 row = state[job] = refresh(dict(one, closed=True, harbor_exit=code, load=machine.told(), **full(min(machine.room))), jobs)
+                stamp(row, jobs, started)
                 save(state_path, state)
                 print(json.dumps(dict(row, failed_tests=len(row["failed_tests"]))), flush=True)  # their names stay in the state file
             gaps = gaps + 1 if row["status"] == "infra" else 0
@@ -901,15 +1053,70 @@ def old_rows(paths, jobs):
     return [refresh(r, jobs) for r in rows]
 
 
+def artifact_ok(row, jobs):
+    try:
+        result, = (jobs / row["job"]).glob("*__*/result.json")
+        return row.get("evidence_hashes") == evidence_hashes(result.parent, jobs / "proxy" / (row["job"] + ".jsonl"))
+    except (OSError, ValueError):
+        return False
+
+
+def scheduled_attempt(row, job):
+    """Bind the measured job and its discarded predecessors to one scheduled slot."""
+    prior = attempts(row)
+    if not prior:
+        return row.get("job") == job and "planned" not in row and "more" not in row
+    expected = [job, job + "-again", *(f"{job}-again-{i}" for i in range(2, len(prior) + 1))]
+    return (row.get("planned") == job and all(isinstance(r, dict) for r in prior)
+            and [r.get("job") for r in [*prior, row]] == expected)
+
+
+def checked_rows(exp, state, lab, adapter):
+    """Recheck private artifacts. Never trust a saved verification flag."""
+    expected = {t["job"]: t for t in plan(exp, adapter)}
+    binaries = {a["label"]: sha256(a["binary"]) if Path(a["binary"]).is_file() else None for a in exp["arms"]}
+    for job, saved in state.items():
+        row = refresh(saved, lab / "jobs")
+        t = expected.get(job)
+        valid = (t and scheduled_attempt(row, job) and row.get("closed") and row.get("trial_task") == t["task"]
+                 and binaries[t["arm"]] == t["sha256"] and t["patch_sha256"]
+                 and all(row.get(k) == t.get(k) for k in (*IDENTITY, "pair", "dataset"))
+                 and artifact_ok(row, lab / "jobs"))
+        yield dict(row, verified=bool(valid))
+
+
+def deployment(rows):
+    """A deployment and adapter are comparable only within a verified batch."""
+    identities = {(r.get("serving_id"), r.get("adapter_sha256")) for r in rows if r["status"] in SCORED}
+    if len(identities) != 1 or any(r.get("verified") is not True for r in rows if r["status"] in SCORED):
+        return None
+    identity = identities.pop()
+    if all(isinstance(x, str) and re.fullmatch("[0-9a-f]{64}", x) for x in identity):
+        return list(identity)
+
+
 def measured(path, lab):
     """An experiment file and its trials so far, read again from disk."""
     exp = load(path, lab)
     state = read_state(lab / "scorecard/filled" / f"ab-{exp['name']}.json")
     if not state:
         raise Refused("no trials yet")
+    pin = rules_hash(exp) if "policy" in exp else None
+    if any(r.get("policy_sha256") != pin for r in state.values()):
+        raise Refused("registered policy or schedule changed")
     want = rules_hash(exp) if "rules" in exp else None  # a file that lost its rules is another file too
     if other := sorted(r["job"] for r in state.values() if r.get("rules_sha256") != want):
         raise Refused(f"{Path(path).name} is not the file that {len(other)} trials ran under ({other[0]} first): its rules, tasks, arms or settings have changed since")
+    if any(row.get("dataset") != exp.get("dataset") for row in state.values()):
+        raise Refused("the dataset changed after the trial")
+    if pin:
+        adapter = Path(path).parent.parent.parent / "adapter/arena/harbor/awl_agent.py"
+        if Path(path).parent.name == "confirm":
+            adapter = Path(path).parent.parent / "adapter/arena/harbor/awl_agent.py"
+        if not adapter.is_file():
+            adapter = awl_repo() / "arena/harbor/awl_agent.py"
+        checked = list(checked_rows(exp, state, lab, sha256(adapter) if adapter.is_file() else None))
+        return exp, checked
     return exp, [refresh(r, lab / "jobs") for r in state.values()]
 
 
@@ -1040,7 +1247,49 @@ def pair_up(rows):
     return pairs, [p for p in pairs.values() if len(p) == 2 and all(x["status"] in SCORED for x in p.values())]
 
 
-def decide(rows, a, b, price, confirm=()):
+def policy(options):
+    try:
+        values = vars(paired_rule.Plan(**options))
+        if values["mode"] == "replicate":
+            values.pop("mode")
+            values.pop("screen_net")
+        return values
+    except (ValueError, TypeError) as exc:
+        raise Refused("invalid solves-v2 plan") from exc
+
+
+def observations(rows, a, b, price):
+    pairs, _ = pair_up(rows)
+    for pair in pairs.values():
+        if set(pair) != {a, b}:
+            raise Refused("missing arm")
+        x, y = pair[a], pair[b]
+        if any(r["status"] not in SCORED for r in (x, y)):
+            yield paired_rule.Pair(x["task"], None, None)
+            continue
+        elapsed = lambda r: r["agent_s"] if r.get("agent_s") is not None else r["window"][1] - r["window"][0]
+        yield paired_rule.Pair(x["task"], x["passed"], y["passed"], sum(cost(x, price)), sum(cost(y, price)), elapsed(x), elapsed(y))
+
+
+def decide(rows, a, b, price, *, settings=None, prior=(), second=False):
+    """Score all batches together. Cost and elapsed seconds only break observed solve ties."""
+    identity = deployment(rows)
+    if not identity:
+        rows = [dict(r, status="infra") for r in rows]
+    data = [*prior, *observations(rows, a, b, price)]
+    plan = paired_rule.Plan(**(settings if settings is not None else {"batch": len(data)}))
+    out = paired_rule.decide(data, plan, second=second)
+    out["deployment"] = identity
+    both = out["retained"]
+    out.update(tasks=sorted({p.task for p in data if p.old is not None and p.new is not None}),
+               solves={a: both + out["lost"], b: both + out["won"]},
+               cost=dict(zip((a, b), out["cost"])), seconds=dict(zip((a, b), out["seconds"])),
+               cost_both_solved={a: sum(p.old_cost for p in data if p.old and p.new),
+                                 b: sum(p.new_cost for p in data if p.old and p.new)})
+    return out
+
+
+def legacy_decide(rows, a, b, price, confirm=()):
     """The accept rule for candidate b against reference a (skills/agent-optimisation, "Accept rule")."""
     done = pair_up(rows)[1]
     by_task = {}
@@ -1303,6 +1552,8 @@ def report(rows, ref=None, tasks=None, planned=None, price=(0.15, 0.03, 0.5), ex
     out.append(board_text(rows, tasks, price, scored, each))
     ended = not any(map(is_open, rows)) and len(rows) >= (planned * len(exp["arms"] if exp else arms) if planned else sum(r.get("job_trials", 0) for r in rows))
     pair = lambda x: [r for r in rows if r["arm"] in (ref, x)]
+    if exp and "policy" in exp:
+        out.append("Batch only. See the cumulative paired verdict in the ledger.")
     if exp and "rules" in exp:
         out[1:1] = ["Rules, fixed before the first trial (" + rules_hash(exp)[:12] + "):\n\n" + "\n".join("- " + x for x in exp["rules"]["text"]),
                     *([] if "purpose" in exp else [verdict(pair(x), exp, ref, x, price) for x in arms if x != ref])]

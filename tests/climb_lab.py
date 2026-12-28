@@ -57,6 +57,7 @@ AB = '''"""The real ab.py, apart from the checks that look at this machine."""
 import os, sys, types
 import ab_real
 ab_real.other_harbor = lambda: os.path.exists(os.environ["CLIMB_TEST"] + "/busy")
+ab_real.serving_id = lambda model, effort: "a"*64
 ab_real.reach = lambda model: None
 ab_real.unpinned = lambda *a, **k: []
 ab_real.shutil.disk_usage = lambda path: types.SimpleNamespace(free=1e11)
@@ -131,7 +132,7 @@ class Model:
     """The metering proxy and the model behind it: replies with the next queued code."""
 
     def __init__(self):
-        self.codes, self.seen = [], []
+        self.codes, self.seen, self.reviews = [], [], []
         model = self
 
         class H(BaseHTTPRequestHandler):
@@ -141,11 +142,13 @@ class Model:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 model.seen.append((self.path, body["messages"][0]["content"], dict(self.headers)))
-                answer = model.codes.pop(0) if model.codes else "raise SystemExit(9)"
                 if self.path.startswith("/run/draft-"):
+                    default = (dict(risk="Commands might run out of order", suite="test") if len(body["messages"]) == 2
+                               else dict(decision="approve", coverage="Only independent actions are grouped, so dependencies remain sequential.", reason="Dependent commands are still ordered."))
+                    answer = json.dumps(model.reviews.pop(0) if model.reviews else default)
                     data = json.dumps({"model": body["model"], "choices": [{"finish_reason": "stop", "message": {"content": answer}}]}).encode()
                 else:
-                    data = json.dumps({"code": answer}).encode()
+                    data = json.dumps({"code": model.codes.pop(0) if model.codes else "raise SystemExit(9)"}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -231,7 +234,7 @@ class ClimbCase(TestCase):
                    "HOME": str(cls.here / "home"), "GIT_CEILING_DIRECTORIES": str(cls.top)}
         for name, choice in (("solo", ["none"]), ("hand", ["interactive"]),
                              ("boss", ["command", "--command", json.dumps([str(cls.here / "bin/boss")]), "--send-evidence"])):
-            for args in (["setup", "--supervisor", *choice], ["init", name, "--awl", str(cls.awl), "--base", "main", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1"]):
+            for args in (["setup", "--supervisor", *choice], ["init", name, "--rule", "legacy", "--awl", str(cls.awl), "--base", "main", "--tasks", ",".join(TASKS), "--second-tasks", ",".join(SECOND), "--repeats", "1"]):
                 p = cls.climb(*args)
                 assert p.returncode == 0, p.stderr
         shutil.copytree(cls.top / "live", cls.top / "fresh", symlinks=True)
@@ -241,6 +244,7 @@ class ClimbCase(TestCase):
         shutil.copytree(self.top / "fresh", self.top / "live", symlinks=True)
         self.model.codes.clear()
         self.model.seen.clear()
+        self.model.reviews.clear()
 
     @classmethod
     def climb(cls, *args, **kw):

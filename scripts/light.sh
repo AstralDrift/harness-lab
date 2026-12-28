@@ -28,7 +28,7 @@ python3 scripts/ready.py --quiet "${needs[@]}"
 set -a
 source local.env
 set +a
-[[ $HLAB_MODEL == muse-glimmer-1.5 && $HLAB_CTX == 524288 && $HLAB_EFFORT == xhigh ]] || die "local.env names $HLAB_MODEL, window $HLAB_CTX, effort $HLAB_EFFORT, not muse-glimmer-1.5, 524288, xhigh: scripts/proxy-up.sh xhigh local.env"
+[[ $HLAB_MODEL == muse-glimmer-1.5 && $HLAB_CTX == 262144 && $HLAB_EFFORT == xhigh ]] || die "local.env names $HLAB_MODEL, window $HLAB_CTX, effort $HLAB_EFFORT, not muse-glimmer-1.5, 262144, xhigh: scripts/proxy-up.sh xhigh local.env"
 [[ $(harbor --version) == 0.24.0 ]] || die "Harbor is not 0.24.0: uv tool install --force harbor==0.24.0"
 docker compose version >/dev/null || die "Docker Compose does not run"
 docker inspect hlab-proxy --format '{{join .Args " "}}' | grep -Fq -- "--model $HLAB_MODEL --ctx $HLAB_CTX --reasoning $HLAB_EFFORT" ||
@@ -50,14 +50,14 @@ net=$(sed -n 's/^    name: //p' cache/gateway-net.yaml)
 docker run --rm --network "$net" python:3.13-alpine wget -qO- -T5 "$HLAB_PROXY/run/reach/v1/models" |
   python3 -c 'import json,sys
 models=json.load(sys.stdin)["data"]
-if len(models)!=1 or models[0]["id"]!="muse-glimmer-1.5" or models[0]["max_model_len"]!=524288:
+if len(models)!=1 or models[0]["id"]!="muse-glimmer-1.5" or models[0]["max_model_len"]!=262144:
     sys.exit("Wrong model or context")' || die "a container on $net did not get the right model list from the proxy"
 export OPENAI_BASE_URL=$HLAB_PROXY/run/$job/v1
 export OPENAI_API_BASE=$OPENAI_BASE_URL
 args=(-a "$agent" -m "openai/$HLAB_MODEL")
 case $agent in
   pi) args+=(--effort xhigh --ak version=1.2.0 --ak model_api=openai-completions);;
-  goose) args+=(--effort max --ak version=v1.63.0 --ak context_limit=524288);;
+  goose) args+=(--effort max --ak version=v1.63.0 --ak context_limit=262144);;
   oppi)
     export PYTHONPATH=$PWD/scripts
     if [[ ! -f cache/oppi.ts ]]; then

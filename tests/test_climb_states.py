@@ -45,7 +45,7 @@ class States(TestCase):
             (self.top / folder).mkdir(parents=True)
         self.kill, self.ticks, self.choice = None, 0, None
         patches = [mock.patch.object(m, n, self.watched(f)) for (m, n), f in real.items()]
-        patches += [mock.patch.object(climb, "run_ab", self.watched(self.run_ab)), mock.patch.object(ab, "report", lambda *a: ""),
+        patches += [mock.patch.object(climb, "before_promotion", return_value=("a"*64, "b"*64)), mock.patch.object(climb, "run_ab", self.watched(self.run_ab)), mock.patch.object(ab, "report", lambda *a: ""),
                     mock.patch.object(ab, "bootstrap", lambda diffs: slow(tuple(diffs))), mock.patch.object(climb, "say", lambda *a: None),
                     mock.patch.object(climb, "CLIMBS", self.top / "climbs"), mock.patch.multiple(climb, MAX_INFRA=2, MAX_FAILED=2, STACK_EVERY=2),
                     mock.patch.multiple(ledger, PLATEAU=2, lab_commit=lambda: None), mock.patch.object(climb.Climb, "verify", lambda c: None),
