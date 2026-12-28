@@ -1,4 +1,7 @@
-"""Private intake. Only the behavior file comes from a grader reader."""
+"""Private intake of finished misses, one record each. Whoever read the grader's tests writes only the behavior file.
+
+  misses.py RESULT BEHAVIOR ANALYSIS     Harbor's result.json, {"behavior": ...} and {"decision", "known", "cause", "confidence"}
+"""
 import argparse
 import hashlib
 import json
@@ -8,13 +11,17 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+import ab
 import diffgate
-from score import read_list
+import hidden
+from score import read_list, verifier_never_ran
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = ROOT / "climbs/private"
 CAUSES = ("guess", "weak-test", "oversight", "wrong-fact", "collision", "external", "unknown")
 FIELDS = ("behavior", "decision", "known", "cause", "confidence")
+# Digits, code signs, calls, dotted or camelCase names and quoted values. An apostrophe inside a word is fine.
+CODE = re.compile(r"""[\d\x00-\x1f`"\u201c\u201d{}=<>/\\_]|\w\(|\w{2,}\.\w{2,}|[a-z][A-Z]|(?<!\w)['\u2018]\w""")
 
 
 def reserved():
@@ -29,7 +36,7 @@ def eligible(task):
 
 def plain(text, tasks):
     if (not isinstance(text, str) or not 5 <= len(text.strip()) <= 1200
-            or re.search(r"[\d\x00-\x1f`{}=<>/\\_]|\b(assert|pytest|grader|solution|traceback)\b", text, re.I)
+            or CODE.search(text) or re.search(r"\b(assert|pytest|grader|solution|traceback)\b", text, re.I)
             or diffgate.task_pattern(set(tasks) | reserved()).search(text)):
         raise ValueError("use plain behavior and reasoning only, without names, code or literal values")
     return text.strip()
@@ -59,7 +66,7 @@ def save(path, data, *, replace=False):
     return path
 
 
-def record(folder, result, note, analysis):
+def record(folder, result, note, analysis, lab=ROOT):
     if result.name != "result.json" or {"tests", "solution"} & set(result.resolve().parts):
         raise ValueError("expected finished Harbor result")
     raw = result.read_bytes()
@@ -72,11 +79,22 @@ def record(folder, result, note, analysis):
             or datetime.fromisoformat(start) > datetime.fromisoformat(data["finished_at"])
             or exc not in (None, "AgentTimeoutError")):
         raise ValueError("need a completed graded miss")
+    trial = result.parent
+    if verifier_never_ran(trial):
+        raise ValueError("the grader never ran, so this is no miss")
+    if json.loads((trial / "agent/trajectory.json").read_text())["agent"]["name"] != "awl":
+        raise ValueError("not a run of awl")
     if set(note) != {"behavior"} or set(analysis) != set(FIELDS[1:]):
         raise ValueError("grader reader supplies only behavior, analyst supplies remaining fields")
     key = hashlib.sha256(json.dumps([data.get("id"), task, start]).encode()).hexdigest()
     item = dict(task=task, result_sha256=hashlib.sha256(raw).hexdigest(), **note, **analysis)
-    view(item)
+    said = view(item)
+    kind = {"dataset": "deepswe"} if data["task_name"].startswith("datacurve/") else {}
+    guard = hidden.Guard(ab.task_folder(kind, lab, task), trial / "verifier")
+    if guard.blind:
+        raise ValueError(guard.blind)
+    if any(guard.holds(said[k]) or guard.answered(said[k]) for k in FIELDS[:3]):
+        raise ValueError("a text shares words with the task's tests or solution: say it in your own words")
     return save(folder / "misses" / (key + ".json"), item)
 
 
