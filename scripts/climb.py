@@ -93,6 +93,10 @@ class Rejected(Exception):
     """The candidate ends here."""
 
 
+class Unmeasured(Exception):
+    """The step ends without an answer about the candidate: a trial is missing, or the model server is not the one it began with."""
+
+
 class Waiting(Exception):
     """The next move belongs to the interactive supervisor."""
 
@@ -309,7 +313,7 @@ LOCAL_SPLITS = (
 )
 
 
-def ladder_plan(path, tasks, second):
+def ladder_plan(path, tasks, second, place):
     spec = json.loads(path.read_text())
     notes = [json.loads(Path(p).read_text()) for p in spec["misses"]]
     targets = list(dict.fromkeys(misses.eligible(item["task"]) for item in notes))
@@ -328,7 +332,7 @@ def ladder_plan(path, tasks, second):
             raise ValueError("either register decision cases or explain a non-decision mechanism")
         cases = []
     else:
-        cases = decisions.freeze(spec["cases"])
+        cases = decisions.freeze(spec["cases"], place)
         dev = {x["task"] for x in cases if x["split"] == "dev"}
         if not set(targets) <= dev or not {x["task"] for x in cases} <= set(tasks):
             raise ValueError("misses must be in development, decision sets must stay within A")
@@ -341,12 +345,16 @@ def ladder_plan(path, tasks, second):
                 min_wins=wins, min_fixed=fixed)
 
 
+def balance(net):
+    """The result of a rung whose mark was missed, by wins less losses."""
+    return "better odds" if net > 0 else "harm" if net < 0 else "no difference"
+
+
 def miss_mark(deltas, total, minimum):
-    if -1 in deltas:
-        return "harm"
-    wins = sum(deltas)
-    if wins + total - len(deltas) < minimum:
-        return "better odds" if wins else "no difference"
+    """`minimum`: wins less losses. Of 18 missed tasks tried again unchanged, 6 were solved: one lost pair is often luck, so it is
+    counted against the wins and does not end the rung by itself. The bundle rung after it watches for harm."""
+    if sum(deltas) + total - len(deltas) < minimum:
+        return balance(sum(deltas))
     return "pass" if len(deltas) == total else None
 
 
@@ -358,17 +366,25 @@ def audit(c, event, **details):
             os.fsync(f.fileno())
 
 
-def stamp(c):
+def serving(c):
     endpoint(c.lab)
     current = ab.serving_id(c.conf["model"], c.conf["effort"])
     if not current:
         raise ab.Refused("cannot verify serving configuration")
-    decisions.bind(c.cand / "deployment.json", current)
+    return current
+
+
+def stamp(c):
+    current = serving(c)
+    try:
+        decisions.bind(c.cand / "deployment.json", current)
+    except ValueError:
+        raise Unmeasured("the model server was started again or changed during the step, and its results do not mix") from None
     return current
 
 
 def measure_rung(c, path, exp, pilot):
-    """Use the ordinary runner and its lock. Stop at the first missing arm."""
+    """Use the ordinary runner and its lock. Stop at the first missing arm. Returns (result, reason) once there is no need to go on."""
     deployment = stamp(c)
     repo = c.dir / "adapter"
     adapter = repo / "arena/harbor/awl_agent.py"
@@ -384,22 +400,26 @@ def measure_rung(c, path, exp, pilot):
         nonlocal result
         checked = next(ab.checked_rows(exp, {job: row}, c.lab, sha))
         if (not checked["verified"] or checked["status"] not in ab.SCORED or checked.get("retries")
-                or checked.get("serving_id") != deployment or (c.dir / "STOP").exists()):
-            raise ab.Refused("missing or changed trial, stop before the next arm")
+                or checked.get("serving_id") != deployment):
+            raise Unmeasured(f"{job} is missing or was changed: {checked.get('reason') or checked['status']}")
+        if (c.dir / "STOP").exists():
+            raise ab.Refused("stop file found, stopped before the next arm")
         pair[checked["arm"]] = checked
         if len(pair) < 2:
             return
         label = exp["arms"][1]["label"]
         if flagged(c, list(pair.values()), label):
-            raise Rejected("benchmark leakage during measurement")
+            result = "harm", "integrity: a pass mentions the tests, the solution or the benchmark"
+            return True
         deltas.append(pair[label]["passed"] - pair["ref"]["passed"])
         pair.clear()
         if pilot:
-            result = miss_mark(deltas, len(exp["tasks"]), c.conf["ladder"]["min_wins"])
+            if mark := miss_mark(deltas, len(exp["tasks"]), c.conf["ladder"]["min_wins"]):
+                result = mark, "missed-task mark failed"
         elif not c.s["first"] and len(deltas) < len(exp["tasks"]):
             mark = max(exp["policy"]["screen_net"], exp["policy"]["min_gain"] * len(exp["tasks"]))
             if sum(deltas) + len(exp["tasks"]) - len(deltas) < mark:
-                result = "harm" if sum(deltas) < 0 else "better odds"
+                result = balance(sum(deltas)), "development gain unreachable"
         return result is not None
 
     with path.with_suffix(".log").open("a") as log, contextlib.redirect_stdout(log):
@@ -429,9 +449,9 @@ def screen(c):
     path = c.cand / f"{experiment_name(c)}-miss.json"
     experiment(c, path, plan["targets"], arms(c), pilot=True)
     exp = verify_look(c, path, pilot=True)
-    result = measure_rung(c, path, exp, True)
+    result, reason = measure_rung(c, path, exp, True)
     if result != "pass":
-        return finish(c, result, "missed-task mark failed", trialled=True)
+        return finish(c, result, reason, trialled=True)
     c.s["rung"] = "bundle"
     return "paired misses passed, next: frozen evaluation"
 
@@ -542,7 +562,7 @@ def init(o):
     conf.update(dataset)
     if ladder:
         conf["cloud"] = cloud
-        conf["ladder"] = ladder_plan(ladder, tasks, second)
+        conf["ladder"] = ladder_plan(ladder, tasks, second, lambda t: ab.task_folder(dataset, lab, t))
     if mode == "bundle":
         bundle = regular(o.bundle_patch, 64000)
         (home / "bundle.patch").write_bytes(bundle)
@@ -779,12 +799,6 @@ def evidence(c):
         if c.withheld.search(data.decode(errors="replace")):
             omitted.append(name)
             continue
-        if c.conf.get("ladder"):
-            try:
-                if c.clean(data.decode()) != data.decode():
-                    continue
-            except UnicodeDecodeError:
-                continue
         (c.view / "awl" / name).parent.mkdir(parents=True, exist_ok=True)
         (c.view / "awl" / name).write_bytes(data)
         (c.view / "awl" / name).chmod(source.stat().st_mode & 0o777)
@@ -1036,7 +1050,9 @@ def propose(c):
             raise ab.Refused("worker changed")
         prompt = WORK.format(goal=GOAL, rules=RULES, task=tasks[0])
         audit(c, "write", worker=c.s["ref"]["sha256"], repair=c.s["gate_repairs"])
-        return improver.write(c, here, prompt)
+        message = improver.write(c, here, prompt, before, run)
+        account(c, run)
+        return message
     with contextlib.nullcontext() if c.dry else slot(c.lab), isolate.Relay(here / "relay", None if c.dry else os.environ["HLAB_PROXY"], run):
         for i, task in enumerate(tasks, 1):
             say(f"worker, round {c.s['round']}, brief {i} of {len(tasks)}")
@@ -1054,13 +1070,18 @@ def propose(c):
                 raise Rejected(f"the worker {why}: a round has {c.conf['worker_minutes']} minutes")
             if code:
                 raise Infra(f"the worker exited with {code}: {one_line((here / f'worker-{i}.log').read_text(errors='replace')[-400:])}")
+    account(c, run)
+    c.s["phase"] = "gate"
+    return f"the worker finished round {c.s['round']}"
+
+
+def account(c, run):
+    """What the worker's round cost, for status."""
     used = ab.proxy_log(c.lab / "jobs", run)
     with open(c.home / "worker.jsonl", "a") as f:
         f.write(json.dumps(dict(step=c.s["step"], round=c.s["round"], calls=len(used), prompt=sum(x["prompt_tokens"] or 0 for x in used),
                                 cached=sum(x["cached_tokens"] or 0 for x in used), output=sum(x["completion_tokens"] or 0 for x in used),
                                 model_seconds=round(sum(x["model_s"] for x in used)))) + "\n")
-    c.s["phase"] = "gate"
-    return f"the worker finished round {c.s['round']}"
 
 
 # 4. gate
@@ -1178,6 +1199,8 @@ def experiment(c, path, tasks, arms, pilot=False):
             extra["policy"] = ab.policy(dict(c.conf["policy"], batch=len(tasks)))
             if previous := c.s.get("confirm_previous" if path.parent == c.dir / "confirm" else "previous"):
                 extra["previous"] = previous
+        if pilot:
+            extra["retries"] = c.conf["policy"]["retries"]
         write_json(path, dict(name=path.stem, model=c.conf["model"], effort=c.conf["effort"], first_job=first, tasks=tasks, arms=arms, **extra))
 
 
@@ -1214,7 +1237,7 @@ def verify_look(c, path, pilot=False):
     if pilot:
         schedule = c.conf["ladder"]["targets"]
     wanted = [arm("control", c.s["control"]), arm("stack", c.s["ref"])] if reserved else arms(c)
-    if (exp["name"] != path.stem or exp.get("dataset") != c.conf.get("dataset") or exp["tasks"] != schedule or exp.get("policy") != (None if pilot else dict(c.conf["policy"], batch=len(schedule)))
+    if (exp["name"] != path.stem or exp.get("retries") != (c.conf["policy"]["retries"] if pilot else None) or exp.get("dataset") != c.conf.get("dataset") or exp["tasks"] != schedule or exp.get("policy") != (None if pilot else dict(c.conf["policy"], batch=len(schedule)))
             or exp["model"] != c.conf["model"] or exp["effort"] != c.conf["effort"]
             or exp.get("previous") != c.s.get("confirm_previous" if reserved else "previous")
             or exp["arms"] != [dict(a, env={}) for a in wanted]):
@@ -1255,8 +1278,8 @@ def trial(c):
         return f"experiment file is valid: {2 * len(exp['tasks'])} trials from job {exp['first_job']}. None was run"
     say(f"trials: {path}")
     if c.conf.get("ladder"):
-        if outcome := measure_rung(c, path, verify_look(c, path), False):
-            return finish(c, outcome, "development gain unreachable", trialled=True)
+        if done := measure_rung(c, path, verify_look(c, path), False):
+            return finish(c, *done, trialled=True)
     else:
         run_ab(c, path)
     c.s["phase"] = "decide"
@@ -1375,7 +1398,8 @@ def decide(c):
     if verdict != "accepted":
         c.s["skip_jobs"] += [t["job"] for p in c.cand.glob(f"climb-{c.conf['name']}-*.json") for t in ab.plan(ab.load(p, c.lab), "") if t["arm"] != "ref"]
         if verdict in ("shortlisted", "inconclusive"):
-            return finish(c, verdict, f"{reason}. {change(line)}", trialled=True)
+            result = "not measured" if line["gaps"] else balance(line["won"] - line["lost"])
+            return finish(c, verdict, f"{reason}. {change(line)}", trialled=True, result=result)
         c.s["rejected"] += 1
         return finish(c, "rejected" if verdict == "rejected" else "inconclusive twice", f"{reason}; {change(line)}", trialled=True)
     binary = c.cand / "awl"
@@ -1388,7 +1412,7 @@ def decide(c):
             c.s["skip_jobs"] += [t["job"] for p in c.cand.glob("climb-*.json") for t in ab.plan(ab.load(p, c.lab), "") if t["arm"] != "ref"]
             c.s["rejected"] += 1
             return finish(c, "rejected", f"measurement passed, promotion blocked: {e}", trialled=True)
-        except Busy:
+        except (Busy, Infra):
             c.s["measurements"].pop()  # this same decide phase will be retried in memory
             raise
     new = dict(patch=str(c.cand / "candidate.patch"), binary=str(binary), sha256=sha)
@@ -1396,8 +1420,11 @@ def decide(c):
         old = Path(c.s["ref"]["binary"])
         if digest(old) != c.s["ref"]["sha256"]:
             raise ab.Refused("reference changed")
-        previous_scores = improver.score(c, old)
-        proposed_scores = improver.score(c, binary)
+        try:
+            previous_scores, proposed_scores = improver.score(c, old), improver.score(c, binary)
+        except (Busy, Infra):
+            c.s["measurements"].pop()
+            raise
         audit(c, "repairs", old=previous_scores, new=proposed_scores)
         c.verify()
         verify_bundle(c)
@@ -1414,13 +1441,12 @@ def decide(c):
     return finish(c, "accepted", f"{reason}; {change(line)}", trialled=True)
 
 
-def finish(c, outcome, reason, trialled=False):
+def finish(c, outcome, reason, trialled=False, result=None):
     plan = c.s.get("plan") or {}
     c.s["history"].append(dict(step=c.s["step"], lever=c.clean(plan.get("lever", "")), hypothesis=c.clean(plan.get("hypothesis", "")), outcome=outcome, reason=c.clean(reason)))
     c.s["history"][-1].update(first_count=c.s.get("first_count", 0), expected_effect=c.clean(plan.get("expected_effect", "")), measurements=c.s.get("measurements", []))
     if c.conf.get("ladder"):
-        result = {"accepted": "fix", "rejected": "harm" if trialled else "no difference",
-                  "inconclusive": "better odds"}.get(outcome, outcome)
+        result = result or {"accepted": "fix", "rejected": "harm" if trialled else "not measured"}.get(outcome, outcome)
         c.s["history"][-1]["result"] = result
         if result == "better odds":
             c.s.setdefault("shortlist", []).append(dict(step=c.s["step"], patch=c.s["frozen"]))
@@ -1464,6 +1490,9 @@ def attempt(c, work):
         except Stopped as stop:
             stopped(c, str(stop))
             raise
+    except Unmeasured as e:
+        c.s["infra"] = 0
+        message = finish(c, "not measured", str(e), trialled=True)
     except Stopped as e:
         stopped(c, str(e))
         raise
@@ -1842,5 +1871,5 @@ def act(c, o):
 
 
 if __name__ == "__main__":
-    sys.modules["climb"] = sys.modules[__name__]
+    sys.modules["climb"] = sys.modules[__name__]  # decisions.py and improver.py import this module, and all must mean the same Busy
     sys.exit(main())

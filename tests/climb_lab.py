@@ -27,6 +27,7 @@ const base_prompt =
     \\\\You are awl, a coding agent. Be concise: keep your reasoning short and act.
 ;
 
+// token = the next word, as awl's real source says in many files
 pub fn limit() usize {
     return 16384;
 }
@@ -46,7 +47,7 @@ ZIG = '''#!/usr/bin/python3 -I
 import pathlib, sys
 source = "".join(p.read_text() for p in sorted(pathlib.Path("src").glob("*.zig")))
 target = next((t for t in ("test", "lint", "check") if t in sys.argv), "build")
-if "BREAK_" + target.upper() in source:
+if "BREAK_" + target.upper() in source and "REPAIRED" not in source:
     sys.exit("src/agent.zig:7: error: made-up " + target + " failure")
 if target == "build":
     out = pathlib.Path("zig-out/bin/awl")
@@ -57,7 +58,7 @@ AB = '''"""The real ab.py, apart from the checks that look at this machine."""
 import os, sys, types
 import ab_real
 ab_real.other_harbor = lambda: os.path.exists(os.environ["CLIMB_TEST"] + "/busy")
-ab_real.serving_id = lambda model, effort: "a"*64
+ab_real.serving_id = lambda model, effort: ("b" if os.path.exists(os.environ["CLIMB_TEST"] + "/restarted") else "a")*64
 ab_real.reach = lambda model: None
 ab_real.unpinned = lambda *a, **k: []
 ab_real.shutil.disk_usage = lambda path: types.SimpleNamespace(free=1e11)
