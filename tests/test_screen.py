@@ -59,3 +59,14 @@ class Screen(TestCase):
                     self.assertIn(verdict, ("no bundle", "accepted", "inconclusive", "rejected"))
                     self.assertLessEqual(pairs, 24*(1+select+looks))
                     self.assertEqual(pairs % 24, 0)
+
+    def test_selection_freezes_first_two_qualifying_changes(self):
+        from unittest.mock import patch
+        import simulate_bundles as sim
+        plan = rule.Plan(batch=24, mode="bundle")
+        def samples(rng, tasks, gain):
+            return [rule.Pair(str(t), 0, int(gain != 0)) for t in tasks]
+        with patch.object(sim, "batch", samples):
+            self.assertIsNone(sim.select_bundle(None, [0, 0, .05], plan))
+            self.assertAlmostEqual(sim.select_bundle(None, [.04, 0, -.02], plan), .02)
+            self.assertAlmostEqual(sim.select_bundle(None, [.04, .04, -.02], plan), .08)
