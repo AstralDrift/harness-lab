@@ -141,8 +141,9 @@ def replay(cases, part, binaries, folder, run, *, minimum=1, max_harm=0, early=F
     return counts
 
 
-def local(c, binary, tree, prompt, *, seconds=300):
-    """Run one awl on a disposable project, the only thing it sees. The caller owns the model slot.
+def local(c, binary, tree, prompt, *, seconds=300, evidence=None, run=None, logs=None):
+    """Run one awl on a disposable project. It sees that and the `evidence` folder, if any. The caller owns the model slot.
+    `run`: its name in the proxy's request log. `logs`: a folder that keeps what it printed.
     Returns "timed out" or None. A failed run raises Infra, so that the climb tries again and stops after a few."""
     import climb
     with tempfile.TemporaryDirectory() as tmp:
@@ -153,15 +154,16 @@ def local(c, binary, tree, prompt, *, seconds=300):
                    AWL_REASONING=c.conf["effort"], AWL_MAX_TOKENS="0", AWL_DEADLINE=str(seconds-20), AWL_MODE="auto", AWL_SANDBOX="off",
                    AWL_NETWORK="off", AWL_AGY="off", AWL_MCP="off", AWL_ACCOUNTS="off", XDG_STATE_HOME="/state",
                    XDG_CONFIG_HOME="/state/config")
-        with isolate.Relay(home / "relay", os.environ["HLAB_PROXY"], "lookup-" + uuid.uuid4().hex):
-            argv = isolate.worker(["/opt/awl", "-p", prompt], etc=c.dir / "etc", tree=tree, evidence=home / "empty",
+        with isolate.Relay(home / "relay", os.environ["HLAB_PROXY"], run or "lookup-" + uuid.uuid4().hex):
+            argv = isolate.worker(["/opt/awl", "-p", prompt], etc=c.dir / "etc", tree=tree, evidence=evidence or home / "empty",
                                   state=home / "state", relay_dir=home / "relay", binary=binary, env=env)
-            code, why = isolate.run(argv, timeout=seconds, out=home / "stdout", err=home / "stderr",
+            err = (logs or home) / "worker.log"
+            code, why = isolate.run(argv, timeout=seconds, out=(logs or home) / "answer.md", err=err,
                                     poll=lambda: "slot" if ab.other_harbor() else None)
             if why == "slot":
                 raise climb.Busy("another harbor run started, so awl was stopped. Its work is redone later")
             if code:
-                raise climb.Infra(f"awl exited with {code}: " + climb.one_line(c.clean((home / "stderr").read_text(errors="replace")[-400:])))
+                raise climb.Infra(f"awl exited with {code}: " + climb.one_line(c.clean(err.read_text(errors="replace")[-400:])))
             return why
 
 

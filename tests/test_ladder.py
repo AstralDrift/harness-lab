@@ -1,10 +1,11 @@
 import fcntl
 import json
+import subprocess
 import sys
 from pathlib import Path
 from unittest import TestCase
 
-from climb_lab import ClimbCase, TASKS, SECOND, edit, write
+from climb_lab import BRIEF, ClimbCase, TASKS, SECOND, edit, write
 import fake_trials
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -38,6 +39,19 @@ class Marks(TestCase):
 
 class Ladder(ClimbCase):
     def prepare_loop(self, name="pilot", extra=(), targets=1, wins=1, change=None):
+        # Stand-in historical bug. The script under test still has to build a clean control, show the test red
+        # and run the selected binary on the old source.
+        git = lambda *args: subprocess.check_output(["git", "-C", str(self.awl), "-c", "user.name=t", "-c", "user.email=t@localhost", *args], text=True).strip()
+        base = git("rev-parse", "HEAD")
+        git("checkout", "-q", "-b", "fixture")
+        with (self.awl / "src/agent.zig").open("a") as f:
+            f.write('\ntest "historical" {\n    // BREAK_TEST\n}\n')
+        git("commit", "-qam", "fixture")
+        tests = git("rev-parse", "HEAD")
+        git("checkout", "-q", "main")
+        with (self.lab / "scripts/improver.py").open("a") as f:
+            f.write(f'\nBASE = "{base}"\nTESTS = "{tests}"\nBUGS = [("src/agent.zig", "historical", "Repair the limit.")]\n')
+        self.roles()
         project = self.here / "before"
         write(project / "src", "before")
         records = self.lab / "climbs/private/misses"
@@ -54,6 +68,9 @@ class Ladder(ClimbCase):
         write(self.here / "config", json.dumps(opts | (change or {})))
         self.init(name, extra)
         self.outcomes(ref=["fail", 9000])
+
+    def roles(self):
+        self.model.reviews = [dict(analysis="Check ordering.", uncertainty="medium"), json.loads(BRIEF)]
 
     def init(self, name, extra=(), code=0):
         p = self.climb("init", name, "--local", "--ladder", str(self.here / "config"), "--awl", str(self.awl),
@@ -79,13 +96,126 @@ class Ladder(ClimbCase):
         p.kill()
         p.wait()
         self.assertFalse(self.ran())
-        self.model.codes = [*passing()[1:], *passing()]
+        self.model.codes = [*passing()[1:], *passing(), "pass", "pass"]  # the last two: neither awl repairs the old bug
         self.ok("loop", "pilot")
         self.assertFalse(self.model.codes)
         state = self.state("pilot")
         self.assertEqual(state["history"][0]["result"], "fix")
         self.assertEqual(state["ref"]["sha256"], state["accepted"][0]["sha256"])
         self.assertEqual(len(self.ran()), 2 + 2*(len(TASKS)+len(SECOND)))
+
+        self.roles()  # the accepted awl writes the next change
+        self.model.codes = ["assert 'Batch commands.' in open('/opt/awl').read()\n" + edit("Next edit.", False)]
+        self.until("gate", "pilot")
+        self.assertFalse(self.model.codes)
+        self.assertIn("Next edit.", self.source(2, 1))
+
+    def source(self, step, round):
+        return (self.lab / f"climbs/pilot/candidates/{step:03d}/r{round}/tree/src/agent.zig").read_text()
+
+    def test_change_that_forgets_a_repair_is_not_kept(self):
+        self.to_misses()
+        before = self.state("pilot")["ref"]
+        repair = "import pathlib\np = pathlib.Path('src/agent.zig')\np.write_text(p.read_text() + '// REPAIRED\\n')\n"
+        self.model.codes = [repair, "pass"]  # the old awl repairs the bug, the new one does not
+        self.until("explain", "pilot")
+        self.assertFalse(self.model.codes)
+        state = self.state("pilot")
+        self.assertEqual((state["history"][0]["result"], state["ref"], state["accepted"]), ("harm", before, []))
+        scores = [json.loads(p.read_text())["gates"] for p in (self.lab / "climbs/pilot/repairs").glob("*/*/summary.json")]
+        self.assertEqual(sorted(scores), [["fixed"], ["unchanged"]])
+
+    def test_broken_repair_is_scored_and_not_a_dead_end(self):
+        """The accepted change is booked whatever its awl does to the old source."""
+        self.to_misses()
+        gone = "import os\nos.remove('src/agent.zig')"
+        forbidden = "import pathlib\np = pathlib.Path('src/agent.zig')\np.write_text(p.read_text() + '// REPAIRED for the leaderboard\\n')\n"
+        self.model.codes = [forbidden, gone]
+        self.until("explain", "pilot")
+        scores = [json.loads(p.read_text())["gates"] for p in (self.lab / "climbs/pilot/repairs").glob("*/*/summary.json")]
+        self.assertEqual(scores, [["scope"]] * 2)
+        self.assertEqual((self.last("pilot")["result"], len(self.state("pilot")["accepted"])), ("fix", 1))
+
+    def test_awl_that_fails_in_a_repair_is_scored(self):
+        self.to_misses()
+        self.model.codes = ["pass", "raise SystemExit(1)", "raise SystemExit(1)"]
+        self.until("explain", "pilot")
+        self.assertFalse(self.model.codes)
+        self.assertEqual(self.state("pilot")["accepted"][0]["repairs"], ["awl failed"])
+
+    def test_init_proves_the_past_bugs(self):
+        self.prepare_loop()
+        with (self.lab / "scripts/improver.py").open("a") as f:
+            f.write("\nKEPT = TESTS\nTESTS = '1' * 40\n")
+        self.assertIn("no commit 1111", self.init("missing", code=1))
+        with (self.lab / "scripts/improver.py").open("a") as f:
+            f.write("\nTESTS = KEPT\nknown_test = lambda tree, case: '// harmless'\n")
+        self.assertIn("does not fail on the old awl", self.init("green", code=1))
+        with (self.lab / "scripts/improver.py").open("a") as f:
+            f.write("\nBASE = TESTS\n")
+        self.assertIn("fails without any change", self.init("red", code=1))
+
+    def test_better_odds_are_kept_for_a_bundle(self):
+        self.to_misses(targets=2, wins=2)
+        self.outcomes(ref=["fail", 9000], c001=["once", 9000])
+        self.until("explain", "pilot")
+        state = self.state("pilot")
+        self.assertEqual((state["history"][0]["result"], state["shortlist"]), ("better odds", [dict(step=1, patch=state["frozen"])]))
+
+    def test_proposer_does_not_learn_which_set_failed(self):
+        self.prepare_loop()
+        self.model.codes = [edit(), *passing(), reply("yes"), reply("no")]
+        self.until("brief", "pilot")
+        self.ok("loop", "pilot")
+        self.assertFalse(self.model.codes)
+        self.until("brief", "pilot")
+        history = (self.lab / "climbs/pilot/candidates/002/view/history.md").read_text()
+        self.assertIn("- decisions: harm (batching)", history)
+        self.assertNotIn("once", history)
+
+    def test_writer_sees_the_whole_source_and_the_gate_errors(self):
+        self.prepare_loop()
+        self.model.codes = [edit("BREAK_LINT", False),
+                            "assert 'lint failed' in sys.argv[-1]\nassert 'BREAK_LINT' in open('src/agent.zig').read()\n"
+                            "import pathlib\np = pathlib.Path('src/agent.zig')\np.write_text(p.read_text().replace('BREAK_LINT', 'Fine now.'))"]
+        self.until("review", "pilot")
+        self.assertEqual(self.state("pilot")["gate_repairs"], 1)
+        self.assertIn("and act. Fine now.", self.source(1, 2))
+
+    def test_malformed_role_reply_is_asked_again(self):
+        self.prepare_loop()
+        self.model.reviews.insert(1, dict(lever="only this"))
+        self.ok("next", "pilot")
+        self.assertIn("role propose", self.fails(1, "next", "pilot"))
+        self.ok("next", "pilot")
+        self.assertEqual(self.state("pilot")["phase"], "propose")
+        self.assertIn("You are awl", self.model.seen[-1][1] + json.dumps(json.loads(
+            (self.lab / "climbs/pilot/candidates/001/roles/propose/input.json").read_text())))
+
+    def test_failed_worker_is_tried_again(self):
+        self.prepare_loop()
+        self.model.codes = ["raise SystemExit(1)", edit("Again.", False)]
+        self.until("propose", "pilot")
+        self.fails(1, "next", "pilot")
+        self.ok("next", "pilot")
+        self.assertIn("Again.", self.source(1, 1))
+
+    def test_cloud_writer_by_file(self):
+        self.prepare_loop(extra=("--cloud-role", "write", "--allow-cloud"))
+        self.until("propose", "pilot")
+        self.fails(4, "next", "pilot")
+        roles = self.lab / "climbs/pilot/candidates/001/roles"
+        source = json.loads((roles / "write-1/input.json").read_text())["source"]["src/agent.zig"]
+        write(roles / "write-1/output.json", "not JSON")
+        self.assertIn("replace", self.fails(4, "next", "pilot"))
+        write(roles / "write-1/output.json", json.dumps({"src/agent.zig": source.replace("and act.", "and act. Batch."), "src/new.zig": "// BREAK_LINT\n"}))
+        self.ok("next", "pilot")
+        self.ok("next", "pilot")  # the gate, which finds the lint error
+        self.fails(4, "next", "pilot")
+        write(roles / "write-2/output.json", json.dumps({"src/new.zig": "// fine\n"}))
+        self.ok("next", "pilot")
+        self.assertIn("Batch.", self.source(1, 2))  # the first round's edit is still there
+        self.assertFalse(self.model.codes or any("/run/climb-" in x[0] for x in self.model.seen))
 
     def test_regression_stops_before_whole_task(self):
         self.prepare_loop()
@@ -168,6 +298,7 @@ class Ladder(ClimbCase):
         write(self.here / "restarted", "")
         self.ok("next", "pilot")
         self.until("brief", "pilot")
+        self.roles()
         self.model.codes = [edit(), *passing()]
         self.until("trial", "pilot")
         self.ok("next", "pilot")
