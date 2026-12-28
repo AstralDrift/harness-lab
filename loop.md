@@ -51,11 +51,12 @@ python3 scripts/climb.py loop loop1 --dry-run              # every rung with sta
 python3 scripts/climb.py loop loop1 --steps 1 --hours 10   # one real step
 ```
 
-The same `loop` command goes on after an interruption: finished answers and trials are kept. `touch climbs/loop1/STOP` stops it before the next trial or phase; remove the file to go on.
+The same `loop` command goes on after an interruption: finished answers and trials are kept. Only a whole run during which the lab itself was killed is run once more, because nobody saw the model server at its end. `touch climbs/loop1/STOP` stops it before the next trial or phase; remove the file to go on.
 
 - `climb.py status loop1`: where it is. `climbs/loop1/attempts.jsonl`: every attempt, also the failed ones. `climbs/loop1/state.json` holds the results and, as `shortlist`, the changes with better odds.
+- awl's own lint fails once a promise in its `arena/LOG.md` is 14 days old. Then every change ends at rung a, whatever it does. Start from a fresh `main`, and look there first if several steps in a row fail lint.
 - `candidates/NNN/gate.log` has the errors of rung a, `candidates/NNN/rN/` what the writer did in each round.
-- Exit codes: 3 the slot is busy, 4 a role waits for a file, 5 the climb stopped and says why (`climb.py resume loop1 --reason "..."`).
+- Exit codes: 1 refused, or the setup failed and `loop` gave up waiting, 3 the slot is busy, 4 a role waits for a file, 5 the climb stopped and says why (`climb.py resume loop1 --reason "..."`).
 
 ## A cloud model in a single role
 
