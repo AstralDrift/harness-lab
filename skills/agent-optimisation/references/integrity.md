@@ -18,7 +18,7 @@ A fetch that returned nothing does not count.
 - Reject a diff that does any of these:
   - names a task, a benchmark, or a file path from a task;
   - adds a rule that only makes sense for a grader ("look for tests/", "search GitHub for the fix");
-  - changes `arena/tasks`, task check scripts, or test answers in the awl repository;
+  - changes awl's `arena/`, task check scripts, or test answers in the awl repository;
   - adds a second model or a web lookup aimed at solutions.
 - A diff that loosens awl's network or sandbox defaults goes to the person. It does not become a candidate on its own.
 
