@@ -165,7 +165,7 @@ class Replay(TestCase):
 
     def test_a_server_that_died_is_not_an_open_answer(self):
         tries = []
-        def local(c, binary, tree, prompt):
+        def local(c, binary, tree, prompt, **kw):
             tries.append(1)
             raise climb.Infra("awl exited with 1")
         with self.assertRaisesRegex(climb.Infra, "serving"):  # the proxy still answers, and the engine behind it is gone
