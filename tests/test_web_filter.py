@@ -86,7 +86,7 @@ class Matching(TestCase):
     def test_refused(self):
         for address in ("mirror.test/", "search.test/x", "a.b.search.test/", "bench.test/", "code.test/u/the-bench-2", "CODE.Test/U/The-Bench", "code.test:443/the-bench", "code.test./the-bench",
                         "code.test/%74he-bench", "code.test/%2574he-bench", "code.test/%25252574he-bench", "code.test/s?q=the-bench", "x.hub.test/bench_org/y", "hub.test/the-bench",
-                        "code.test/fork/tasks/a-long-task-name/x", "me@code.test/the-bench", "ｃode.test/the-bench", "code%2etest/the-bench"):
+                        "code.test/fork/tasks/a-long-task-name/x", "me" "@code.test/the-bench", "ｃode.test/the-bench", "code%2etest/the-bench"):
             self.assertTrue(self.refused(address), address)
 
     def test_passed(self):
