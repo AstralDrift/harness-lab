@@ -56,6 +56,22 @@ A harness is ahead of another on a shared task list when its task-mean is higher
 
 A tie is the honest call when the two means are close and the scorecard does not contain a paired comparison. The board calls a tie when a paired bootstrap interval on the difference covers 0, then groups from the top because a tie is not transitive. Compute that only for a full cell, and only if you write down the method. A light result is one attempt, so it cannot separate a harness gap from rerun noise. The board's rerun flip rate is how often two attempts of the same harness disagree. A one-attempt lead is not that comparison.
 
+## What a comparison can answer
+
+Pick the question before the run. Changing the model and the harness together cannot say which of them made the difference.
+
+| Question | Hold fixed | Vary |
+| --- | --- | --- |
+| Does a change to awl help? | Adapter, model and serve, effort, sampling, tasks and limits | One change: a patch, or one setting |
+| Which harness is better for this model? | The facts under "Kept from the board", effort included | The harness, with its own prompts, tools and defaults |
+| How good is a product as it ships? | Tasks and grading | The product, with its own model and defaults |
+
+Account for every attempt:
+
+- Beside the board score, give the solves over all started trials (a trial and its retries count once), and how many planned ones never started.
+- Give the pairs that were gained and lost, not only both totals. With 19 of 24 solved on either side, one pair may be gained and one lost.
+- Give the cost of all attempts, thrown-away ones included where recorded, and of the complete pairs separately. What was not recorded is unknown, not zero.
+
 ## Board history that this project does not replay
 
 The method page records corrections on Ripple-65B-Preview, Flint's overloaded servers, agents that kept working after the time limit, and parser changes. Those are inequalities inside the published board. Harbor on this machine ends the agent phase at the task timeout, but the agent process can keep calling the model in the container while the verifier runs. Each cell uses one server. Do not re-run a local trial to imitate those corrections. If an agent is still calling the model while the verifier runs, that trial is invalid and the card says so. `score.py` lists the calls. Pass the trial name to `--invalid` to drop it.
