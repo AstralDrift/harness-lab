@@ -108,7 +108,9 @@ class ReviewRejected(ab.Refused):
 
 
 def measurements(c, step, name):
-    records = {line["name"]: line for line in ledger.read(c.ledger)}
+    history = ledger.read(c.ledger)
+    records = {line["name"]: line for line in history}
+    require(len(records) == len(history), "duplicate ledger entries")
     second = records.get(name, {})
     first = records.get(second.get("confirms"), {})
     require(first.get("verdict") == "confirm" and second.get("verdict") == "accepted", "missing measurements")
@@ -120,9 +122,8 @@ def measurements(c, step, name):
             require(re.fullmatch("[a-zA-Z0-9_-]+", line["name"]), "invalid experiment")
             path = folder / (line["name"] + ".pairs")
             require(path.is_file() and ab.sha256(path) == key, "missing or changed measurement")
-        else:
-            key = hashlib.sha256(json.dumps(line, sort_keys=True).encode()).hexdigest()
-        digests.append(key)
+        # The ledger includes the evidence hash as well as the verdict, totals and policy.
+        digests.append(hashlib.sha256(json.dumps(line, sort_keys=True).encode()).hexdigest())
     return digests
 
 

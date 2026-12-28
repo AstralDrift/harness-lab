@@ -1057,6 +1057,16 @@ def artifact_ok(row, jobs):
         return False
 
 
+def scheduled_attempt(row, job):
+    """Bind the measured job and its discarded predecessors to one scheduled slot."""
+    prior = attempts(row)
+    if not prior:
+        return row.get("job") == job and "planned" not in row and "more" not in row
+    expected = [job, job + "-again", *(f"{job}-again-{i}" for i in range(2, len(prior) + 1))]
+    return (row.get("planned") == job and all(isinstance(r, dict) for r in prior)
+            and [r.get("job") for r in [*prior, row]] == expected)
+
+
 def checked_rows(exp, state, lab, adapter):
     """Recheck private artifacts. Never trust a saved verification flag."""
     expected = {t["job"]: t for t in plan(exp, adapter)}
@@ -1064,7 +1074,7 @@ def checked_rows(exp, state, lab, adapter):
     for job, saved in state.items():
         row = refresh(saved, lab / "jobs")
         t = expected.get(job)
-        valid = (t and row.get("closed") and row.get("trial_task") == t["task"]
+        valid = (t and scheduled_attempt(row, job) and row.get("closed") and row.get("trial_task") == t["task"]
                  and binaries[t["arm"]] == t["sha256"] and t["patch_sha256"]
                  and all(row.get(k) == t.get(k) for k in (*IDENTITY, "pair", "dataset"))
                  and artifact_ok(row, lab / "jobs"))

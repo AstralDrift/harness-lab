@@ -111,9 +111,25 @@ class Fresh(TestCase):
         self.assertFalse(checked())
         with mock.patch.object(ab, "serving_id", return_value="a"*64):
             ab.stamp(row, self.lab / "jobs", "a"*64)
+        # A valid trajectory copied from a different scheduled job cannot count.
+        self.assertFalse(checked())
+        jobs = self.lab / "jobs"
+        def move(job):
+            (jobs / row["job"]).rename(jobs / job)
+            (jobs / "proxy" / (row["job"] + ".jsonl")).rename(jobs / "proxy" / (job + ".jsonl"))
+            row["job"] = job
+        move(t["job"])
+        row.pop("planned")
         self.assertTrue(checked())
+        move(t["job"] + "-again")
+        row.update(planned=t["job"], first={"job": t["job"]})
+        self.assertTrue(checked())
+        row["first"]["job"] = "unrelated"
+        self.assertFalse(checked())
+        row["first"]["job"] = t["job"]
         binary.write_bytes(b"other")
         self.assertFalse(checked())
         binary.write_bytes(b"test")
-        self.path.write_text(self.path.read_text() + " ")
+        trajectory = next((jobs / row["job"]).glob("*__*/agent/trajectory.json"))
+        trajectory.write_text(trajectory.read_text() + " ")
         self.assertFalse(checked())

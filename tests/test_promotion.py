@@ -148,3 +148,12 @@ class Promotion(TestCase):
         self.assertEqual(shown["measurements"], ["early"])
         self.assertNotIn("sensitive", str(shown))
         self.assertNotIn("early", str(climb.visible_history(h, False)))
+
+    def test_approval_binds_reported_solves_even_with_unchanged_pair_files(self):
+        with mock.patch.object(awl_draft, "ask", side_effect=[PLAN, YES]), mock.patch.object(climb, "review_build"):
+            climb.decide(self.c)
+        records = climb.ledger.read(self.c.ledger)
+        records[0]["solves"]["new"] -= 1
+        self.c.ledger.write_text("".join(json.dumps(line) + "\n" for line in records))
+        with self.assertRaises(ab.Refused):
+            awl_draft.approved_stack(self.c, b"diff")
