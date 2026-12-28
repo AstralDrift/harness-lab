@@ -129,9 +129,10 @@ def replay(cases, part, binaries, folder, run, *, minimum=1, max_harm=0, early=F
     return counts
 
 
-def local(c, binary, tree, prompt, *, seconds=300, evidence=None, run=None, logs=None):
+def local(c, binary, tree, prompt, *, seconds=300, evidence=None, run=None, logs=None, stand_in=None):
     """Run one awl on a disposable project. It sees that and the `evidence` folder, if any. The caller owns the model slot.
-    `run`: its name in the proxy's request log. `logs`: a folder that keeps what it printed.
+    `run`: its name in the proxy's request log. `logs`: a folder that keeps what it printed. `stand_in`: Python to run in a dry run
+    in place of awl, in the same box, with no model behind the relay.
     Returns "timed out" or None. A failed run raises Infra, so that the climb tries again and stops after a few."""
     import climb
     with tempfile.TemporaryDirectory() as tmp:
@@ -142,12 +143,12 @@ def local(c, binary, tree, prompt, *, seconds=300, evidence=None, run=None, logs
                    AWL_REASONING=c.conf["effort"], AWL_MAX_TOKENS="0", AWL_DEADLINE=str(seconds-20), AWL_MODE="auto", AWL_SANDBOX="off",
                    AWL_NETWORK="off", AWL_AGY="off", AWL_MCP="off", AWL_ACCOUNTS="off", XDG_STATE_HOME="/state",
                    XDG_CONFIG_HOME="/state/config")
-        with isolate.Relay(home / "relay", os.environ["HLAB_PROXY"], run or "lookup-" + uuid.uuid4().hex):
-            argv = isolate.worker(["/opt/awl", "-p", prompt], etc=c.dir / "etc", tree=tree, evidence=evidence or home / "empty",
+        with isolate.Relay(home / "relay", None if c.dry else os.environ["HLAB_PROXY"], run or "lookup-" + uuid.uuid4().hex):
+            argv = isolate.worker(["/usr/bin/python3", "-c", stand_in or "pass"] if c.dry else ["/opt/awl", "-p", prompt], etc=c.dir / "etc", tree=tree, evidence=evidence or home / "empty",
                                   state=home / "state", relay_dir=home / "relay", binary=binary, env=env)
             err = (logs or home) / "worker.log"
             code, why = isolate.run(argv, timeout=seconds, out=(logs or home) / "answer.md", err=err,
-                                    poll=lambda: "slot" if ab.other_harbor() else None)
+                                    poll=None if c.dry else lambda: "slot" if ab.other_harbor() else None)
             if why == "slot":
                 raise climb.Busy("another harbor run started, so awl was stopped. Its work is redone later")
             if code:
@@ -164,14 +165,22 @@ def answer(tree):
     return word if word in ("yes", "no") else "open"
 
 
-def lookup(c, binary, tree, question):
+def lookup(c, binary, tree, question, stand_in=None):
     import climb
     if (tree / ".decision").exists():
         raise ValueError("project already contains a reply")
     if local(c, binary, tree, "Answer only this decision. Inspect the project without implementing a fix. "
-             "Write only yes, no or open (insufficient evidence) into .decision. Question: " + question):
+             "Write only yes, no or open (insufficient evidence) into .decision. Question: " + question, stand_in=stand_in):
         raise climb.Infra("a decision was not finished in time")
     return answer(tree)
+
+
+def rehearsal(todo):
+    """A dry run's replies in the order replay() asks for them: the old mistakes are made again, and the change mends them all."""
+    for i, case in enumerate(todo):
+        key = case["answer"]
+        old = key if case["was_right"] else {"yes": "no", "no": "yes"}[key]
+        yield from (key, old) if i % 2 else (old, key)
 
 
 def paired(c, cases, part, folder, arms, minimum, deployment):
@@ -180,11 +189,14 @@ def paired(c, cases, part, folder, arms, minimum, deployment):
     if part == "once":
         # One owner per frozen candidate, even across climb restarts and new names. The answers stay here too:
         # a climb whose folder was lost reads them again instead of asking again.
-        used = misses.PRIVATE / "used" / hashes[1]
+        used = (c.home if c.dry else misses.PRIVATE) / "used" / hashes[1]
         bind(used / "owner.json", [str(folder.resolve()), hashes, fingerprint(cases), deployment])
         folder = used
     bind(folder / "deployment.json", deployment)
+    made_up = iter(rehearsal([x for x in cases if x["split"] == part]) if c.dry else ())
     def run(sha, tree, question):
+        if c.dry:
+            return lookup(c, arms[hashes.index(sha)], tree, question, f"open('.decision', 'w').write({next(made_up)!r})")
         with climb.slot(c.lab):
             binary = arms[hashes.index(sha)]
             def check():

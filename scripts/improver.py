@@ -1,4 +1,5 @@
 """Private role packets and a fixed AWL repair check. No external provider client."""
+import contextlib
 import json
 import shutil
 import tempfile
@@ -158,7 +159,7 @@ def grade(c, folder, binary, case):
         climb.restore(c.tree, BASE, None)
         shutil.copytree(c.tree / "src", project / "src", symlinks=True)
         before = (project / name).read_text()
-        with climb.slot(c.lab):
+        with contextlib.nullcontext() if c.dry else climb.slot(c.lab):
             if why := decisions.local(c, binary, project, f"Repair only {name}. Preserve tests. {prompt}",
                                       seconds=c.conf["worker_minutes"] * 60, logs=folder):
                 return why

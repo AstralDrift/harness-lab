@@ -367,6 +367,8 @@ def audit(c, event, **details):
 
 
 def serving(c):
+    if c.dry:
+        return "dry"
     endpoint(c.lab)
     current = ab.serving_id(c.conf["model"], c.conf["effort"])
     if not current:
@@ -449,7 +451,10 @@ def screen(c):
     path = c.cand / f"{experiment_name(c)}-miss.json"
     experiment(c, path, plan["targets"], arms(c), pilot=True)
     exp = verify_look(c, path, pilot=True)
-    result, reason = measure_rung(c, path, exp, True)
+    if c.dry:
+        result, reason = miss_mark([1] * len(plan["targets"]), len(plan["targets"]), plan["min_wins"]), "made up"
+    else:
+        result, reason = measure_rung(c, path, exp, True)
     if result != "pass":
         return finish(c, result, reason, trialled=True)
     c.s["rung"] = "bundle"
@@ -1263,7 +1268,7 @@ def verify_bundle(c):
 
 def trial(c):
     verify_bundle(c)
-    if c.conf.get("ladder") and not c.dry and c.s["rung"] != "bundle":
+    if c.conf.get("ladder") and c.s["rung"] != "bundle":
         return screen(c)
     path = c.cand / f"{experiment_name(c)}.json"
     experiment(c, path, c.conf["second" if c.s["first"] else "tasks"], arms(c))
@@ -1273,7 +1278,7 @@ def trial(c):
         raise ab.Refused("dataset changed")
     if c.dry:
         exp = ab.load(path, c.lab)
-        write_json(path.with_name("dry-rows.json"), stand_in(ab.plan(exp, digest(c.dir / "adapter/arena/harbor/awl_agent.py"))))
+        write_json(path.with_name("dry-rows.json"), stand_in(ab.plan(exp, digest(c.dir / "adapter/arena/harbor/awl_agent.py")), bool(c.conf.get("ladder"))))
         c.s["phase"] = "decide"
         return f"experiment file is valid: {2 * len(exp['tasks'])} trials from job {exp['first_job']}. None was run"
     say(f"trials: {path}")
@@ -1286,9 +1291,9 @@ def trial(c):
     return f"trials finished: {path.stem}"
 
 
-def stand_in(plan):
-    """Made-up rows for a dry run: the candidate is a third cheaper."""
-    return [dict(t, verified=True, serving_id="0"*64, status="scored", passed=1, prompt=30000 if t["arm"] == "ref" else 20000, cached=0, tokens=0, window=[0, 86400]) for t in plan]
+def stand_in(plan, gain=False):
+    """Made-up rows for a dry run: the candidate is a third cheaper, and with `gain` only it solves the tasks."""
+    return [dict(t, verified=True, serving_id="0"*64, status="scored", passed=int(not gain or t["arm"] != "ref"), prompt=30000 if t["arm"] == "ref" else 20000, cached=0, tokens=0, window=[0, 86400]) for t in plan]
 
 
 def flagged(c, rows, label):
@@ -1416,7 +1421,7 @@ def decide(c):
             c.s["measurements"].pop()  # this same decide phase will be retried in memory
             raise
     new = dict(patch=str(c.cand / "candidate.patch"), binary=str(binary), sha256=sha)
-    if c.conf.get("ladder") and not c.dry:
+    if c.conf.get("ladder"):
         old = Path(c.s["ref"]["binary"])
         if digest(old) != c.s["ref"]["sha256"]:
             raise ab.Refused("reference changed")

@@ -99,7 +99,7 @@ class Replay(TestCase):
         def lookup(c, binary, tree, question):
             asked.append(binary)
             return "yes"
-        c = SimpleNamespace(lab=self.home, dir=self.home / "climb", conf=dict(model="m", effort="e"))
+        c = SimpleNamespace(lab=self.home, dir=self.home / "climb", conf=dict(model="m", effort="e"), dry=False)
         with (patch.object(d.misses, "PRIVATE", self.home / "private"), patch.object(d, "lookup", lookup),
               patch.object(d.ab, "serving_id", lambda *a: "a"), patch.object(climb, "slot", lambda lab: contextlib.nullcontext())):
             run = lambda folder: d.paired(c, self.freeze(self.cases), "once", self.home / folder, arms, 1, "a")
