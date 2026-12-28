@@ -314,6 +314,8 @@ LOCAL_SPLITS = (
 
 def ladder_plan(path, tasks, second, place):
     spec = json.loads(path.read_text())
+    if any(Path(p).resolve().parent != (misses.PRIVATE / "misses").resolve() for p in spec["misses"]):
+        raise ValueError("misses are records that scripts/misses.py wrote: it compares their words with the hidden tests")
     notes = [json.loads(Path(p).read_text()) for p in spec["misses"]]
     targets = list(dict.fromkeys(misses.eligible(item["task"]) for item in notes))
     if not targets or not set(targets) <= set(tasks) or not spec["solved"]:
@@ -340,7 +342,7 @@ def ladder_plan(path, tasks, second, place):
         raise ValueError("unreachable ladder mark")
     if cases and any(sum(x["split"] == part for x in cases) < fixed for part in ("dev", "once")):
         raise ValueError("unreachable decision mark")
-    return dict(notes=[misses.view(x) for x in notes], targets=targets, cases=cases, skip=skip,
+    return dict(notes=[misses.view(x, tasks + second) for x in notes], targets=targets, cases=cases, skip=skip,
                 min_wins=wins, min_fixed=fixed)
 
 
@@ -417,7 +419,12 @@ def measure_rung(c, path, exp, pilot):
         return result is not None
 
     with path.with_suffix(".log").open("a") as log, contextlib.redirect_stdout(log):
-        ab.run(exp, jobs, state, c.lab, repo, guard=guard)
+        try:
+            ab.run(exp, jobs, state, c.lab, repo, guard=guard)
+        except ab.Refused as e:  # as run_ab() reads the same messages
+            if (c.dir / "STOP").exists():
+                raise
+            raise (Busy if "model slot" in str(e) else Infra)(str(e)) from None
     audit(c, "misses" if pilot else "bundle", pairs=len(deltas), wins=deltas.count(1), losses=deltas.count(-1))
     return result
 
@@ -430,11 +437,15 @@ def screen(c):
             audit(c, "skipped decisions", reason=plan["skip"])
         else:
             arms_ = [Path(c.s["ref"]["binary"]), c.cand / "awl"]
-            counts = decisions.paired(c, plan["cases"], part, c.cand / part, arms_, plan["min_fixed"], stamp(c))
+            try:
+                counts = decisions.paired(c, plan["cases"], part, c.cand / part, arms_, plan["min_fixed"], stamp(c))
+            except decisions.Used as e:
+                raise Unmeasured(str(e)) from None
             audit(c, part, **counts)
             if not counts["passed"]:
                 outcome = "harm" if counts["harm"] else "better odds" if counts["fixed"] else "no difference"
-                return finish(c, outcome, f"{part} decision mark missed", trialled=True)
+                # Which of the two sets it was stays in attempts.jsonl: the next proposal reads this reason.
+                return finish(c, outcome, "decision mark missed", trialled=True)
             if part == "dev":
                 c.s["rung"] = "once"
                 return "development decisions passed"
@@ -1380,7 +1391,7 @@ def decide(c):
         except awl_draft.ReviewRejected as e:
             c.s["skip_jobs"] += [t["job"] for p in c.cand.glob("climb-*.json") for t in ab.plan(ab.load(p, c.lab), "") if t["arm"] != "ref"]
             c.s["rejected"] += 1
-            return finish(c, "rejected", f"measurement passed, promotion blocked: {e}", trialled=True)
+            return finish(c, "rejected", f"measurement passed, promotion blocked: {e}", trialled=True, result="blocked by review")
         except Busy:
             c.s["measurements"].pop()  # this same decide phase will be retried in memory
             raise

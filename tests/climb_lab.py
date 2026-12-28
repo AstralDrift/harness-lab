@@ -82,6 +82,8 @@ kind, prompt = outcomes.get(job.split("-", 3)[3]) or outcomes["else"]
 if kind == "crash":
     sys.exit(1)
 fake_trials.trial(lab / "jobs", job, task, kind, calls=[fake_trials.call(11, 200, prompt, 0, 0)])
+if kind == "restart":  # a miss, and the model server comes back as another one
+    (here / "restarted").touch()
 if kind == "ungraded":
     trial = next((lab / "jobs" / job).glob("*__*"))
     (trial / "verifier/ctrf.json").unlink()

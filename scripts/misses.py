@@ -41,11 +41,12 @@ def plain(text, tasks):
     return text.strip()
 
 
-def view(item):
+def view(item, tasks=()):
+    """What a model may see of a record. `tasks`: other names that must not be in it."""
     task = eligible(item["task"])
     if item["cause"] not in CAUSES or item["confidence"] not in ("low", "medium", "high"):
         raise ValueError("unknown cause or confidence")
-    return {k: plain(item[k], [task]) if k in FIELDS[:3] else item[k] for k in FIELDS}
+    return {k: plain(item[k], [task, *tasks]) if k in FIELDS[:3] else item[k] for k in FIELDS}
 
 
 def save(path, data, *, replace=False):
