@@ -17,7 +17,7 @@ Where things stand, what comes next, and what is not built. What is built is in 
 | a clash of test names | 1 |
 | probably not awl's fault | 1 |
 
-**The most promising lead** is evidence for single decisions. On 8 decisions that awl had wrong and 11 it had right, a separate lookup in the task, the project and the library fixed 4, 5 and 5 of the 8 in three tries, and turned 1 of the 11 wrong in the one try on them. With stricter rules of evidence, one try fixed 6 and turned none wrong, but those rules were written knowing the cases. Asking again without evidence fixed 1 of 10. **Not known yet:** whether right decisions lead to more solved tasks. The desktop measures that now.
+**Evidence for single decisions did not lead to more solved tasks.** On 8 decisions that awl had wrong and 11 it had right, a separate lookup fixed 4, 5 and 5 of the 8 in three tries, and turned 1 of the 11 wrong in the one try on them. Handed over as notes before whole runs, it solved 11 of 31, and awl without notes 11 of 31. A stricter form settled none of the decisions that had failed the tasks ([levers.md](skills/agent-optimisation/references/levers.md), "Notes looked up before the work"). **The next lead is not chosen.** The desktop now tests a question judged without seeing what the code does, and a repair after the work.
 
 **The loop.** [loop.md](loop.md) says how to start it. It goes from a recorded miss to an accepted change over four rungs, with the local model alone. All of it has run with stand-ins for the model and for Harbor. Live, the older climb has done one step: the local model's change failed lint after one repair. No climb has reached a live trial.
 
@@ -25,7 +25,7 @@ Where things stand, what comes next, and what is not built. What is built is in 
 
 ## Order of work
 
-1. Finish the measurement on the desktop: does the right decision, handed over, solve the task? If it mostly does not, the decision rungs aim at the wrong thing, and the causes need another look first.
+1. Finish the two tests on the desktop, then choose the lead. The decision rungs of the loop rest on the idea that a right decision solves the task. In the first round of whole runs, 4 of the 8 deciding points that were built right with notes still ended in a failed task, 3 of them because another note was wrong. So a right decision alone was not shown to be enough; look at those rungs again first.
 2. Record the misses, and register the decisions with their answers (loop.md, "Prepare").
 3. Dry run, then one live step of the loop. Look at where it ends before starting a second.
 4. Collect the changes with better odds, and test them together as one [frozen bundle](discovery.md).
