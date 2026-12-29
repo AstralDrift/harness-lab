@@ -2,7 +2,7 @@
 
 Where things stand, what comes next, and what is not built. What is built is in the code, `tests/`, and the prompts.
 
-## State, 2026-12-28
+## State, 2026-12-29
 
 **Goal.** More solved tasks first, then fewer regressions, then cost, then time.
 
@@ -17,7 +17,7 @@ Where things stand, what comes next, and what is not built. What is built is in 
 | a clash of test names | 1 |
 | probably not awl's fault | 1 |
 
-**Evidence for single decisions did not lead to more solved tasks.** On 8 decisions that awl had wrong and 11 it had right, a separate lookup fixed 4, 5 and 5 of the 8 in three tries, and turned 1 of the 11 wrong in the one try on them. Handed over as notes before whole runs, it solved 11 of 31, and awl without notes 11 of 31. A stricter form settled none of the decisions that had failed the tasks ([levers.md](skills/agent-optimisation/references/levers.md), "Notes looked up before the work"). **The next lead is not chosen.** A judge that approves or refuses a repair after the work was tested on the desktop and rejected: it let through 5 of 6 harmful changes the model had made itself (levers.md, "A judge before a repair").
+**Evidence for single decisions did not lead to more solved tasks.** On 8 decisions that awl had wrong and 11 it had right, a separate lookup fixed 4, 5 and 5 of the 8 in three tries, and turned 1 of the 11 wrong in the one try on them. Handed over as notes before whole runs, it solved 11 of 31, and awl without notes 11 of 31. A stricter form settled none of the decisions that had failed the tasks ([levers.md](skills/agent-optimisation/references/levers.md), "Notes looked up before the work"). **The next lead is not chosen.** The two tests that followed on the desktop gave none. Judging a situation without seeing what the code does was stopped as too expensive, incomplete against its own rule. A judge that approves or refuses a repair after the work was rejected: it let through 5 of 6 harmful changes the model had made itself, 2 of 3 by distinct change (levers.md, "Judging a situation blind" and "A judge before a repair").
 
 **The loop.** [loop.md](loop.md) says how to start it. It goes from a recorded miss to an accepted change over four rungs, with the local model alone. All of it has run with stand-ins for the model and for Harbor. Live, the older climb has done one step: the local model's change failed lint after one repair. No climb has reached a live trial.
 
@@ -25,7 +25,7 @@ Where things stand, what comes next, and what is not built. What is built is in 
 
 ## Order of work
 
-1. Choose the lead; the tests on the desktop are finished. The decision rungs of the loop rest on the idea that a right decision solves the task. In the first round of whole runs, 4 of the 8 deciding points that were built right with notes still ended in a failed task, 3 of them because another note was wrong. So a right decision alone was not shown to be enough; look at those rungs again first.
+1. Choose the lead; the two tests on the desktop are over, one rejected, one stopped incomplete. The decision rungs of the loop rest on the idea that a right decision solves the task. In the first round of whole runs, 4 of the 8 deciding points that were built right with notes still ended in a failed task, 3 of them because another note was wrong. So a right decision alone was not shown to be enough; look at those rungs again first.
 2. Record the misses, and register the decisions with their answers (loop.md, "Prepare").
 3. Dry run, then one live step of the loop. Look at where it ends before starting a second.
 4. Collect the changes with better odds, and test them together as one [frozen bundle](discovery.md).
