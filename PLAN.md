@@ -25,7 +25,7 @@ Where things stand, what comes next, and what is not built. What is built is in 
 
 ## Order of work
 
-1. Finish the two tests on the desktop, then choose the lead. The decision rungs of the loop rest on the idea that a right decision solves the task. In whole runs, half of the deciding points that notes got right still ended in a failed task, so look at those rungs again first.
+1. Finish the two tests on the desktop, then choose the lead. The decision rungs of the loop rest on the idea that a right decision solves the task. In the first round of whole runs, 4 of the 8 deciding points that were built right with notes still ended in a failed task, 3 of them because another note was wrong. So a right decision alone was not shown to be enough; look at those rungs again first.
 2. Record the misses, and register the decisions with their answers (loop.md, "Prepare").
 3. Dry run, then one live step of the loop. Look at where it ends before starting a second.
 4. Collect the changes with better odds, and test them together as one [frozen bundle](discovery.md).
